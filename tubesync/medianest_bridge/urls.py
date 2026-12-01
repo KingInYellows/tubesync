@@ -4,6 +4,7 @@ from .views import CapabilitiesView, HealthLiveView, HealthReadyView, MetaView
 from .views_resolve import ResolveSourceView
 from .views_controls import RetryMediaView, SkipMediaView, SourceDetailControlView
 from .views_delete import FolderDeleteView
+from .views_download_queue import DownloadQueueView
 from .views_sources import SourceMediaView
 from .views_videolist import CreateVideoListView, SourceVideoDetailView, SourceVideosView
 from .views_write import CreateSourceView, SyncSourceView, ValidateSourceView
@@ -27,6 +28,10 @@ urlpatterns = [
     path('capabilities',
          CapabilitiesView.as_view(),
          name='capabilities'),
+
+    path('download-queue',
+         DownloadQueueView.as_view(),
+         name='download-queue'),
 
     path('sources/validate',
          ValidateSourceView.as_view(),

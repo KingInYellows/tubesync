@@ -21,6 +21,9 @@ also say why they failed (`failureKind`). See "Endpoints".
 **MED-816 (contract 1.6.1)** adds `nextCheckAt` to every source read: when
 TubeSync next looks the source over for new videos (`next_check.py`).
 
+**Contract 1.7.0** adds `GET /download-queue` and the `readDownloadQueue`
+capability. See “Endpoints.”
+
 Every slice deliberately implements only the endpoints the vendored
 contract actually defines: no general paginated source list, no `GET
 /media/{mediaId}`, no `/tasks` endpoint. The M0 contract is scoped to the vertical-slice minimum by
@@ -554,7 +557,8 @@ reads are `GET`; T3 writes are `POST`; MED-657's are `DELETE`.
   `readSources`, and `readMedia` report `true`; every other capability
   (writes, tasks, Plex actions) stays `false` until the corresponding
   endpoints ship. T3 turned the validate/create/sync flags on, and
-  MED-589 added `resolveChannelHandle` (contract 1.1.0, `true`).
+  MED-589 added `resolveChannelHandle` (contract 1.1.0, `true`). The bridge
+  advertises `readDownloadQueue: true` from contract 1.7.0.
 
 **T2 (read API, `medianest_bridge/views_sources.py`, all backed by
 `medianest_bridge/mapping.py`'s pure Source/Media -> contract-schema
@@ -583,6 +587,14 @@ contract-defined precedence, so `mapping.py` documents its own considered
 choices inline -- most notably, TubeSync's `MediaState.UNKNOWN` maps to
 `"discovered"`, not `"unknown"`, since it's a well-determined state
 (indexed, no work item yet), not one the bridge genuinely cannot verify.
+
+**Download queue (contract 1.7.0)**
+
+- `GET /download-queue` returns `checkedAt` and `sources`. Each source has a
+  waiting count and the IDs and titles of its active downloads. Sources with no
+  waiting or active downloads are omitted. The endpoint reads local media and
+  Huey state and works in read-only mode. It returns `401` when bearer or CIDR
+  checks fail, and `503 PROVIDER_UNAVAILABLE` when the bridge is disabled.
 
 **T3 (write API, `medianest_bridge/views_write.py`, backed by
 `source_forms.py` and `sync_dedup.py`) -- the first mutation surface:**
@@ -860,9 +872,13 @@ uuid, none of which can carry either.
 ## Contract
 
 `medianest_bridge/contract/bridge-openapi.v1.yaml` is a vendored, read-only
-copy of the canonical contract. **Current copy: contract 1.5.0 (MED-730),
-written here first in #80; MediaNest PR #3388 carries the same contract
-(identical below this file's vendoring header).** It adds `POST /videolists`,
+copy of the canonical contract. **Current copy: contract 1.7.0, sourced from
+MediaNest PR #3642 and byte-identical below the vendoring header.** It adds
+`GET /download-queue` and the optional `readDownloadQueue` capability.
+
+Contract 1.6.1 added `Source.nextCheckAt`. Contract 1.6.0 added source
+scheduling and pause controls, video retry and skip, and `MediaItem.failureKind`.
+Contract 1.5.0 (MED-730, TubeSync #80 and MediaNest #3388) added `POST /videolists`,
 `POST /sources/{sourceUuid}/videos` and
 `DELETE /sources/{sourceUuid}/videos/{videoId}?deleteFiles=<bool>`, the
 video-list request and response schemas, `Error.code` `MEDIA_BUSY`, and

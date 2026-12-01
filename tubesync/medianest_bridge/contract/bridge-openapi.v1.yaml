@@ -2,8 +2,11 @@
 #
 # Canonical source: KingInYellows/medianest,
 #   docs/planning/tubesync-integration/bridge-openapi.v1.yaml
-#   @ 61db623c10fa55126b024b15f3eea0aa06c21f22 (MediaNest main, PR #3615
-#   squash merge, MED-816, 2026-11-28).
+#   @ d31f9ab81227db598f840a398a0ce1be76de0bd6 (MediaNest download tracker branch).
+#   Contract version 1.7.0 adds GET /download-queue and its optional
+#   readDownloadQueue capability.
+#   (Previous re-vendor: 61db623c10fa55126b024b15f3eea0aa06c21f22,
+#   MediaNest main, PR #3615 squash merge, MED-816, 2026-11-28.)
 #   Contract version 1.6.1 (MED-816): adds the OPTIONAL, nullable
 #   Source.nextCheckAt. No path, request or required field changed.
 #   (Previous re-vendor: b6abd1c802cc7a20d87be2776fa03e42e3177d6e
@@ -86,7 +89,7 @@
 openapi: 3.1.0
 info:
   title: MediaNest TubeSync Bridge API
-  version: "1.6.1"
+  version: "1.7.0"
   summary: >-
     Slice-1 minimal server-to-server bridge exposed by the medianest_bridge
     Django app inside the KingInYellows/tubesync fork. Consumed only by the
@@ -119,6 +122,8 @@ info:
     (Capabilities.updateSource, retryMedia, skipMedia).
     Contract 1.6.1 (MED-816) adds the OPTIONAL Source.nextCheckAt, when
     TubeSync next looks the source over for new videos.
+    Contract 1.7.0 adds GET /download-queue, gated by
+    Capabilities.readDownloadQueue.
 externalDocs:
   description: ADR-0006 and the reconciled technical specification
   url: ../../../docs/adr/ADR-0006-tubesync-as-youtube-acquisition-provider.md
@@ -260,6 +265,37 @@ paths:
           $ref: "#/components/responses/ReadOnly"
         "413":
           $ref: "#/components/responses/RequestTooLarge"
+        "503":
+          $ref: "#/components/responses/ProviderUnavailable"
+
+  /download-queue:
+    get:
+      tags: [media]
+      operationId: getDownloadQueue
+      summary: Read the download backlog and active videos by source
+      description: >-
+        Contract 1.7.0. Available when readDownloadQueue is true. Waiting
+        includes eligible indexed videos and pending file download jobs,
+        including retries. Automatic downloads require a source that downloads
+        videos and an item that is undownloaded, unskipped, and within its
+        source's publish-age cap. Unscheduled items also require a supported
+        format. A failed latest attempt without a waiting retry is excluded.
+        Explicit manual overrides follow the worker's bypass rules. Each media
+        item is counted once per source, and active jobs are listed separately.
+        The consumer filters the snapshot to linked sources. Ordinary reads do
+        not contact YouTube or enqueue work.
+      parameters:
+        - $ref: "#/components/parameters/CorrelationId"
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: Current queue snapshot.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DownloadQueue"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "503":
           $ref: "#/components/responses/ProviderUnavailable"
 
@@ -1393,6 +1429,38 @@ components:
           type: string
           description: Full git SHA of the upstream commit the fork tracks.
 
+    DownloadQueue:
+      type: object
+      required: [checkedAt, sources]
+      properties:
+        checkedAt:
+          type: string
+          format: date-time
+        sources:
+          type: array
+          description: Sources with zero waiting videos and no active downloads are omitted.
+          items:
+            type: object
+            required: [sourceId, waiting, active]
+            properties:
+              sourceId:
+                type: string
+                format: uuid
+              waiting:
+                type: integer
+                minimum: 0
+              active:
+                type: array
+                items:
+                  type: object
+                  required: [id, title]
+                  properties:
+                    id:
+                      type: string
+                      format: uuid
+                    title:
+                      type: string
+
     Capabilities:
       type: object
       description: >-
@@ -1450,6 +1518,10 @@ components:
           type: boolean
         readMedia:
           type: boolean
+        readDownloadQueue:
+          type: boolean
+          default: false
+          description: GET /download-queue is available.
         retryMedia:
           type: boolean
           default: false
