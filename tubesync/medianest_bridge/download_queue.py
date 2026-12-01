@@ -1,9 +1,8 @@
 '''Read a snapshot of the download backlog without invoking the scheduler.'''
 from collections import defaultdict
-from itertools import chain
+from itertools import batched, chain
 from uuid import UUID
 
-from django.db.models import Q
 from django.utils import timezone
 from django_huey import get_queue
 
@@ -63,6 +62,24 @@ def _terminal_failures(media_ids):
     return failed
 
 
+def _media_rows(task_media_ids):
+    rows = Media.objects.values_list(
+        'pk', 'source_id', 'title', 'key', 'downloaded', 'skip', 'manual_skip',
+        'can_download', 'source__download_media', 'published', 'source__download_cap',
+    )
+    eligible = rows.filter(
+        can_download=True, downloaded=False, skip=False, manual_skip=False,
+        source__download_media=True,
+    )
+    for row in eligible.iterator():
+        task_media_ids.discard(row[0])
+        yield row
+    # A queued or active job can outlive a change to the media's flags.
+    # Keep each lookup within SQLite's parameter limit.
+    for batch in batched(task_media_ids, 500):
+        yield from rows.filter(pk__in=batch).iterator()
+
+
 def download_queue_snapshot():
     now = timezone.now()
     jobs = _waiting_jobs()
@@ -75,28 +92,23 @@ def download_queue_snapshot():
         if media_id is not None:
             running[media_id] = running.get(media_id, False) or _task_has_override(task)
 
-    manual_ids = {media_id for media_id, override in jobs.items() if override}
-    eligible = Q(
-        can_download=True, downloaded=False, skip=False, manual_skip=False,
-        source__download_media=True,
-    )
-    media_rows = Media.objects.filter(eligible | Q(pk__in=manual_ids | running.keys())).values_list(
-        'pk', 'source_id', 'title', 'key', 'downloaded', 'skip', 'manual_skip',
-        'can_download', 'source__download_media', 'published', 'source__download_cap',
-    )
     sources = defaultdict(lambda: {'waiting': 0, 'active': []})
     waiting = {}
     for (
         media_id, source_id, title, key, downloaded, skip, manual_skip,
         can_download, source_downloads, published, cap,
-    ) in media_rows.iterator():
+    ) in _media_rows(jobs.keys() | running.keys()):
         if media_id in running and (not downloaded or running[media_id]):
             sources[source_id]['active'].append({'id': str(media_id), 'title': (title or '').strip() or key})
             continue
         if jobs.get(media_id):
             waiting[media_id] = source_id
             continue
-        if downloaded or skip or manual_skip or not can_download or not source_downloads:
+        if downloaded or skip or manual_skip or not source_downloads:
+            continue
+        # The worker checks source/skip/cap when a job starts. can_download
+        # is a prerequisite for automatic scheduling, not for an existing job.
+        if not can_download and media_id not in jobs:
             continue
         if cap > 0 and published and published <= now - timezone.timedelta(seconds=cap):
             continue

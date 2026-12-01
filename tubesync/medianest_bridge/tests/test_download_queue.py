@@ -37,7 +37,7 @@ class DownloadQueueTests(BridgeTestCase):
 
     def video(self, source, key, **state):
         video = make_media(source, key=key, title=key)
-        Media.objects.filter(pk=video.pk).update(can_download=True, **state)
+        Media.objects.filter(pk=video.pk).update(**({'can_download': True} | state))
         return video
 
     def test_capability_and_authentication(self):
@@ -92,4 +92,15 @@ class DownloadQueueTests(BridgeTestCase):
         }])
 
         Media.objects.filter(pk=video.pk).update(downloaded=True)
+        self.assertEqual(self.read(), [])
+
+    def test_a_queued_job_outlives_eligibility_but_still_obeys_the_skip_flag(self):
+        source = make_source()
+        video = self.video(source, 'queued-video', can_download=False)
+        self.assertEqual(self.read(), [])
+
+        self.queue.enqueue(self.download_task.s(str(video.pk)))
+        self.assertEqual(self.read(), [{'sourceId': str(source.pk), 'waiting': 1, 'active': []}])
+
+        Media.objects.filter(pk=video.pk).update(manual_skip=True)
         self.assertEqual(self.read(), [])
