@@ -1,0 +1,21 @@
+tubesync/medianest_bridge/README.md
+  s_37657aab5f09df::t_c25d396fd0eed4 25,560-561,591-598,875-881
+tubesync/medianest_bridge/tests/test_download_queue.py
+  s_37657aab5f09df::t_c25d396fd0eed4 76-77,84-85
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "438df5d08467069fd1c5f75604bbc5aa1af0e27f",
+  "prompts": {},
+  "sessions": {
+    "s_37657aab5f09df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22f15-86d3-7bd0-b435-f4006995ca8d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
