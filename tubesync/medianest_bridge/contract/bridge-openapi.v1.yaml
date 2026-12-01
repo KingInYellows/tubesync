@@ -2,7 +2,7 @@
 #
 # Canonical source: KingInYellows/medianest,
 #   docs/planning/tubesync-integration/bridge-openapi.v1.yaml
-#   @ eb0fffd2efbfc796c3607851312d84fedacd1a6a (MediaNest download tracker branch).
+#   @ d31f9ab81227db598f840a398a0ce1be76de0bd6 (MediaNest download tracker branch).
 #   Contract version 1.7.0 adds GET /download-queue and its optional
 #   readDownloadQueue capability.
 #   (Previous re-vendor: 61db623c10fa55126b024b15f3eea0aa06c21f22,
@@ -275,10 +275,15 @@ paths:
       summary: Read the download backlog and active videos by source
       description: >-
         Contract 1.7.0. Available when readDownloadQueue is true. Waiting
-        includes eligible indexed videos and pending download jobs, including
-        retries. Each media item is counted once per source and active jobs
-        are listed separately. The consumer filters the snapshot to linked
-        sources. Ordinary reads do not contact YouTube or enqueue work.
+        includes eligible indexed videos and pending file download jobs,
+        including retries. Automatic downloads require a source that downloads
+        videos and an item that is undownloaded, unskipped, and within its
+        source's publish-age cap. Unscheduled items also require a supported
+        format. A failed latest attempt without a waiting retry is excluded.
+        Explicit manual overrides follow the worker's bypass rules. Each media
+        item is counted once per source, and active jobs are listed separately.
+        The consumer filters the snapshot to linked sources. Ordinary reads do
+        not contact YouTube or enqueue work.
       parameters:
         - $ref: "#/components/parameters/CorrelationId"
         - $ref: "#/components/parameters/RequestId"
@@ -1433,6 +1438,7 @@ components:
           format: date-time
         sources:
           type: array
+          description: Sources with zero waiting videos and no active downloads are omitted.
           items:
             type: object
             required: [sourceId, waiting, active]
