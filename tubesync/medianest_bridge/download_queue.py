@@ -3,6 +3,9 @@ from collections import defaultdict
 from itertools import batched, chain
 from uuid import UUID
 
+from django.db.models import TextField
+from django.db.models.fields.json import KT
+from django.db.models.functions import Cast
 from django.utils import timezone
 from django_huey import get_queue
 
@@ -43,20 +46,17 @@ def _waiting_jobs():
 
 def _terminal_failures(media_ids):
     '''A newer attempt supersedes a failed attempt, including retries of the same task.'''
-    remaining = set(media_ids)
     failed = set()
-    if not remaining:
-        return failed
-
     attempts = TaskHistory.objects.filter(
         name=DOWNLOAD_TASK, start_at__isnull=False,
-    ).order_by('-start_at', '-pk').values_list('task_params', 'start_at', 'failed_at')
-    for params, started_at, failed_at in attempts.iterator():
-        media_id = _recorded_media_id(params)
-        if media_id in remaining:
-            remaining.remove(media_id)
-            if failed_at and failed_at >= started_at:
-                failed.add(media_id)
+    ).annotate(media_id=Cast(KT('task_params__0__0'), TextField())).order_by('-start_at', '-pk')
+    for batch in batched(media_ids, 500):
+        remaining = {str(media_id): media_id for media_id in batch}
+        relevant = attempts.filter(media_id__in=remaining).values_list('media_id', 'start_at', 'failed_at')
+        for media_id, started_at, failed_at in relevant.iterator():
+            candidate = remaining.pop(media_id, None)
+            if candidate is not None and failed_at and failed_at >= started_at:
+                failed.add(candidate)
             if not remaining:
                 break
     return failed

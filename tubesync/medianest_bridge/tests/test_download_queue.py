@@ -104,3 +104,16 @@ class DownloadQueueTests(BridgeTestCase):
 
         Media.objects.filter(pk=video.pk).update(manual_skip=True)
         self.assertEqual(self.read(), [])
+
+    def test_only_the_latest_attempt_for_each_waiting_video_matters(self):
+        source = make_source()
+        video = self.video(source, 'recent-attempt')
+        self.video(source, 'no-attempt-yet')
+        downloaded = self.video(source, 'old-download', downloaded=True)
+        now = timezone.now()
+        failure = now - timedelta(minutes=55)
+        make_download_task(video, start_at=now - timedelta(hours=1), failed_at=failure, end_at=failure)
+        make_download_task(video, start_at=now - timedelta(minutes=10), end_at=now - timedelta(minutes=9))
+        make_download_task(downloaded, start_at=now - timedelta(minutes=1), failed_at=now, end_at=now)
+
+        self.assertEqual(self.read(), [{'sourceId': str(source.pk), 'waiting': 2, 'active': []}])
