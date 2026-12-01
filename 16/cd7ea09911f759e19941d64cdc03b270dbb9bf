@@ -1,0 +1,37 @@
+tubesync/medianest_bridge/config.py
+  s_37657aab5f09df::t_642ed51ac8644c 30
+tubesync/medianest_bridge/README.md
+  s_37657aab5f09df::t_da64fd7c066601 24-27
+tubesync/medianest_bridge/download_queue.py
+  s_37657aab5f09df::t_642ed51ac8644c 1-20,22-28,33-55,57-73,75-93,95-117
+  s_37657aab5f09df::t_964d6e502a8205 21,29-32,56,74,94
+tubesync/medianest_bridge/views_download_queue.py
+  s_37657aab5f09df::t_642ed51ac8644c 1-10
+tubesync/medianest_bridge/tests/test_download_queue.py
+  s_37657aab5f09df::t_cea6baff0ea250 1-95
+tubesync/medianest_bridge/urls.py
+  s_37657aab5f09df::t_642ed51ac8644c 7,32-34
+  s_37657aab5f09df::t_ccbd25d693742c 35
+tubesync/medianest_bridge/views.py
+  s_37657aab5f09df::t_642ed51ac8644c 401
+tubesync/medianest_bridge/contract/bridge-openapi.v1.yaml
+  s_37657aab5f09df::t_e446a71aa8c6b0 5-9,92,125-126,271-296,1427-1457,1515-1518
+tubesync/medianest_bridge/contract/contract_fixtures.json
+  s_37657aab5f09df::t_942eb8b62cc62f 5,279-283,982-999
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "16cd7ea09911f759e19941d64cdc03b270dbb9bf",
+  "prompts": {},
+  "sessions": {
+    "s_37657aab5f09df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a22f15-86d3-7bd0-b435-f4006995ca8d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
