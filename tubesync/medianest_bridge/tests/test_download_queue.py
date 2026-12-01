@@ -73,12 +73,16 @@ class DownloadQueueTests(BridgeTestCase):
         revoked_task = self.download_task.s(str(revoked.pk), override=True)
         self.queue.enqueue(revoked_task)
         self.queue.revoke(revoked_task, revoke_once=True)
+        pending_ids = [queued.id for queued in self.queue.pending()]
+        scheduled_ids = [queued.id for queued in self.queue.scheduled()]
 
         self.assertCountEqual(self.read(), [
             {'sourceId': str(source.pk), 'waiting': 3, 'active': []},
             {'sourceId': str(index_only.pk), 'waiting': 1, 'active': []},
         ])
         self.assertTrue(self.queue.is_revoked(revoked_task, peek=True))
+        self.assertCountEqual([queued.id for queued in self.queue.pending()], pending_ids)
+        self.assertCountEqual([queued.id for queued in self.queue.scheduled()], scheduled_ids)
 
     def test_waiting_to_running_to_downloaded(self):
         source = make_source()
