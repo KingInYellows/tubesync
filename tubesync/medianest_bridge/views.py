@@ -398,6 +398,7 @@ class CapabilitiesView(BridgeView):
             'deleteSourceFiles': True,
             'syncSource': True,
             'readMedia': True,
+            'readDownloadQueue': True,
             # Contract 1.6.0 (MED-810): POST .../media/{id}/retry|skip
             # (views_controls.py).
             'retryMedia': True,

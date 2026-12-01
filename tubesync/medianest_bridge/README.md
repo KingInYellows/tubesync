@@ -21,6 +21,10 @@ also say why they failed (`failureKind`). See "Endpoints".
 **MED-816 (contract 1.6.1)** adds `nextCheckAt` to every source read: when
 TubeSync next looks the source over for new videos (`next_check.py`).
 
+**Contract 1.7.0** adds `GET /download-queue` and the `readDownloadQueue`
+capability. The queue snapshot includes the eligible backlog and active
+download titles grouped by source. It reads local state only.
+
 Every slice deliberately implements only the endpoints the vendored
 contract actually defines: no general paginated source list, no `GET
 /media/{mediaId}`, no `/tasks` endpoint. The M0 contract is scoped to the vertical-slice minimum by
