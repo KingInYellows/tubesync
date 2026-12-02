@@ -54,12 +54,12 @@ see that section for the current, authoritative list and line counts).
 ## 3. Bridge contract version
 
 **`bridge-openapi.v1.yaml` @ `35a9c069fe4f1512ff7b606c33c0c2a11c7efa76`**
-(canonical source: `KingInYellows/medianest`,
-`docs/planning/tubesync-integration/bridge-openapi.v1.yaml`), vendored
+(the 1.0.0 baseline, kept for history; canonical source:
+`KingInYellows/medianest`, `docs/planning/tubesync-integration/bridge-openapi.v1.yaml`), vendored
 read-only into `medianest_bridge/contract/bridge-openapi.v1.yaml`. `info.version:
 "1.0.0"` inside that file at that commit; the current vendored copy is
-`"1.7.0"` (adds `GET /download-queue` and the optional `readDownloadQueue`
-capability; 1.6.1, MED-816, added the optional, nullable `Source.nextCheckAt`;
+`"1.7.0"`, re-vendored from MediaNest `d31f9ab` as its header records
+(adds `GET /download-queue` and the optional `readDownloadQueue` capability; 1.6.1, MED-816, added the optional, nullable `Source.nextCheckAt`;
 1.6.0, MED-809/810/813, added source pause and schedule, video retry and skip,
 and `MediaItem.failureKind`; 1.5.0, MED-730, added `POST /videolists`, `POST
 /sources/{sourceUuid}/videos` and `DELETE /sources/{sourceUuid}/videos/{videoId}`;

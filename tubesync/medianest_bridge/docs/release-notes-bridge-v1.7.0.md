@@ -18,17 +18,22 @@ contains, what was verified and where it runs.
    download jobs, retries included. An automatic download needs a source
    that downloads videos and a video that is not downloaded, not skipped
    and inside the source's publish-age cap. A video no job has scheduled
-   also needs a supported format. A queued or active job is still counted
-   after a video's flags change, unless the video is skipped. A video whose
-   latest attempt failed, with no retry waiting, is left out. Each video
-   counts once per source.
-3. **Read-only.** The snapshot reads TubeSync's local media and Huey state.
+   also needs a supported format. A queued job counts without that format
+   check, but it still drops out when the video is downloaded or skipped,
+   the source stops downloading, or the video falls outside the publish-age
+   cap. A queued job started with `override` counts whatever the video's
+   flags. A video whose latest attempt failed, with no retry waiting, is
+   left out. Each video counts once per source.
+3. **Active downloads.** A running download job is listed under `active`
+   until the video is downloaded, even if the video was skipped after the
+   job started. A running `override` job stays listed until it ends.
+4. **Read-only.** The snapshot reads TubeSync's local media and Huey state.
    It never enqueues work and never contacts YouTube. It works in
    read-only mode.
-4. **Errors.** `401` when the bearer or CIDR check fails, and `503
+5. **Errors.** `401` when the bearer or CIDR check fails, and `503
    PROVIDER_UNAVAILABLE` when the bridge is disabled.
-5. **`GET /capabilities`** reports `readDownloadQueue` as true.
-6. **`BRIDGE_VERSION` is `1.7.0`**, so `GET /meta` shows "bridge 1.7.0".
+6. **`GET /capabilities`** reports `readDownloadQueue` as true.
+7. **`BRIDGE_VERSION` is `1.7.0`**, so `GET /meta` shows "bridge 1.7.0".
 
 ## Contract
 
@@ -62,5 +67,5 @@ do not call it.
 
 No migrations and no new settings. Recreate the container on the new
 image. Rolling back to `bridge-v1.6.1` only removes the queue view:
-`/capabilities` reports `readDownloadQueue` as false and MediaNest sees the
-capability gap.
+`/capabilities` omits `readDownloadQueue`, which the contract reads as
+false, so MediaNest shows "TubeSync update needed" for the queue.
