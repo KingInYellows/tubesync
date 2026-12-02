@@ -5,7 +5,8 @@ videos wait per source and which titles are downloading now. It adds one
 read-only endpoint; nothing else changes.
 
 Tagging and image publication are human-gated actions for the repository
-owner. This file records what the tag would contain and what was verified.
+owner. This file was written after the tag, so it records what the tag
+contains, what was verified and where it runs.
 
 ## What ships
 
@@ -43,16 +44,19 @@ do not call it.
 - The counts come from TubeSync's own records and Huey's queue. They are
   a snapshot, so a video can change state right after `checkedAt`.
 
-## Before tagging
+## Tag and release
 
-- Done: the bridge PR is #90. MediaNest #3642 carries contract 1.7.0. The
+- The bridge PR is #90. MediaNest #3642 carries contract 1.7.0. The
   vendored contract header points at `d31f9ab`, a commit on MediaNest's
   download tracker branch. The PR description names `eb0fffd` as the
-  canonical contract commit. Both belong to #3642. The header has not been
-  moved to a squash-merge SHA.
-- Tag `bridge-v1.7.0` on the `main` commit that merges this PR (`51babb1`).
-  The "MediaNest Bridge Release Image" run for the tag succeeded (run
-  46557339322).
+  canonical contract commit. Both belong to #3642, which squash-merged as
+  MediaNest `40976d3`. The header has not been moved to the squash-merge
+  SHA.
+- `bridge-v1.7.0` is tagged on `51babb1`, the `main` commit that merged
+  #90. The "MediaNest Bridge Release Image" run for the tag succeeded (run
+  46557339322, 2026-12-01 01:57Z).
+- The reference TubeSync host has run `bridge-v1.7.0` since 2026-12-01
+  02:16Z, paired with MediaNest `main`.
 
 ## Upgrade and rollback
 
