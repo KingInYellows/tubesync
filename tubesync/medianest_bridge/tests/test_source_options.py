@@ -202,7 +202,8 @@ class UpdateOptionsTestCase(ConfigDirMixin, BridgeTestCase):
     def test_a_failed_option_write_never_queues_the_resume_index(self):
         self.writable()
         source = make_source()
-        self.patch_json(f'{SOURCES_URL}/{source.pk}', {'paused': True})
+        paused = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'paused': True})
+        self.assertEqual(paused.status_code, 200, paused.content)
         TaskHistory.objects.all().delete()
         with (
             self.captureOnCommitCallbacks(execute=True),

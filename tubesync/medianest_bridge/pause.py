@@ -258,7 +258,11 @@ def apply_update(source_pk, *, paused=None, index_schedule=None):
             # Only once committed: a PATCH that fails after the resume rolls
             # it back, and must not leave an index queued (cubic review on
             # #93).
-            transaction.on_commit(lambda: schedule_sync_now_index(source))
+            # robust: a scheduling failure is logged by Django and must not
+            # skip the record cleanup below or turn the resume into a 500.
+            transaction.on_commit(
+                lambda: schedule_sync_now_index(source), robust=True,
+            )
             # The record goes only once the resume is committed, and only
             # if a later pause has not replaced it (Codex review on #86,
             # MED-851 item 6).

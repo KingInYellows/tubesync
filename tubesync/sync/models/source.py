@@ -376,8 +376,9 @@ class Source(db.models.Model):
             self.index_streams or
             self.index_videos or
             # Fork change (MED-815): an index-only source that reads only
-            # its Shorts tab is active too. Checked last: it reads a file.
-            (self.pk is not None and self.indexes_shorts())
+            # its Shorts tab is active too. Checked last, and only with a
+            # schedule set, because it reads a file.
+            (bool(self.index_schedule) and self.indexes_shorts())
         )
         return self.index_schedule and active
 
