@@ -683,6 +683,31 @@ class RetryMediaTestCase(ControlsTestMixin, BridgeTestCase):
         self.assertEqual(response.status_code, 202)
         schedule.assert_not_called()
 
+    def test_a_retry_queueing_its_work_after_commit_holds_off_a_second(self):
+        # Codex review on #92: the first retry queues its work after its
+        # commit; a second retry in that gap must not queue it again.
+        from django_huey import lock_task
+
+        self.writable()
+        make_failed_task(self.media)
+        key = f'retry_media:{self.media.uuid}'
+        held = lock_task(key, queue=Val(TaskQueue.DB))
+        held.acquire()
+        try:
+            with patch.object(TaskHistory, 'schedule') as schedule:
+                response = self.post(media_url(self.source.pk, self.media.pk, 'retry'))
+        finally:
+            held.release()
+        self.assertEqual(response.status_code, 202)
+        schedule.assert_not_called()
+        # The real retry releases it once its work is queued.
+        with has_metadata(True), patch.object(Media, 'save_to_metadata'), \
+                patch.object(TaskHistory, 'schedule') as schedule:
+            response = self.post(media_url(self.source.pk, self.media.pk, 'retry'))
+        self.assertEqual(response.status_code, 202)
+        self.assertIn(download_media_file.name, self.scheduled(schedule))
+        self.assertFalse(lock_task(key, queue=Val(TaskQueue.DB)).is_locked())
+
     def test_a_running_download_is_left_alone(self):
         self.writable()
         make_download_task(self.media)  # the running() shape

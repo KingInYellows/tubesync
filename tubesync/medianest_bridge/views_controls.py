@@ -328,6 +328,30 @@ class RetryMediaView(_MediaControlView):
         ):
             return _media_response(media)
 
+        # Held until the work below is queued: the work is queued after the
+        # commit, so the dedup checks of a second retry that got the row
+        # locks in between would find nothing and queue it all again. That
+        # retry answers like a repeat retry instead (Codex review on #92).
+        retry_lock = huey_lock_task(f'retry_media:{media.uuid}', queue=Val(TaskQueue.DB))
+        try:
+            retry_lock.acquire()
+        except TaskLockedException:
+            return _media_response(media)
+        try:
+            response = self._retry_locked(request_id, media)
+        finally:
+            retry_lock.release()
+        if response is not None:
+            return response
+        log.info(
+            'medianest_bridge: media retry media_id=%s source_uuid=%s request_id=%s',
+            media.pk, media.source_id, request_id,
+        )
+        return _media_response(media)
+
+    def _retry_locked(self, request_id, media):
+        '''The retry itself, under the retry lock. None once the work is
+        queued, else the response to send.'''
         with transaction.atomic():
             # The source row lock is the one PATCH /sources/{uuid} takes, so
             # a pause and a retry apply one after the other (CodeRabbit
@@ -361,11 +385,7 @@ class RetryMediaView(_MediaControlView):
                 media.save()
             else:
                 self._fetch_metadata_then_download(media)
-        log.info(
-            'medianest_bridge: media retry media_id=%s source_uuid=%s request_id=%s',
-            media.pk, media.source_id, request_id,
-        )
-        return _media_response(media)
+        return None
 
     @staticmethod
     def _fetch_metadata_then_download(media):
