@@ -603,9 +603,10 @@ choices inline -- most notably, TubeSync's `MediaState.UNKNOWN` maps to
 
 **Source choices, preview, defaults and size (contract 1.8.0)**
 
-- `POST /sources` and `PATCH /sources/{sourceUuid}` take `includeShorts`,
-  `includeLivestreams` (channels only; true on a playlist is
-  `400 SOURCE_INVALID`) and `downloadCapDays` (30, 180, 365 or null).
+- `POST /sources` and `PATCH /sources/{sourceUuid}` take `includeShorts`
+  and `includeLivestreams` (channels only; either set to true on a
+  playlist is `400 SOURCE_INVALID`) and `downloadCapDays` (30, 180, 365 or
+  null).
   `includeLivestreams` is TubeSync's `index_streams` and `downloadCapDays`
   its `download_cap`. TubeSync has no Shorts setting: `includeShorts` is a
   JSON record per source under `<config>/medianest-bridge/options/`, read
@@ -620,9 +621,10 @@ choices inline -- most notably, TubeSync's `MediaState.UNKNOWN` maps to
   (`limit` 1-500, default 100), so MediaNest can ask an admin before a big
   source downloads. Persists nothing; works in read-only mode
   (`source_preview.py`, `views_preview.py`).
-- `POST /sources/reapply-defaults` gives every `acq-src-` source the
-  current `MEDIANEST_BRIDGE_SOURCE_DEFAULTS` profile, minus the
-  per-source fields. It never re-downloads a video and never renames a
+- `POST /sources/reapply-defaults` gives every `acq-src-` channel (by ID)
+  and playlist the current `MEDIANEST_BRIDGE_SOURCE_DEFAULTS` profile,
+  minus the per-source fields. Video lists and sources being deleted are
+  skipped and not counted. It never re-downloads a video and never renames a
   file. Any source save queues TubeSync's rename cascade, so while that is
   on (`RENAME_ALL_SOURCES` / `RENAME_SOURCES`), or a path field changes,
   a source whose new settings would move a downloaded file is

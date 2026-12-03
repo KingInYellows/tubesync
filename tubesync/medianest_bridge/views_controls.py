@@ -94,21 +94,24 @@ class SourceDetailControlView(SourceDetailDeleteView):
             if refused:
                 return _invalid(request_id, refused)
         updated = source
-        if 'paused' in body or 'indexSchedule' in body:
-            updated = pause.apply_update(
-                source.pk,
-                paused=body.get('paused'),
-                index_schedule=body.get('indexSchedule'),
-            )
-        # Contract 1.8.0 (MED-814, MED-815).
-        if source_options.OPTION_FIELDS & set(body):
-            updated = source_options.apply_update(
-                source.pk,
-                include_shorts=body.get('includeShorts'),
-                include_livestreams=body.get('includeLivestreams'),
-                download_cap_days=body.get('downloadCapDays'),
-                set_cap='downloadCapDays' in body,
-            )
+        # One transaction, so a failed option write never leaves a pause or
+        # schedule change committed behind an error.
+        with transaction.atomic():
+            if 'paused' in body or 'indexSchedule' in body:
+                updated = pause.apply_update(
+                    source.pk,
+                    paused=body.get('paused'),
+                    index_schedule=body.get('indexSchedule'),
+                )
+            # Contract 1.8.0 (MED-814, MED-815).
+            if source_options.OPTION_FIELDS & set(body):
+                updated = source_options.apply_update(
+                    source.pk,
+                    include_shorts=body.get('includeShorts'),
+                    include_livestreams=body.get('includeLivestreams'),
+                    download_cap_days=body.get('downloadCapDays'),
+                    set_cap='downloadCapDays' in body,
+                )
         log.info(
             'medianest_bridge: source updated source_uuid=%s fields=%s request_id=%s',
             source.pk, ','.join(sorted(body)), request_id,

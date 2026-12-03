@@ -100,6 +100,23 @@ class CreateWithOptionsTestCase(ConfigDirMixin, BridgeTestCase):
         self.assertTrue(source.indexes_shorts())
         self.assertIn(f'{CHANNEL_URL}/shorts', source.index_metadata_keys())
 
+    def test_a_failed_shorts_record_rolls_the_source_back(self):
+        self.writable()
+        with patch.object(source_options, 'set_include_shorts', side_effect=OSError('disk full')):
+            response = post_json(
+                self.client, SOURCES_URL, create_body(includeShorts=True), **self.auth_header(),
+            )
+        self.assertEqual(response.status_code, 500)
+        self.assertFalse(Source.objects.filter(key=KEY).exists())
+
+    def test_the_cap_choices_match_the_validator(self):
+        from ..request_schemas import DOWNLOAD_CAP_DAY_CHOICES
+
+        self.assertEqual(tuple(sorted(source_options.DOWNLOAD_CAP_DAYS)), DOWNLOAD_CAP_DAY_CHOICES)
+        self.assertEqual(source_options.cap_seconds(None), 0)
+        with self.assertRaises(ValueError):
+            source_options.cap_seconds(90)
+
     def test_create_without_choices_keeps_the_defaults(self):
         self.writable()
         response = post_json(self.client, SOURCES_URL, create_body(), **self.auth_header())
@@ -161,6 +178,26 @@ class UpdateOptionsTestCase(ConfigDirMixin, BridgeTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(json.loads(response.content)['settings']['includeShorts'])
         self.assertFalse(source_options.includes_shorts(source))
+
+    def test_a_failed_index_request_puts_the_shorts_record_back(self):
+        self.writable()
+        source = make_source()
+        with patch.object(source_options, 'schedule_sync_now_index', side_effect=RuntimeError('queue down')):
+            response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'includeShorts': True})
+        self.assertEqual(response.status_code, 500)
+        # A retry sees Shorts off, turns them on and asks for the index.
+        self.assertFalse(source_options.includes_shorts(source))
+
+    def test_a_failed_option_write_keeps_the_pause_uncommitted(self):
+        self.writable()
+        source = make_source()
+        with patch.object(source_options, 'apply_update', side_effect=RuntimeError('boom')):
+            response = self.patch_json(
+                f'{SOURCES_URL}/{source.pk}', {'indexSchedule': 86400, 'includeLivestreams': True},
+            )
+        self.assertEqual(response.status_code, 500)
+        source.refresh_from_db()
+        self.assertEqual(source.index_schedule, HOURLY)
 
     def test_livestreams_and_cap(self):
         self.writable()

@@ -501,10 +501,8 @@ class Source(db.models.Model):
             kept by medianest_bridge in a record beside the database, not
             in a model field, so the fork adds no migration.
         '''
-        try:
-            from medianest_bridge.source_options import includes_shorts
-        except ImportError:
-            return False
+        # Imported here: source_options imports this module.
+        from medianest_bridge.source_options import includes_shorts
         return includes_shorts(self)
 
     @property

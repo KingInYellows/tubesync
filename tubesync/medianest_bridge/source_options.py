@@ -151,7 +151,14 @@ def form_overrides(body):
 
 def cap_seconds(days):
     '''TubeSync's download_cap for a caller's downloadCapDays (None: no cap).'''
-    return DOWNLOAD_CAP_DAYS.get(days, 0) if days else 0
+    if not days:
+        return 0
+    try:
+        return DOWNLOAD_CAP_DAYS[days]
+    except KeyError:
+        # request_schemas.DOWNLOAD_CAP_DAY_CHOICES lets only these through;
+        # a test keeps the two lists equal.
+        raise ValueError(f'downloadCapDays {days!r} has no TubeSync download_cap') from None
 
 
 def set_include_shorts(source_pk, include_shorts):
@@ -201,9 +208,18 @@ def apply_update(source_pk, *, include_shorts=None, include_livestreams=None,
             # TubeSync's own post-save handler re-checks every video not yet
             # downloaded against the new cap; a downloaded one never changes.
             source.save(update_fields=update_fields)
-        if include_shorts is not None and includes_shorts(source) != include_shorts:
+        shorts_changed = include_shorts is not None and includes_shorts(source) != include_shorts
+        if shorts_changed:
+            # The Shorts record is a file, outside the transaction: put it
+            # back if anything after it fails, so a retry sees the old state
+            # and asks for the index again.
             set_include_shorts(source.pk, include_shorts)
             tab_added = tab_added or include_shorts
-        if tab_added and not pause.is_paused(source):
-            schedule_sync_now_index(source)
+        try:
+            if tab_added and not pause.is_paused(source):
+                schedule_sync_now_index(source)
+        except Exception:
+            if shorts_changed:
+                set_include_shorts(source.pk, not include_shorts)
+            raise
     return Source.objects.get(pk=source_pk)

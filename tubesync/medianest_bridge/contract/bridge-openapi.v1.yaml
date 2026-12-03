@@ -479,6 +479,14 @@ paths:
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/CorrelationId"
         - $ref: "#/components/parameters/RequestId"
+      requestBody:
+        required: false
+        description: Empty, or an empty object. Any field is 400 SOURCE_INVALID.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
       responses:
         "200":
           description: What happened to each source.

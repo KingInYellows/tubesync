@@ -35,7 +35,6 @@ from sync.choices import TaskQueue, Val
 from sync.models import Media, Source
 
 from . import config, deletion
-from .mapping import map_source_type
 from .videolist import is_videolist
 
 # Per-source fields the defaults never overwrite.
@@ -149,7 +148,10 @@ def reapply_all():
         fields that were considered. Raises DefaultsUnavailable when the
         configured defaults are invalid.
     '''
-    from sync.management.commands.medianest_backfill_plex_sidecars import Command
+    from sync.management.commands.medianest_backfill_plex_sidecars import (
+        _TUBESYNC_TO_CONTRACT_SOURCE_TYPE,
+        Command,
+    )
 
     defaults_by_type, errors = config.load_validated_source_defaults()
     if errors:
@@ -166,7 +168,9 @@ def reapply_all():
     for source in _bridge_sources():
         if is_videolist(source) or deletion.is_pending_deletion(source):
             continue
-        overlay = overlays.get(map_source_type(source.source_type))
+        # The backfill command's own type map: a channel by handle never
+        # comes from the bridge, so it is left alone as that command does.
+        overlay = overlays.get(_TUBESYNC_TO_CONTRACT_SOURCE_TYPE.get(source.source_type))
         if overlay is None:
             continue
         try:

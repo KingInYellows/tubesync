@@ -406,7 +406,18 @@ def save_new_source(request_id, *, tubesync_source_type, canonical_key, name,
 
     if after_create is not None:
         # Before the first index runs: creation schedules it 10 minutes out.
-        after_create(source)
+        try:
+            after_create(source)
+        except Exception:
+            # The source and its choices (the Shorts record) land together:
+            # a source created without them is removed again rather than
+            # left behind a 500, which a retry would adopt without them.
+            log.exception(
+                'medianest_bridge: applying the choices of new source %s failed; removing it',
+                source.pk,
+            )
+            source.delete()
+            raise
     return _json_response(mapping.serialize_source(source), status=201)
 
 
