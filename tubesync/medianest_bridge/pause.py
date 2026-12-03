@@ -27,19 +27,20 @@
     had) is kept in a small JSON record per source under the config
     directory, next to TubeSync's database, so it is backed up and
     restored with it. The record is written before the source changes and
-    removed after resume, so a crash in between leaves at most a record
-    for a source that is not paused, which nothing reads: pausing again
-    overwrites it. A missing or unreadable record falls back to the
+    removed after a resume commits, so a crash or a failed commit in
+    between leaves at most a record for a source that is not paused,
+    which nothing reads: pausing again overwrites it. A missing or unreadable record falls back to the
     bridge's default schedule and downloads on.
 '''
 import json
 import os
 import tempfile
+import uuid
 from datetime import datetime, timezone as dt_timezone
 from pathlib import Path
 
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, transaction
 
 from common.logger import log
 from sync.choices import IndexSchedule, Val
@@ -102,7 +103,10 @@ def read_record(source):
 
 
 def _write_record(source, record):
-    '''Atomic write: a reader sees the old record or the new one, never half.'''
+    '''Atomic write: a reader sees the old record or the new one, never half.
+    Each write carries a fresh recordId, so two records never have the same
+    bytes and resume can tell whether it is still looking at its own.'''
+    record = dict(record, recordId=uuid.uuid4().hex)
     directory = record_dir()
     directory.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=directory, prefix='.tmp-', suffix='.json')
@@ -118,15 +122,51 @@ def _write_record(source, record):
         raise
 
 
-def _remove_record(source):
+def _record_bytes(source):
     try:
-        _record_path(source).unlink()
+        return _record_path(source).read_bytes()
     except FileNotFoundError:
-        pass
+        return None
     except OSError:
-        # A leftover record for a source that is not paused is never read
-        # (see the module docstring), so this is not worth failing resume.
-        log.warning('medianest_bridge: could not remove pause record for source %s', source.pk)
+        log.warning('medianest_bridge: unreadable pause record for source %s', source.pk)
+        return None
+
+
+def _remove_record_after_resume(source_pk, resumed_from):
+    '''
+        Runs once the resume has committed (MED-851 item 6). Removing the
+        record inside the transaction lost it when the commit then failed,
+        leaving a source at never index that could not be resumed. Under
+        the source row lock a pause takes to write its record, it removes
+        the record only if it is still the one this resume read, so a
+        pause that ran in between keeps its own.
+    '''
+    if resumed_from is None:
+        return
+    try:
+        _remove_matching_record(source_pk, resumed_from)
+    except DatabaseError:
+        # The resume itself is committed; a leftover record for a source
+        # that is not paused is never read, and the next pause replaces it.
+        log.warning(
+            'medianest_bridge: could not remove pause record for source %s after resume',
+            source_pk, exc_info=True,
+        )
+
+
+def _remove_matching_record(source_pk, resumed_from):
+    with transaction.atomic():
+        source = Source.objects.select_for_update().filter(pk=source_pk).first()
+        if source is None or _record_bytes(source) != resumed_from:
+            return
+        try:
+            _record_path(source).unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            # A leftover record for a source that is not paused is never
+            # read (see the module docstring), so this is not worth an error.
+            log.warning('medianest_bridge: could not remove pause record for source %s', source.pk)
 
 
 def _now_iso():
@@ -216,10 +256,13 @@ def apply_update(source_pk, *, paused=None, index_schedule=None):
             # the next index; ask for it now rather than after a whole
             # schedule period. Same dedup as POST /sources/{uuid}/sync.
             schedule_sync_now_index(source)
-            # Still under the row lock: a pause that runs right after this
-            # resume writes its own record, which an unlink after the lock
-            # is released could delete (Codex review on #86).
-            _remove_record(source)
+            # The record goes only once the resume is committed, and only
+            # if a later pause has not replaced it (Codex review on #86,
+            # MED-851 item 6).
+            resumed_from = _record_bytes(source)
+            transaction.on_commit(
+                lambda: _remove_record_after_resume(source.pk, resumed_from),
+            )
     return Source.objects.get(pk=source_pk)
 
 

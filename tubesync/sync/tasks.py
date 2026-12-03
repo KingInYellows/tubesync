@@ -285,6 +285,27 @@ def delete_deleted_sources():
         log.debug(f'Result: {result!r}')
 
 
+@retry_django_db(3)
+def _release_waiting_premiere(media):
+    '''One UPDATE that applies only while the row is still a waiting
+    premiere. Retried on a locked database, as save_model() is (cubic
+    review on #92).'''
+    return Media.objects.filter(
+        pk=media.pk, manual_skip=True, skip=False,
+    ).update(
+        manual_skip=media.manual_skip,
+        skip=media.skip,
+        title=media.title,
+    )
+
+
+@retry_django_db(3)
+def _save_premiere_title(media):
+    with atomic(durable=False):
+        media.save(update_fields={'title'})
+    sqlite_backoff()
+
+
 @db_periodic_task(
     huey_crontab(minute=40, strict=True,),
     priority=100,
@@ -294,6 +315,10 @@ def delete_deleted_sources():
 def upcoming_media():
     qs = Media.objects.filter(
         manual_skip=True,
+        # A waiting premiere has skip off (download_media_metadata());
+        # a skip by a person (TubeSync's Skip, the MediaNest bridge) sets
+        # both flags and is left alone (MED-851 item 3).
+        skip=False,
         published__isnull=False,
         published__gte=(
             # previous hour
@@ -303,7 +328,15 @@ def upcoming_media():
     for media in qs_gen(qs):
         valid, hours = media.wait_for_premiere()
         if valid:
-            save_model(media)
+            # MED-851 item 3: the flags change only while the row is still
+            # a waiting premiere, in one UPDATE, so a skip a person commits
+            # after the query above is never written over.
+            matched = _release_waiting_premiere(media)
+            if matched and not media.manual_skip:
+                # The premiere has started: run media_post_save() (metadata,
+                # thumbnail and download scheduling) without writing the
+                # flags again.
+                _save_premiere_title(media)
         log.debug(f'upcoming_media: wait_for_premiere: {media.key}: {valid=} {hours=}')
 
 
@@ -962,6 +995,38 @@ def keep_committed_skip(media):
         media.manual_skip = True
 
 
+_SKIP_FIELDS = frozenset(('skip', 'manual_skip'))
+
+
+def save_keeping_committed_skip(media, update_fields=None):
+    '''
+        Saves a video a task loaded before a network call without ever
+        writing over a manual skip committed meanwhile (MED-851 items 2
+        and 4). keep_committed_skip() alone leaves a gap between its read
+        and the save; here the save never writes skip or manual_skip, and
+        the task's own skip value (Media.refresh_formats() clears it) is
+        written by a single UPDATE that matches only while the row is not
+        manually skipped. No row lock, so no new SQLite lock waits
+        (MED-695).
+
+        update_fields: the fields this task changed; default every field.
+        Like Media.save() with update_fields, this raises DatabaseError
+        when the row is gone.
+    '''
+    keep_committed_skip(media)
+    if update_fields is None:
+        update_fields = {
+            field.name for field in Media._meta.concrete_fields
+            if not field.primary_key
+        }
+    update_fields = set(update_fields) - _SKIP_FIELDS
+    if not media.manual_skip:
+        # Before the save, so media_post_save()'s own skip update (from
+        # the filters) is the last word, as it was with a full save.
+        Media.objects.filter(pk=media.pk, manual_skip=False).update(skip=media.skip)
+    media.save(update_fields=update_fields)
+
+
 @db_task(delay=60, priority=60, retries=3, retry_delay=600, queue=Val(TaskQueue.LIMIT))
 def download_media_metadata(media_id, manual=False, download_after=False):
     '''
@@ -1050,9 +1115,17 @@ def download_media_metadata(media_id, manual=False, download_after=False):
                     published_datetime = now + timedelta(minutes=number(parts))
                 if published_datetime:
                     log.debug(number(parts))
-                    media.published = published_datetime
-                    media.manual_skip = True
-                    media.save()
+                    # MED-851 item 3: one UPDATE that matches only while
+                    # no manual skip has landed during the fetch. Saving
+                    # the row loaded before the fetch would write over a
+                    # skip, and upcoming_media() would later clear it.
+                    # skip=False marks a waiting premiere for
+                    # upcoming_media(); a skip by a person sets both.
+                    Media.objects.filter(pk=media.pk, manual_skip=False).update(
+                        published=published_datetime,
+                        manual_skip=True,
+                        skip=False,
+                    )
                     raise_exception = False
             except (ValueError, IndexError, OverflowError):
                 log.exception('could not assign published_datetime')
@@ -1060,6 +1133,8 @@ def download_media_metadata(media_id, manual=False, download_after=False):
         if raise_exception:
             raise
         log.debug(str(e))
+        # There is no metadata to save for a premiere that has not started.
+        return
     else:
         keep_metadata_lock = True
     finally:
@@ -1097,11 +1172,16 @@ def download_media_metadata(media_id, manual=False, download_after=False):
     if media.metadata_duration:
         media.duration = media.metadata_duration
 
-    keep_committed_skip(media)
+    if manual and download_after:
+        # MED-851 item 7: the bridge's retry downloads the video with one
+        # manual download (below), never the automatic one
+        # media_post_save() would queue for a video the filters pass, which
+        # has no override and fewer retries.
+        media._skip_automatic_download = True
 
     # Don't filter media here, the post_save signal will handle that
     try:
-        media.save()
+        save_keeping_committed_skip(media)
     # ruff: ignore[TRY203]
     except Exception:
         raise
@@ -1117,9 +1197,11 @@ def download_media_metadata(media_id, manual=False, download_after=False):
         manual and
         media.can_download and
         not media.manual_skip and
-        # A skipped video gets no automatic download either, so a bridge
-        # retry chains the manual one too (Codex review on tubesync #86).
-        (not source.download_media or (download_after and media.skip))
+        # A bridge retry always chains the manual download: for a video
+        # the filters skip there is no automatic one (Codex review on
+        # tubesync #86), and for one they pass media_post_save() left it
+        # out (MED-851 item 7).
+        (not source.download_media or download_after)
     ):
         # media_post_save() (triggered by media.save() above) recalculated
         # can_download from the metadata we just fetched, but its own
@@ -1217,8 +1299,11 @@ def download_media_image(media_id, url, manual=False):
         # Media.save() only updates a row read from the database, so this
         # raises when the row was deleted meanwhile (MediaNest bridge,
         # MED-730: a video taken off a video list).
-        keep_committed_skip(media)
-        media.save()
+        # Only the thumbnail: a whole-row save would write over a skip
+        # committed during the fetch (MED-851 item 4).
+        save_keeping_committed_skip(
+            media, update_fields={'thumb', 'thumb_width', 'thumb_height'},
+        )
     except db.DatabaseError as e:
         if Media.objects.filter(pk=media.pk).exists():
             # The row is still there: a transient failure (such as a
@@ -1290,8 +1375,17 @@ def download_media_file(media_id, override=False, *, task=None):
         # MediaNest bridge (MED-730): a video taken off a video list while
         # this task waited for the lock is gone; downloading it would save
         # the deleted row again.
-        if not Media.objects.filter(pk=media.pk).exists():
+        committed = Media.objects.filter(pk=media.pk).values('skip', 'manual_skip').first()
+        if committed is None:
             raise CancelExecution(_('no such media'), retry=False)
+        # MED-851 item 5: a skip committed after download_checklist() and
+        # before this lock. The bridge's skip takes the same lock, so it
+        # either lands before this read or answers MEDIA_BUSY. A manual
+        # skip stops even an override download: a retry clears it first.
+        if committed['manual_skip'] or (committed['skip'] and not override):
+            log.info(f'Not downloading media: {media} (UUID: {media.pk}), '
+                     'it was skipped while the task waited')
+            return
         filepath = media.filepath
         container = format_str = None
         log.info(f'Downloading media: {media} (UUID: {media.pk}) to: "{filepath}"')
@@ -1425,7 +1519,9 @@ class RefreshFormatsBackoff(BackoffAlgorithm):
         return 600 + (3600 * attempt)
 
 @db_task(priority=50, retries=15, backoff_class=RefreshFormatsBackoff, task_base=AttemptsTask, queue=Val(TaskQueue.LIMIT))
-def refresh_formats(media_id):
+def refresh_formats(media_id, manual_download=False):
+    '''manual_download: a manual download is queued beside this task (the
+    bridge's retry), so this save must not queue an automatic one too.'''
     try:
         media = Media.objects.get(pk=media_id)
     except Media.DoesNotExist as e:
@@ -1457,10 +1553,14 @@ def refresh_formats(media_id):
             exc.save = save
             raise exc
         # Media.refresh_formats() also clears skip on this instance.
-        keep_committed_skip(media)
         # the metadata has already been saved, trigger the post_save signal
         log.info(f'Saving refreshed formats for "{media.key}": {msg}')
-        media.save()
+        if manual_download:
+            # The manual download may still be waiting for a worker, and
+            # media_post_save() only sees running downloads (cubic review
+            # on #92, MED-851 item 7).
+            media._skip_automatic_download = True
+        save_keeping_committed_skip(media)
 
 
 @db_task(delay=300, priority=80, retries=5, retry_delay=600, queue=Val(TaskQueue.FS))
