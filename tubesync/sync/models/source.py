@@ -32,6 +32,22 @@ def _has_index_metadata_value(value):
     return bool(value) or value in (0, False,)
 
 
+def share_queue_room(room, tabs):
+    '''
+        Fork change (MED-815): how many of each tab's newest entries fit in
+        a queue of `room` entries, shared fairly: each tab gets an equal
+        share, and a tab with fewer entries than its share leaves the rest
+        to the others. Returns one count per tab, in `tabs` order.
+    '''
+    counts = [0] * len(tabs)
+    order = sorted(range(len(tabs)), key=lambda i: len(tabs[i]))
+    for done, i in enumerate(order):
+        share = room // (len(tabs) - done)
+        counts[i] = min(len(tabs[i]), share)
+        room -= counts[i]
+    return counts
+
+
 class Source(db.models.Model):
     '''
         A Source is a source of media. Currently, this is either a YouTube channel
@@ -698,18 +714,24 @@ class Source(db.models.Model):
                         entries.maxlen - len(entries),
                     )
                     entries.extend(reversed(streams[: allowed_streams]))
-            # Fork change (MED-815): the shorts tab, sharing the queue the
-            # same way the streams tab does.
+            # Fork change (MED-815): the shorts tab. With a bounded queue,
+            # the room is shared out across every enabled tab together
+            # (share_queue_room), so adding Shorts never pushes a tab's
+            # videos out of the queue.
             if self.indexes_shorts():
                 shorts = self.get_index('shorts')
-                if entries.maxlen is None or 0 == len(entries):
+                if entries.maxlen is None:
                     entries.extend(reversed(shorts))
                 else:
-                    allowed_shorts = max(
-                        entries.maxlen // 2,
-                        entries.maxlen - len(entries),
-                    )
-                    entries.extend(reversed(shorts[: allowed_shorts]))
+                    tabs = []
+                    if self.index_videos:
+                        tabs.append(videos)
+                    if self.index_streams:
+                        tabs.append(streams)
+                    tabs.append(shorts)
+                    entries.clear()
+                    for tab, room in zip(tabs, share_queue_room(entries.maxlen, tabs)):
+                        entries.extend(reversed(tab[: room]))
 
         return entries
 

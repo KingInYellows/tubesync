@@ -11,10 +11,13 @@
     - re-download a video: TubeSync's post-save handler re-checks only
       videos not downloaded yet, so those use the new settings and every
       downloaded video stays as it is;
-    - rename a downloaded file. When a changed field could change where a
-      video's file belongs (the backfill command's _PATH_FIELDS) and any
-      downloaded video's file is not already where the new settings would
-      put it, the source is left alone and reported as `needsRename`: the
+    - rename a downloaded file. Saving a source queues TubeSync's rename
+      cascade, which moves every downloaded file to where the settings put
+      it. So when that cascade is on (RENAME_ALL_SOURCES / RENAME_SOURCES),
+      or a changed field could change where a file belongs (the backfill
+      command's _PATH_FIELDS), and any downloaded video's file is not
+      already where the new settings would put it, the source is left
+      alone and reported as `needsRename`: the
       operator command medianest_backfill_plex_sidecars applies it with its
       own safety checks. A source with a download in progress is left
       alone the same way (`busy`) and can be retried later.
@@ -114,7 +117,13 @@ def reapply_to_source(source, overlay, command):
     changes = command._overlay_changes(original, form.cleaned_data, overlay)
     if not changes:
         return 'unchanged'
-    if _PATH_FIELDS & set(changes):
+    # Any save of a source queues TubeSync's rename cascade
+    # (source_post_save -> save_all_media_for_source ->
+    # rename_all_media_for_source), which moves every downloaded file to
+    # where the source's settings now put it, whichever field changed. So
+    # the files are checked whenever that cascade is on, not only when a
+    # path field changes.
+    if _PATH_FIELDS & set(changes) or command._cascade_enabled_for(source):
         if _media_locked(source):
             return 'busy'
         if _file_would_move(source, form.instance):

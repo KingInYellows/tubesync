@@ -139,8 +139,9 @@ Twenty-two upstream files are touched at twenty points (`settings.py` twice; poi
    `Source.indexes_shorts()`, which asks `medianest_bridge.source_options`
    whether the source includes its Shorts tab (a record beside the
    database, so no migration); `index_media()` then also reads the shorts
-   tab, sharing the entry queue the way the streams tab does, and
-   `index_metadata_keys()` lists it last.
+   tab. With `MAX_ENTRIES_PROCESSING` set, `share_queue_room()` shares the
+   entry queue across every enabled tab together, so Shorts never push a
+   tab's videos out. `index_metadata_keys()` lists the shorts tab last.
 8. `sync/models/metadata.py` (Plex T1) -- `Metadata.ingest_metadata`'s
    `published` fallback (when the ingested data has neither
    `release_timestamp` nor `timestamp`) now tries `upload_date` (parsed
@@ -610,6 +611,9 @@ choices inline -- most notably, TubeSync's `MediaState.UNKNOWN` maps to
   JSON record per source under `<config>/medianest-bridge/options/`, read
   by the fork's `Source.indexes_shorts()`. Turning a tab on asks for an
   index right away unless the source is paused (`source_options.py`).
+  Turning one off keeps the videos already found, except on a source with
+  TubeSync's `delete_removed_media` on (the bridge never sets it), where
+  TubeSync's next index removes them like any video that leaves a channel.
   `Source.settings` reports all three.
 - `POST /sources/preview` lists the requested tabs flat, through
   TubeSync's own yt-dlp options, and stops at `limit + 1` entries per tab
@@ -619,7 +623,9 @@ choices inline -- most notably, TubeSync's `MediaState.UNKNOWN` maps to
 - `POST /sources/reapply-defaults` gives every `acq-src-` source the
   current `MEDIANEST_BRIDGE_SOURCE_DEFAULTS` profile, minus the
   per-source fields. It never re-downloads a video and never renames a
-  file: a source whose new settings would move a downloaded file is
+  file. Any source save queues TubeSync's rename cascade, so while that is
+  on (`RENAME_ALL_SOURCES` / `RENAME_SOURCES`), or a path field changes,
+  a source whose new settings would move a downloaded file is
   reported as `needsRename` and left for
   `medianest_backfill_plex_sidecars`, and one with a download in progress
   as `busy` (`reapply_defaults.py`).

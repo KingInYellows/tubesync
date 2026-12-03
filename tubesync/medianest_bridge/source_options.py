@@ -176,7 +176,11 @@ def apply_update(source_pk, *, include_shorts=None, include_livestreams=None,
         index right away, as POST /sources/{uuid}/sync does, unless the
         source is paused; the index finds that tab's videos. Turning one off
         stops looking for new videos on that tab; videos already found stay
-        as they are, downloaded or not. Callers validate the fields first.
+        as they are, downloaded or not. One exception is TubeSync's own:
+        with the source's "delete removed media" on (the bridge never turns
+        it on), TubeSync's next index removes videos no longer on an indexed
+        tab, as it does for any video that leaves a channel. Callers
+        validate the fields first.
     '''
     from . import pause
 

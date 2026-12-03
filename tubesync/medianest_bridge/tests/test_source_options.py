@@ -233,6 +233,33 @@ class IndexShortsTestCase(ConfigDirMixin, BridgeTestCase):
             self.assertEqual(calls, ['videos', 'shorts'])
             self.assertEqual(len(entries), 2)
 
+    @override_settings(MAX_ENTRIES_PROCESSING=100)
+    def test_a_bounded_queue_keeps_a_share_of_every_tab(self):
+        source = make_source(index_streams=True)
+        source_options.set_include_shorts(source.pk, True)
+
+        def fake_get_index(self, url_type):
+            return [{'id': f'{url_type}-{n}'} for n in range(200)]
+
+        with patch.object(Source, 'get_index', fake_get_index):
+            entries = list(source.index_media())
+        tabs = [entry['id'].split('-')[0] for entry in entries]
+        self.assertEqual(len(entries), 100)
+        self.assertEqual(
+            {tab: tabs.count(tab) for tab in set(tabs)},
+            {'videos': 33, 'streams': 33, 'shorts': 34},
+        )
+        # Each tab keeps its newest entries (get_index lists newest first).
+        self.assertIn({'id': 'videos-0'}, entries)
+        self.assertNotIn({'id': 'videos-40'}, entries)
+
+    def test_share_queue_room_gives_unused_room_to_the_others(self):
+        from sync.models.source import share_queue_room
+
+        self.assertEqual(share_queue_room(100, [[0] * 10, [0] * 200, [0] * 200]), [10, 45, 45])
+        self.assertEqual(share_queue_room(100, [[0] * 200]), [100])
+        self.assertEqual(share_queue_room(10, [[], [0] * 3]), [0, 3])
+
     def test_unreadable_record_means_no_shorts(self):
         source = make_source()
         source_options.record_dir().mkdir(parents=True, exist_ok=True)
@@ -442,6 +469,33 @@ class ReapplyDefaultsTestCase(ConfigDirMixin, BridgeTestCase):
         self.assertEqual(body['updated'], 1)
         source.refresh_from_db()
         self.assertEqual(source.media_format, '{yyyy_mm_dd}_{key}.{ext}')
+
+    @override_settings(RENAME_ALL_SOURCES=True)
+    def test_any_change_is_held_while_the_rename_cascade_would_move_files(self):
+        # Saving a source queues TubeSync's rename of every downloaded file,
+        # whichever field changed, so a non-path field is checked too.
+        self.writable(MEDIANEST_BRIDGE_SOURCE_DEFAULTS=json.dumps({
+            'channel': {'write_json': True}, 'playlist': {},
+        }))
+        source = make_source(write_json=False)
+        with patch('medianest_bridge.reapply_defaults._file_would_move', return_value=True), \
+                patch('medianest_bridge.reapply_defaults._media_locked', return_value=False):
+            body = json.loads(self.reapply().content)
+        self.assertEqual(body['needsRename'], 1)
+        source.refresh_from_db()
+        self.assertFalse(source.write_json)
+
+    @override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=())
+    def test_a_non_path_change_is_applied_when_the_cascade_is_off(self):
+        self.writable(MEDIANEST_BRIDGE_SOURCE_DEFAULTS=json.dumps({
+            'channel': {'write_json': True}, 'playlist': {},
+        }))
+        source = make_source(write_json=False)
+        with patch('medianest_bridge.reapply_defaults._file_would_move', return_value=True):
+            body = json.loads(self.reapply().content)
+        self.assertEqual(body['updated'], 1)
+        source.refresh_from_db()
+        self.assertTrue(source.write_json)
 
     def test_read_only_and_bad_body(self):
         self.enable_bridge()
