@@ -220,12 +220,24 @@ def _pending_retry_metadata_fetch(media):
             verbose_name__startswith=_REVOKED_VERBOSE_PREFIX,
         ),
     )
+    executed = list(get_model_tasks(
+        str(media.pk),
+        name='download_media_metadata',
+        qs=TaskHistory.objects.filter(start_at__isnull=False),
+    ))
     for task in candidates:
         # task_params[1] is repr(kwargs), as mapping._task_has_override().
         params = task.task_params or []
         if len(params) < 2 or "'download_after': True" not in (params[1] or ''):
             continue
-        if task.start_at is None and _huey_revoked(task):
+        if task.start_at is None and (
+            _huey_revoked(task)
+            # A twin huey revoked and a worker already dequeued: its
+            # revoke is gone and its row still looks queued, behind a
+            # sibling that ran and failed (CodeRabbit review on #92; the
+            # same shape check _not_started_download() uses).
+            or mapping._pending_likely_auto_revoked_duplicate(task, executed)
+        ):
             continue
         return task
     return None

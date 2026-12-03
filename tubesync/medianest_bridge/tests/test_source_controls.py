@@ -578,6 +578,31 @@ class RetryMediaTestCase(ControlsTestMixin, BridgeTestCase):
         self.assertEqual(response.status_code, 202)
         self.assertFalse(self.metadata_fetches(schedule))
 
+    def test_a_dequeued_revoked_retry_fetch_does_not_block_the_next_retry(self):
+        # CodeRabbit review on #92: the running twin revoked this row and
+        # then failed; once a worker dequeued it, huey's revoke is gone.
+        self.writable()
+        params = [[str(self.media.pk)], repr({'manual': True, 'download_after': True})]
+        failed_at = timezone.now() - timezone.timedelta(seconds=30)
+        make_download_task(
+            self.media, name='sync.tasks.download_media_metadata',
+            start_at=failed_at - timezone.timedelta(seconds=30),
+            end_at=failed_at, failed_at=failed_at, attempts=1,
+            scheduled_at=failed_at - timezone.timedelta(seconds=30),
+            task_params=params,
+        )
+        make_download_task(
+            self.media, name='sync.tasks.download_media_metadata',
+            start_at=None, attempts=0,
+            end_at=failed_at - timezone.timedelta(seconds=25),
+            scheduled_at=timezone.now() + timezone.timedelta(seconds=60),
+            task_params=params,
+        )
+        with patch.object(TaskHistory, 'schedule') as schedule:
+            response = self.post(media_url(self.source.pk, self.media.pk, 'retry'))
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(len(self.metadata_fetches(schedule)), 1)
+
     def test_an_automatic_metadata_fetch_does_not_stand_in_for_a_retry(self):
         # The automatic fetch has no download_after: it would not download
         # a video the filters skip.
