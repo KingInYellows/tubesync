@@ -45,6 +45,10 @@ def _count_opts(limit):
         'playlist_items': f'1-{limit + 1}',
         'socket_timeout': LOOKUP_SOCKET_TIMEOUT_SECONDS,
         'extractor_retries': LOOKUP_EXTRACTOR_RETRIES,
+        # An operator's YOUTUBE_DEFAULTS may set ignoreerrors; a lookup that
+        # failed must raise, not count as zero videos (get_media_info() does
+        # the same).
+        'ignoreerrors': False,
     })
     return opts
 

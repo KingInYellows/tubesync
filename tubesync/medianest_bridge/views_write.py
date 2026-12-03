@@ -458,7 +458,7 @@ def source_deleting(request_id):
     )
 
 
-def _source_defaults_unavailable(request_id):
+def _source_defaults_unavailable(request_id, blocked='create or adopt sources'):
     '''
         The contract's Error.code enum (bridge-openapi.v1.yaml) has no
         code that specifically means "the bridge's own server-side
@@ -481,14 +481,15 @@ def _source_defaults_unavailable(request_id):
         CreateSourceView.post (via _source_defaults_or_error() above) --
         the wording below deliberately says "create or adopt sources",
         not just "create", since T3 (source-defaults) made this the
-        response for both.
+        response for both. POST /sources/reapply-defaults passes its own
+        `blocked` wording: only it is refused when one profile is invalid.
     '''
     return error_response(
         status=503,
         code='PROVIDER_UNAVAILABLE',
         title='Bridge source defaults misconfigured',
         detail=(
-            'The bridge cannot create or adopt sources until its own '
+            f'The bridge cannot {blocked} until its own '
             'MEDIANEST_BRIDGE_SOURCE_DEFAULTS configuration is fixed; see '
             "this bridge's GET /health/ready sourceDefaults component "
             'for the specific error(s).'

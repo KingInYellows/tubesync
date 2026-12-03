@@ -168,8 +168,14 @@ class UpdateOptionsTestCase(ConfigDirMixin, BridgeTestCase):
     def test_turning_shorts_on_asks_for_an_index(self):
         self.writable()
         source = make_source()
-        response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'includeShorts': True})
+        # make_source() already queued an index; the PATCH must ask again.
+        with patch.object(
+            source_options, 'schedule_sync_now_index',
+            wraps=source_options.schedule_sync_now_index,
+        ) as scheduled:
+            response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'includeShorts': True})
         self.assertEqual(response.status_code, 200, response.content)
+        scheduled.assert_called_once()
         self.assertTrue(json.loads(response.content)['settings']['includeShorts'])
         self.assertTrue(source_options.includes_shorts(source))
         self.assertIsNotNone(find_pending_or_running_index_task(str(source.pk)))
@@ -214,6 +220,26 @@ class UpdateOptionsTestCase(ConfigDirMixin, BridgeTestCase):
             )
         self.assertEqual(response.status_code, 500)
         self.assertIsNone(find_pending_or_running_index_task(str(source.pk)))
+
+    def test_a_failure_after_the_option_write_puts_shorts_back(self):
+        # CodeRabbit review on #93: the Shorts record is a file, so the
+        # view restores it when the request fails after apply_update().
+        self.writable()
+        source = make_source()
+        real = source_options.apply_update
+
+        def then_fail(*args, **kwargs):
+            real(*args, **kwargs)
+            raise RuntimeError('boom')
+
+        with patch.object(source_options, 'apply_update', side_effect=then_fail):
+            response = self.patch_json(
+                f'{SOURCES_URL}/{source.pk}', {'includeShorts': True, 'downloadCapDays': 30},
+            )
+        self.assertEqual(response.status_code, 500)
+        self.assertFalse(source_options.includes_shorts(source))
+        source.refresh_from_db()
+        self.assertFalse(source.download_cap)
 
     def test_a_shorts_only_index_only_source_is_active_and_indexes(self):
         self.writable()
@@ -570,6 +596,20 @@ class ReapplyDefaultsTestCase(ConfigDirMixin, BridgeTestCase):
         source.refresh_from_db()
         self.assertTrue(source.write_json)
 
+    @override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=())
+    def test_a_download_in_progress_is_busy_even_when_no_file_would_move(self):
+        # CodeRabbit review on #93: the contract counts any source with a
+        # download in progress as busy.
+        self.writable(MEDIANEST_BRIDGE_SOURCE_DEFAULTS=json.dumps({
+            'channel': {'write_json': True}, 'playlist': {},
+        }))
+        source = make_source(write_json=False)
+        with patch('medianest_bridge.reapply_defaults._media_locked', return_value=True):
+            body = json.loads(self.reapply().content)
+        self.assertEqual(body['busy'], 1)
+        source.refresh_from_db()
+        self.assertFalse(source.write_json)
+
     def test_read_only_and_bad_body(self):
         self.enable_bridge()
         self.assertEqual(self.reapply().status_code, 403)
@@ -580,7 +620,9 @@ class ReapplyDefaultsTestCase(ConfigDirMixin, BridgeTestCase):
         self.writable(MEDIANEST_BRIDGE_SOURCE_DEFAULTS='{not json')
         response = self.reapply()
         self.assertEqual(response.status_code, 503)
-        self.assertEqual(json.loads(response.content)['code'], 'PROVIDER_UNAVAILABLE')
+        body = json.loads(response.content)
+        self.assertEqual(body['code'], 'PROVIDER_UNAVAILABLE')
+        self.assertIn('cannot reapply source defaults', body['detail'])
 
 
 class CapabilitiesTestCase(BridgeTestCase):
@@ -615,3 +657,16 @@ class FileWouldMoveTestCase(ConfigDirMixin, BridgeTestCase):
             self.assertTrue(_file_would_move(source, source))
         with patch.object(Media, 'filepath', new_callable=PropertyMock, side_effect=ValueError('bad')):
             self.assertTrue(_file_would_move(source, source))
+
+
+class CountOptionsTestCase(BridgeTestCase):
+
+    def test_a_failed_lookup_raises_even_when_the_defaults_ignore_errors(self):
+        # CodeRabbit review on #93: an operator's YOUTUBE_DEFAULTS may set
+        # ignoreerrors, which would turn a failed count into zero videos.
+        from sync import youtube
+
+        from .. import source_preview
+
+        with patch.dict(youtube._defaults, {'ignoreerrors': True}):
+            self.assertIs(source_preview._count_opts(10)['ignoreerrors'], False)

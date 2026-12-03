@@ -93,6 +93,24 @@ class SourceDetailControlView(SourceDetailDeleteView):
             ]
             if refused:
                 return _invalid(request_id, refused)
+        shorts_before = source_options.includes_shorts(source)
+        try:
+            updated = self._apply(source, body)
+        except Exception:
+            # The Shorts record is a file the rollback cannot undo: put it
+            # back whenever the request fails, even after apply_update()
+            # returned (CodeRabbit review on #93).
+            if source_options.includes_shorts(source) != shorts_before:
+                source_options.set_include_shorts(source.pk, shorts_before)
+            raise
+        log.info(
+            'medianest_bridge: source updated source_uuid=%s fields=%s request_id=%s',
+            source.pk, ','.join(sorted(body)), request_id,
+        )
+        return JsonResponse(mapping.serialize_source(updated))
+
+    @staticmethod
+    def _apply(source, body):
         updated = source
         # One transaction, so a failed option write never leaves a pause or
         # schedule change committed behind an error.
@@ -112,11 +130,7 @@ class SourceDetailControlView(SourceDetailDeleteView):
                     download_cap_days=body.get('downloadCapDays'),
                     set_cap='downloadCapDays' in body,
                 )
-        log.info(
-            'medianest_bridge: source updated source_uuid=%s fields=%s request_id=%s',
-            source.pk, ','.join(sorted(body)), request_id,
-        )
-        return JsonResponse(mapping.serialize_source(updated))
+        return updated
 
 
 def _media_or_error(source, media_id, request_id):

@@ -116,7 +116,7 @@ class ReapplyDefaultsView(BridgeView):
                 'medianest_bridge: refusing POST /sources/reapply-defaults -- '
                 'MEDIANEST_BRIDGE_SOURCE_DEFAULTS is invalid: %s', e,
             )
-            return _source_defaults_unavailable(request_id)
+            return _source_defaults_unavailable(request_id, blocked='reapply source defaults')
         log.info(
             'medianest_bridge: reapply-defaults updated=%s unchanged=%s needsRename=%s '
             'busy=%s failed=%s request_id=%s',
