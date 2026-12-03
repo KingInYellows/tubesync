@@ -32,6 +32,22 @@ def _has_index_metadata_value(value):
     return bool(value) or value in (0, False,)
 
 
+def share_queue_room(room, tabs):
+    '''
+        Fork change (MED-815): how many of each tab's newest entries fit in
+        a queue of `room` entries, shared fairly: each tab gets an equal
+        share, and a tab with fewer entries than its share leaves the rest
+        to the others. Returns one count per tab, in `tabs` order.
+    '''
+    counts = [0] * len(tabs)
+    order = sorted(range(len(tabs)), key=lambda i: len(tabs[i]))
+    for done, i in enumerate(order):
+        share = room // (len(tabs) - done)
+        counts[i] = min(len(tabs[i]), share)
+        room -= counts[i]
+    return counts
+
+
 class Source(db.models.Model):
     '''
         A Source is a source of media. Currently, this is either a YouTube channel
@@ -358,7 +374,11 @@ class Source(db.models.Model):
         active = (
             self.download_media or
             self.index_streams or
-            self.index_videos
+            self.index_videos or
+            # Fork change (MED-815): an index-only source that reads only
+            # its Shorts tab is active too. Checked last, and only with a
+            # schedule set, because it reads a file.
+            (bool(self.index_schedule) and self.indexes_shorts())
         )
         return self.index_schedule and active
 
@@ -464,16 +484,30 @@ class Source(db.models.Model):
             Keys of the index `Metadata` rows `get_index` stores for this
             source, in preference order: the videos tab when `index_videos`
             is set, then the streams tab when `index_streams` is set and the
-            source is not a playlist. The one place that decides which index
-            rows `download_source_images`, `get_image_urls` and
-            `sync.tvshow_nfo` read.
+            source is not a playlist, then (fork change, MED-815) the shorts
+            tab when indexes_shorts() and the source is not a playlist. The
+            one place that decides which index rows `download_source_images`,
+            `get_image_urls` and `sync.tvshow_nfo` read.
         '''
         keys = []
         if self.index_videos:
             keys.append(self.get_index_url('videos'))
         if self.index_streams and not self.is_playlist:
             keys.append(self.get_index_url('streams'))
+        if not self.is_playlist and self.indexes_shorts():
+            keys.append(self.get_index_url('shorts'))
         return keys
+
+    def indexes_shorts(self):
+        '''
+            Fork change (MED-815): whether this source also indexes the
+            channel's Shorts tab, which upstream never reads. The choice is
+            kept by medianest_bridge in a record beside the database, not
+            in a model field, so the fork adds no migration.
+        '''
+        # Imported here: source_options imports this module.
+        from medianest_bridge.source_options import includes_shorts
+        return includes_shorts(self)
 
     @property
     def format_summary(self):
@@ -682,6 +716,24 @@ class Source(db.models.Model):
                         entries.maxlen - len(entries),
                     )
                     entries.extend(reversed(streams[: allowed_streams]))
+            # Fork change (MED-815): the shorts tab. With a bounded queue,
+            # the room is shared out across every enabled tab together
+            # (share_queue_room), so adding Shorts never pushes a tab's
+            # videos out of the queue.
+            if self.indexes_shorts():
+                shorts = self.get_index('shorts')
+                if entries.maxlen is None:
+                    entries.extend(reversed(shorts))
+                else:
+                    tabs = []
+                    if self.index_videos:
+                        tabs.append(videos)
+                    if self.index_streams:
+                        tabs.append(streams)
+                    tabs.append(shorts)
+                    entries.clear()
+                    for tab, room in zip(tabs, share_queue_room(entries.maxlen, tabs)):
+                        entries.extend(reversed(tab[: room]))
 
         return entries
 

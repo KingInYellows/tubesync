@@ -5,6 +5,7 @@ from .views_resolve import ResolveSourceView
 from .views_controls import RetryMediaView, SkipMediaView, SourceDetailControlView
 from .views_delete import FolderDeleteView
 from .views_download_queue import DownloadQueueView
+from .views_preview import PreviewSourceView, ReapplyDefaultsView
 from .views_sources import SourceMediaView
 from .views_videolist import CreateVideoListView, SourceVideoDetailView, SourceVideosView
 from .views_write import CreateSourceView, SyncSourceView, ValidateSourceView
@@ -42,6 +43,16 @@ urlpatterns = [
     path('sources/resolve',
          ResolveSourceView.as_view(),
          name='source-resolve'),
+
+    # Contract 1.8.0 (MED-814, MED-817). Above sources/<str:source_uuid>
+    # for the same reason as sources/resolve.
+    path('sources/preview',
+         PreviewSourceView.as_view(),
+         name='source-preview'),
+
+    path('sources/reapply-defaults',
+         ReapplyDefaultsView.as_view(),
+         name='source-reapply-defaults'),
 
     # CreateSourceView subclasses SourceLookupView (views_sources.py) --
     # GET is T2's key lookup, POST is T3's create-or-adopt. The

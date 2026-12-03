@@ -31,7 +31,7 @@ from django.http import JsonResponse
 from common.logger import log
 from sync.models import Source
 
-from . import config, deletion, mapping
+from . import config, deletion, mapping, source_options
 from .errors import error_response
 from .request_schemas import validate_create_source_request, validate_validate_source_request
 from .source_forms import (
@@ -305,18 +305,35 @@ class CreateSourceView(SourceLookupView):
         if defaults_error:
             return defaults_error
 
+        # Contract 1.8.0 (MED-814, MED-815): the request's own choices win
+        # over the source defaults. A field left out keeps the default.
+        overlay = dict(defaults_by_type[contract_source_type] or {})
+        overlay.update(source_options.form_overrides(body))
+        include_shorts = body.get('includeShorts') is True
+
+        def after_create(source):
+            if include_shorts:
+                # Creation queued the first index only for a source already
+                # active without Shorts; one that reads only its Shorts tab
+                # asks for it here.
+                first_index_queued = source.is_active
+                source_options.set_include_shorts(source.pk, True)
+                if not first_index_queued and source.is_active:
+                    schedule_sync_now_index(source)
+
         return save_new_source(
             request_id,
             tubesync_source_type=tubesync_source_type,
             canonical_key=canonical_key,
             name=name,
             directory=directory,
-            defaults_overlay=defaults_by_type[contract_source_type],
+            defaults_overlay=overlay,
+            after_create=after_create,
         )
 
 
 def save_new_source(request_id, *, tubesync_source_type, canonical_key, name,
-                    directory, defaults_overlay):
+                    directory, defaults_overlay, after_create=None):
     '''
         The create-or-adopt tail of POST /sources, shared with
         POST /videolists (contract 1.5.0, views_videolist.py): key
@@ -393,6 +410,20 @@ def save_new_source(request_id, *, tubesync_source_type, canonical_key, name,
         # an unexpected DB-level failure, not a namespace race.
         raise
 
+    if after_create is not None:
+        # Before the first index runs: creation schedules it 10 minutes out.
+        try:
+            after_create(source)
+        except Exception:
+            # The source and its choices (the Shorts record) land together:
+            # a source created without them is removed again rather than
+            # left behind a 500, which a retry would adopt without them.
+            log.exception(
+                'medianest_bridge: applying the choices of new source %s failed; removing it',
+                source.pk,
+            )
+            source.delete()
+            raise
     return _json_response(mapping.serialize_source(source), status=201)
 
 
@@ -427,7 +458,7 @@ def source_deleting(request_id):
     )
 
 
-def _source_defaults_unavailable(request_id):
+def _source_defaults_unavailable(request_id, blocked='create or adopt sources'):
     '''
         The contract's Error.code enum (bridge-openapi.v1.yaml) has no
         code that specifically means "the bridge's own server-side
@@ -450,14 +481,15 @@ def _source_defaults_unavailable(request_id):
         CreateSourceView.post (via _source_defaults_or_error() above) --
         the wording below deliberately says "create or adopt sources",
         not just "create", since T3 (source-defaults) made this the
-        response for both.
+        response for both. POST /sources/reapply-defaults passes its own
+        `blocked` wording: only it is refused when one profile is invalid.
     '''
     return error_response(
         status=503,
         code='PROVIDER_UNAVAILABLE',
         title='Bridge source defaults misconfigured',
         detail=(
-            'The bridge cannot create or adopt sources until its own '
+            f'The bridge cannot {blocked} until its own '
             'MEDIANEST_BRIDGE_SOURCE_DEFAULTS configuration is fixed; see '
             "this bridge's GET /health/ready sourceDefaults component "
             'for the specific error(s).'

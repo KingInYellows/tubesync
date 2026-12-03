@@ -2,7 +2,7 @@
   "_provenance": {
     "note": "Generated once from the vendored YAML via PyYAML (a transitive dependency of hat-syslog, not a new Pipfile dependency) and checked in so bridge tests can assert contract shape using only the stdlib json module. test_contract_conformance.py sha256-locks this file against the YAML above and, when PyYAML happens to be importable in the test environment, additionally cross-checks this fixture was derived correctly. Regenerate together with the sha256 whenever the vendored YAML is re-vendored. Includes each property's \"pattern\" (e.g. MediaItem.relativePath's anti-absolute-path regex) so conformance tests can enforce it, not just required/enum.",
     "source": "medianest_bridge/contract/bridge-openapi.v1.yaml",
-    "source_sha256": "216cefb67bdba859bab7defb44c216b0f600538dca9e6ed89e26099964b64fa9"
+    "source_sha256": "60ac29efdfe6d25d4f9e816902654641226f802b60b93dc95c70d35419c8ff28"
   },
   "health_ready_component_names": [
     "application",
@@ -291,6 +291,21 @@
           "enum": null,
           "pattern": null
         },
+        "previewSource": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "sourceOptions": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "reapplySourceDefaults": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
         "enableMedia": {
           "type": "boolean",
           "enum": null,
@@ -507,6 +522,29 @@
           "type": null,
           "enum": null,
           "pattern": null
+        },
+        "includeShorts": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "includeLivestreams": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "downloadCapDays": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "enum": [
+            30,
+            180,
+            365,
+            null
+          ],
+          "pattern": null
         }
       }
     },
@@ -604,6 +642,14 @@
         },
         "settings": {
           "type": null,
+          "enum": null,
+          "pattern": null
+        },
+        "sizeBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
           "enum": null,
           "pattern": null
         }
@@ -951,6 +997,24 @@
           "type": "boolean",
           "enum": null,
           "pattern": null
+        },
+        "includeShorts": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "includeLivestreams": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "downloadCapDays": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "enum": null,
+          "pattern": null
         }
       }
     },
@@ -977,6 +1041,29 @@
             604800
           ],
           "pattern": null
+        },
+        "includeShorts": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "includeLivestreams": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "downloadCapDays": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "enum": [
+            30,
+            180,
+            365,
+            null
+          ],
+          "pattern": null
         }
       }
     },
@@ -992,6 +1079,140 @@
           "pattern": null
         },
         "sources": {
+          "type": "array",
+          "enum": null,
+          "pattern": null
+        }
+      }
+    },
+    "PreviewSourceRequest": {
+      "required": [
+        "sourceType",
+        "canonicalKey",
+        "canonicalUrl"
+      ],
+      "properties": {
+        "sourceType": {
+          "type": "string",
+          "enum": [
+            "channel",
+            "playlist"
+          ],
+          "pattern": null
+        },
+        "canonicalKey": {
+          "type": "string",
+          "enum": null,
+          "pattern": null
+        },
+        "canonicalUrl": {
+          "type": "string",
+          "enum": null,
+          "pattern": null
+        },
+        "includeVideos": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "includeShorts": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "includeLivestreams": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "limit": {
+          "type": "integer",
+          "enum": null,
+          "pattern": null
+        }
+      }
+    },
+    "SourcePreview": {
+      "required": [
+        "sourceType",
+        "canonicalKey",
+        "limit",
+        "tabs",
+        "total",
+        "overLimit"
+      ],
+      "properties": {
+        "sourceType": {
+          "type": "string",
+          "enum": [
+            "channel",
+            "playlist"
+          ],
+          "pattern": null
+        },
+        "canonicalKey": {
+          "type": "string",
+          "enum": null,
+          "pattern": null
+        },
+        "limit": {
+          "type": "integer",
+          "enum": null,
+          "pattern": null
+        },
+        "tabs": {
+          "type": "array",
+          "enum": null,
+          "pattern": null
+        },
+        "total": {
+          "type": "integer",
+          "enum": null,
+          "pattern": null
+        },
+        "overLimit": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        }
+      }
+    },
+    "ReapplyDefaultsResult": {
+      "required": [
+        "updated",
+        "unchanged",
+        "needsRename",
+        "busy",
+        "failed",
+        "fields"
+      ],
+      "properties": {
+        "updated": {
+          "type": "integer",
+          "enum": null,
+          "pattern": null
+        },
+        "unchanged": {
+          "type": "integer",
+          "enum": null,
+          "pattern": null
+        },
+        "needsRename": {
+          "type": "integer",
+          "enum": null,
+          "pattern": null
+        },
+        "busy": {
+          "type": "integer",
+          "enum": null,
+          "pattern": null
+        },
+        "failed": {
+          "type": "integer",
+          "enum": null,
+          "pattern": null
+        },
+        "fields": {
           "type": "array",
           "enum": null,
           "pattern": null

@@ -13,6 +13,7 @@
     downloaded file, so both refuse a downloaded video (409
     MEDIA_DOWNLOADED).
 '''
+import contextlib
 import uuid
 
 from django.conf import settings
@@ -35,7 +36,7 @@ from sync.tasks import (
     schedule_manual_media_download,
 )
 
-from . import deletion, mapping, pause
+from . import deletion, mapping, pause, source_options
 from .errors import error_response
 from .request_schemas import validate_update_source_request
 from .sync_dedup import _REVOKED_VERBOSE_PREFIX, _revoke_pending_index_task
@@ -66,7 +67,8 @@ class SourceDetailControlView(SourceDetailDeleteView):
     '''
         GET and DELETE /sources/{sourceUuid} (inherited) + PATCH, the
         contract's updateSource. Changes only UpdateSourceRequest's fields;
-        see pause.py for what pausing does to the TubeSync source.
+        see pause.py for what pausing does to the TubeSync source, and
+        source_options.py for the contract 1.8.0 choices.
     '''
 
     def patch(self, request, source_uuid, *args, **kwargs):
@@ -84,16 +86,89 @@ class SourceDetailControlView(SourceDetailDeleteView):
             return _invalid(request_id, [
                 'A video list never indexes, so it cannot be paused or given a schedule.',
             ])
-        updated = pause.apply_update(
-            source.pk,
-            paused=body.get('paused'),
-            index_schedule=body.get('indexSchedule'),
-        )
+        if not source_options.takes_tab_choices(source):
+            refused = [
+                f'{field} applies to channels only; a playlist has no such tab.'
+                for field in ('includeShorts', 'includeLivestreams')
+                if body.get(field) is True
+            ]
+            if refused:
+                return _invalid(request_id, refused)
+        # The Shorts record is a file the rollback cannot undo. Only a write
+        # this request made (recorded under the source lock) is put back.
+        # _apply() puts it back before it lets go of the row lock; this
+        # covers only a failed commit, and only while the record still holds
+        # that write. A request that sets Shorts holds the choice lock until
+        # then, so no other request can set it in between (CodeRabbit and
+        # cubic reviews on #93).
+        shorts_written = []
+        # The pause record is a file too: (before, after) once _apply()
+        # has written it, so a failed commit can put it back.
+        pause_written = []
+        with self._shorts_lock(source, body):
+            try:
+                updated = self._apply(source, body, shorts_written, pause_written)
+            except Exception:
+                for previous, written in shorts_written:
+                    source_options.restore_include_shorts(
+                        source.pk, written=written, previous=previous,
+                    )
+                for before, after in pause_written:
+                    pause.restore_record_if_unchanged(
+                        source.pk, expected=after, snapshot=before,
+                    )
+                raise
         log.info(
             'medianest_bridge: source updated source_uuid=%s fields=%s request_id=%s',
             source.pk, ','.join(sorted(body)), request_id,
         )
         return JsonResponse(mapping.serialize_source(updated))
+
+    @staticmethod
+    def _shorts_lock(source, body):
+        if body.get('includeShorts') is None:
+            return contextlib.nullcontext()
+        return source_options.shorts_choice_lock(source.pk)
+
+    @staticmethod
+    def _apply(source, body, shorts_written, pause_written):
+        updated = source
+        # One transaction, so a failed option write never leaves a pause or
+        # schedule change committed behind an error.
+        with transaction.atomic():
+            # Locked first, so the pause record read here is the one this
+            # request changes (Codex review on #93).
+            locked = Source.objects.select_for_update().get(pk=source.pk)
+            pause_before = pause.record_snapshot(locked)
+            try:
+                if 'paused' in body or 'indexSchedule' in body:
+                    updated = pause.apply_update(
+                        source.pk,
+                        paused=body.get('paused'),
+                        index_schedule=body.get('indexSchedule'),
+                    )
+                # Contract 1.8.0 (MED-814, MED-815).
+                if source_options.OPTION_FIELDS & set(body):
+                    updated = source_options.apply_update(
+                        source.pk,
+                        include_shorts=body.get('includeShorts'),
+                        include_livestreams=body.get('includeLivestreams'),
+                        download_cap_days=body.get('downloadCapDays'),
+                        set_cap='downloadCapDays' in body,
+                        shorts_written=shorts_written,
+                    )
+            except Exception:
+                # Still under the source lock that apply_update() took, so
+                # no other request can see or set Shorts in between.
+                for previous, _written in shorts_written:
+                    source_options.set_include_shorts(source.pk, previous)
+                shorts_written.clear()
+                pause.restore_record(locked, pause_before)
+                raise
+            pause_after = pause.record_snapshot(locked)
+            if pause_after != pause_before:
+                pause_written.append((pause_before, pause_after))
+        return updated
 
 
 def _media_or_error(source, media_id, request_id):

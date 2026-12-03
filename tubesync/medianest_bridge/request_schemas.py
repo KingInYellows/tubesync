@@ -37,8 +37,13 @@ _PROFILE_FIELDS = {
 _VALIDATE_REQUIRED = ('sourceType', 'canonicalKey', 'canonicalUrl')
 _CREATE_REQUIRED = ('sourceType', 'canonicalKey', 'canonicalUrl', 'name', 'directory')
 
+# Contract 1.8.0 (MED-814, MED-815): per-source choices, on create and on
+# PATCH. See source_options.py.
+_OPTION_KEYS = frozenset({'includeShorts', 'includeLivestreams', 'downloadCapDays'})
+DOWNLOAD_CAP_DAY_CHOICES = (30, 180, 365)
+
 _ALLOWED_KEYS_VALIDATE = frozenset(_VALIDATE_REQUIRED) | {'profile'}
-_ALLOWED_KEYS_CREATE = frozenset(_CREATE_REQUIRED) | {'profile'}
+_ALLOWED_KEYS_CREATE = frozenset(_CREATE_REQUIRED) | {'profile'} | _OPTION_KEYS
 
 
 def _errors_for_common_fields(body):
@@ -85,6 +90,40 @@ def _errors_for_profile(profile):
     return errors
 
 
+def _errors_for_options(body):
+    '''
+        includeShorts and includeLivestreams are booleans; downloadCapDays
+        is one of DOWNLOAD_CAP_DAY_CHOICES, or null for no limit. A tab
+        choice set to true for a playlist is refused: a playlist has no
+        Shorts or livestream tab.
+    '''
+    errors = []
+    for field in ('includeShorts', 'includeLivestreams'):
+        if field in body and not isinstance(body[field], bool):
+            errors.append(f'{field} must be a boolean.')
+    if 'downloadCapDays' in body:
+        value = body['downloadCapDays']
+        if value is not None and (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value not in DOWNLOAD_CAP_DAY_CHOICES
+        ):
+            errors.append(
+                f'downloadCapDays must be one of {list(DOWNLOAD_CAP_DAY_CHOICES)!r} or null.',
+            )
+    return errors
+
+
+def _errors_for_playlist_tabs(body):
+    if body.get('sourceType') != 'playlist':
+        return []
+    return [
+        f'{field} applies to channels only; a playlist has no such tab.'
+        for field in ('includeShorts', 'includeLivestreams')
+        if body.get(field) is True
+    ]
+
+
 def validate_validate_source_request(body):
     if not isinstance(body, dict):
         return ['Request body must be a JSON object.']
@@ -115,6 +154,48 @@ def validate_create_source_request(body):
             value = body[field]
             if not isinstance(value, str) or not (1 <= len(value) <= 100):
                 errors.append(f'{field} must be a string of 1-100 characters.')
+    errors.extend(_errors_for_options(body))
+    errors.extend(_errors_for_playlist_tabs(body))
+    return errors
+
+
+_PREVIEW_REQUIRED = ('sourceType', 'canonicalKey', 'canonicalUrl')
+_ALLOWED_KEYS_PREVIEW = frozenset(_PREVIEW_REQUIRED) | {
+    'includeVideos', 'includeShorts', 'includeLivestreams', 'limit',
+}
+PREVIEW_LIMIT_MAX = 500
+PREVIEW_LIMIT_DEFAULT = 100
+
+
+def validate_preview_source_request(body):
+    '''
+        Contract 1.8.0 (MED-814): PreviewSourceRequest -- the
+        ValidateSourceRequest identity fields, which tabs to count
+        (includeVideos defaults to true, the others to false) and `limit`
+        (1-500, default 100). No other keys.
+    '''
+    if not isinstance(body, dict):
+        return ['Request body must be a JSON object.']
+    errors = []
+    unknown = set(body.keys()) - _ALLOWED_KEYS_PREVIEW
+    if unknown:
+        errors.append(f'Request has unknown field(s): {sorted(unknown)!r}.')
+    for field in _PREVIEW_REQUIRED:
+        if field not in body:
+            errors.append(f'{field} is required.')
+    errors.extend(_errors_for_common_fields(body))
+    for field in ('includeVideos', 'includeShorts', 'includeLivestreams'):
+        if field in body and not isinstance(body[field], bool):
+            errors.append(f'{field} must be a boolean.')
+    if 'limit' in body:
+        value = body['limit']
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not (1 <= value <= PREVIEW_LIMIT_MAX)
+        ):
+            errors.append(f'limit must be an integer from 1 to {PREVIEW_LIMIT_MAX}.')
+    errors.extend(_errors_for_playlist_tabs(body))
     return errors
 
 
@@ -197,14 +278,15 @@ def validate_add_video_request(body):
     return errors
 
 
-_ALLOWED_KEYS_UPDATE_SOURCE = frozenset({'paused', 'indexSchedule'})
+_ALLOWED_KEYS_UPDATE_SOURCE = frozenset({'paused', 'indexSchedule'}) | _OPTION_KEYS
 
 
 def validate_update_source_request(body):
     '''
         Contract 1.6.0 (MED-809): UpdateSourceRequest -- at least one of
         `paused` (boolean) and `indexSchedule` (one of the TubeSync
-        schedules except "never"), nothing else. A field this bridge does
+        schedules except "never"), plus (contract 1.8.0) the
+        source_options.py choices, nothing else. A field this bridge does
         not know is refused, never ignored, so a caller sending a field
         from a newer contract learns this bridge can't apply it.
     '''
@@ -228,4 +310,5 @@ def validate_update_source_request(body):
             or value not in ALLOWED_SCHEDULES
         ):
             errors.append(f'indexSchedule must be one of {list(ALLOWED_SCHEDULES)!r}.')
+    errors.extend(_errors_for_options(body))
     return errors

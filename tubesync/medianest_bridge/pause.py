@@ -16,12 +16,15 @@
       leaves;
     - a video list (videolist.py) also has index_schedule NEVER, but it
       indexes nothing, and its reserved key tells it apart anyway;
-    - a source whose download and index flags are all off is TubeSync's
-      own "disabled", and stays `disabled`.
+    - a source whose download and index flags are all off, and that does
+      not index its Shorts tab either, is TubeSync's own "disabled", and
+      stays `disabled`.
 
     So `paused` is: not a video list, index_schedule NEVER, and index
-    videos or streams still on. That includes a source set to "never" in
-    TubeSync's own UI, which is honestly paused too.
+    videos, streams or Shorts (source_options.py) still on, or a pause
+    record. That includes a source set to "never" in TubeSync's own UI,
+    which is honestly paused too, and a Shorts-only source with downloads
+    off.
 
     What resume brings back (the schedule and download setting the source
     had) is kept in a small JSON record per source under the config
@@ -75,7 +78,13 @@ def is_paused(source):
         return False
     # A source that indexes nothing reads as paused only when the bridge
     # paused it (its record is there), so it can still be resumed.
-    return bool(source.index_videos or source.index_streams) or _record_path(source).exists()
+    # A channel that reads only its Shorts tab counts too (Codex review on
+    # #93), so one paused in TubeSync's own UI can be resumed here.
+    return (
+        bool(source.index_videos or source.index_streams)
+        or _record_path(source).exists()
+        or source.indexes_shorts()
+    )
 
 
 def read_record(source):
@@ -130,6 +139,50 @@ def _record_bytes(source):
     except OSError:
         log.warning('medianest_bridge: unreadable pause record for source %s', source.pk)
         return None
+
+
+def record_snapshot(source):
+    '''The pause record's bytes, or None when there is none.'''
+    return _record_bytes(source)
+
+
+def restore_record(source, snapshot):
+    '''
+        Puts the pause record back to `snapshot` (record_snapshot()) after a
+        request that wrote it failed: the database rollback cannot undo a
+        file (Codex review on #93). Callers hold the source's row lock.
+    '''
+    if snapshot is None:
+        try:
+            _record_path(source).unlink()
+        except FileNotFoundError:
+            pass
+        return
+    directory = record_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=directory, prefix='.tmp-', suffix='.json')
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(snapshot)
+        os.replace(tmp_name, _record_path(source))
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def restore_record_if_unchanged(source_pk, *, expected, snapshot):
+    '''
+        restore_record() after a failed commit, under the row lock, and only
+        while the record still holds what the failed request left (each
+        write carries a fresh recordId), so a later request's record stays.
+    '''
+    with transaction.atomic():
+        source = Source.objects.select_for_update().filter(pk=source_pk).first()
+        if source is not None and _record_bytes(source) == expected:
+            restore_record(source, snapshot)
 
 
 def _remove_record_after_resume(source_pk, resumed_from):
@@ -255,7 +308,14 @@ def apply_update(source_pk, *, paused=None, index_schedule=None):
             # Videos published while the source was paused are found by
             # the next index; ask for it now rather than after a whole
             # schedule period. Same dedup as POST /sources/{uuid}/sync.
-            schedule_sync_now_index(source)
+            # Only once committed: a PATCH that fails after the resume rolls
+            # it back, and must not leave an index queued (cubic review on
+            # #93).
+            # robust: a scheduling failure is logged by Django and must not
+            # skip the record cleanup below or turn the resume into a 500.
+            transaction.on_commit(
+                lambda: schedule_sync_now_index(source), robust=True,
+            )
             # The record goes only once the resume is committed, and only
             # if a later pause has not replaced it (Codex review on #86,
             # MED-851 item 6).

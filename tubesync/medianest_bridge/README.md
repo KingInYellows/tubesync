@@ -24,6 +24,13 @@ TubeSync next looks the source over for new videos (`next_check.py`).
 **Contract 1.7.0** adds `GET /download-queue` and the `readDownloadQueue`
 capability. See “Endpoints.”
 
+**Contract 1.8.0** (MED-814, MED-815, MED-817, MED-824, MediaNest
+ADR-0043) adds `POST /sources/preview` (count a source's videos up to a
+limit before creating it), per-source choices (`includeShorts`,
+`includeLivestreams`, `downloadCapDays`) on create, on PATCH and in
+`Source.settings`, `POST /sources/reapply-defaults`, and
+`Source.sizeBytes`. See "Endpoints."
+
 Every slice deliberately implements only the endpoints the vendored
 contract actually defines: no general paginated source list, no `GET
 /media/{mediaId}`, no `/tasks` endpoint. The M0 contract is scoped to the vertical-slice minimum by
@@ -128,7 +135,13 @@ Twenty-two upstream files are touched at twenty points (`settings.py` twice; poi
    that decides which index `Metadata` rows (videos tab, then streams tab
    for a non-playlist with `index_streams`) `download_source_images()`,
    `get_image_urls()` and `sync/tvshow_nfo.py` read; `get_image_urls()`
-   orders by it instead of its own two hard-coded keys.
+   orders by it instead of its own two hard-coded keys. MED-815 adds
+   `Source.indexes_shorts()`, which asks `medianest_bridge.source_options`
+   whether the source includes its Shorts tab (a record beside the
+   database, so no migration); `index_media()` then also reads the shorts
+   tab. With `MAX_ENTRIES_PROCESSING` set, `share_queue_room()` shares the
+   entry queue across every enabled tab together, so Shorts never push a
+   tab's videos out. `index_metadata_keys()` lists the shorts tab last.
 8. `sync/models/metadata.py` (Plex T1) -- `Metadata.ingest_metadata`'s
    `published` fallback (when the ingested data has neither
    `release_timestamp` nor `timestamp`) now tries `upload_date` (parsed
@@ -588,6 +601,40 @@ choices inline -- most notably, TubeSync's `MediaState.UNKNOWN` maps to
 `"discovered"`, not `"unknown"`, since it's a well-determined state
 (indexed, no work item yet), not one the bridge genuinely cannot verify.
 
+**Source choices, preview, defaults and size (contract 1.8.0)**
+
+- `POST /sources` and `PATCH /sources/{sourceUuid}` take `includeShorts`
+  and `includeLivestreams` (channels only; either set to true on a
+  playlist is `400 SOURCE_INVALID`) and `downloadCapDays` (30, 180, 365 or
+  null).
+  `includeLivestreams` is TubeSync's `index_streams` and `downloadCapDays`
+  its `download_cap`. TubeSync has no Shorts setting: `includeShorts` is a
+  JSON record per source under `<config>/medianest-bridge/options/`, read
+  by the fork's `Source.indexes_shorts()`. Turning a tab on asks for an
+  index right away unless the source is paused (`source_options.py`).
+  Turning one off keeps the videos already found, except on a source with
+  TubeSync's `delete_removed_media` on (off in the built-in profile; an
+  operator's `MEDIANEST_BRIDGE_SOURCE_DEFAULTS` can turn it on), where
+  TubeSync's next index removes them like any video that leaves a channel.
+  `Source.settings` reports all three.
+- `POST /sources/preview` lists the requested tabs flat, through
+  TubeSync's own yt-dlp options, and stops at `limit + 1` entries per tab
+  (`limit` 1-500, default 100), so MediaNest can ask an admin before a big
+  source downloads. Persists nothing; works in read-only mode
+  (`source_preview.py`, `views_preview.py`).
+- `POST /sources/reapply-defaults` gives every `acq-src-` channel (by ID)
+  and playlist the current `MEDIANEST_BRIDGE_SOURCE_DEFAULTS` profile,
+  minus the per-source fields. Video lists and sources being deleted are
+  skipped and not counted. It never re-downloads a video and never renames a
+  file. Any source save queues TubeSync's rename cascade, so while that is
+  on (`RENAME_ALL_SOURCES` / `RENAME_SOURCES`), or a path field changes,
+  a source whose new settings would move a downloaded file is
+  reported as `needsRename` and left for
+  `medianest_backfill_plex_sidecars`, and one with a download in progress
+  as `busy` (`reapply_defaults.py`).
+- Every source read carries `sizeBytes`, the sum of
+  `Media.downloaded_filesize` over its downloaded videos.
+
 **Download queue (contract 1.7.0)**
 
 - `GET /download-queue` returns `checkedAt` and `sources`. Each source has a
@@ -872,11 +919,16 @@ uuid, none of which can carry either.
 ## Contract
 
 `medianest_bridge/contract/bridge-openapi.v1.yaml` is a vendored, read-only
-copy of the canonical contract. **Current copy: contract 1.7.0, sourced from
-MediaNest PR #3642 and byte-identical below the vendoring header.** It adds
-`GET /download-queue` and the optional `readDownloadQueue` capability.
+copy of the canonical contract. **Current copy: contract 1.8.0, sourced from
+the lane G MediaNest branch (`claude/project-thread-oupkck`) and
+byte-identical below the vendoring header.** It adds `POST /sources/preview`,
+`POST /sources/reapply-defaults`, the source choices, `Source.sizeBytes`
+and three optional capabilities (`previewSource`, `sourceOptions`,
+`reapplySourceDefaults`). Re-vendor from MediaNest `main` once that PR
+merges.
 
-Contract 1.6.1 added `Source.nextCheckAt`. Contract 1.6.0 added source
+Contract 1.7.0 added `GET /download-queue` and the optional
+`readDownloadQueue` capability. Contract 1.6.1 added `Source.nextCheckAt`. Contract 1.6.0 added source
 scheduling and pause controls, video retry and skip, and `MediaItem.failureKind`.
 Contract 1.5.0 (MED-730, TubeSync #80 and MediaNest #3388) added `POST /videolists`,
 `POST /sources/{sourceUuid}/videos` and
