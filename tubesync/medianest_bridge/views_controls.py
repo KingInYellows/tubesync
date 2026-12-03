@@ -94,9 +94,10 @@ class SourceDetailControlView(SourceDetailDeleteView):
             if refused:
                 return _invalid(request_id, refused)
         # The Shorts record is a file the rollback cannot undo. Only a write
-        # this request made (recorded under the source lock) is put back,
-        # and only while the record still holds it (CodeRabbit and cubic
-        # reviews on #93).
+        # this request made (recorded under the source lock) is put back.
+        # _apply() puts it back before it lets go of the lock; this covers
+        # only a failed commit, and only while the record still holds that
+        # write (CodeRabbit and cubic reviews on #93).
         shorts_written = []
         try:
             updated = self._apply(source, body, shorts_written)
@@ -118,22 +119,30 @@ class SourceDetailControlView(SourceDetailDeleteView):
         # One transaction, so a failed option write never leaves a pause or
         # schedule change committed behind an error.
         with transaction.atomic():
-            if 'paused' in body or 'indexSchedule' in body:
-                updated = pause.apply_update(
-                    source.pk,
-                    paused=body.get('paused'),
-                    index_schedule=body.get('indexSchedule'),
-                )
-            # Contract 1.8.0 (MED-814, MED-815).
-            if source_options.OPTION_FIELDS & set(body):
-                updated = source_options.apply_update(
-                    source.pk,
-                    include_shorts=body.get('includeShorts'),
-                    include_livestreams=body.get('includeLivestreams'),
-                    download_cap_days=body.get('downloadCapDays'),
-                    set_cap='downloadCapDays' in body,
-                    shorts_written=shorts_written,
-                )
+            try:
+                if 'paused' in body or 'indexSchedule' in body:
+                    updated = pause.apply_update(
+                        source.pk,
+                        paused=body.get('paused'),
+                        index_schedule=body.get('indexSchedule'),
+                    )
+                # Contract 1.8.0 (MED-814, MED-815).
+                if source_options.OPTION_FIELDS & set(body):
+                    updated = source_options.apply_update(
+                        source.pk,
+                        include_shorts=body.get('includeShorts'),
+                        include_livestreams=body.get('includeLivestreams'),
+                        download_cap_days=body.get('downloadCapDays'),
+                        set_cap='downloadCapDays' in body,
+                        shorts_written=shorts_written,
+                    )
+            except Exception:
+                # Still under the source lock that apply_update() took, so
+                # no other request can see or set Shorts in between.
+                for previous, _written in shorts_written:
+                    source_options.set_include_shorts(source.pk, previous)
+                shorts_written.clear()
+                raise
         return updated
 
 

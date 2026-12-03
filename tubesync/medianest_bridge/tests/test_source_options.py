@@ -277,6 +277,27 @@ class UpdateOptionsTestCase(ConfigDirMixin, BridgeTestCase):
         self.assertEqual(response.status_code, 500)
         self.assertFalse(source_options.includes_shorts(source))
 
+    def test_a_failure_puts_shorts_back_before_the_lock_is_released(self):
+        # CodeRabbit review on #93: put back inside the transaction, so a
+        # request that sets the same value after the rollback is never
+        # undone by a late restore.
+        self.writable()
+        source = make_source()
+        real = source_options.apply_update
+
+        def then_fail(*args, **kwargs):
+            real(*args, **kwargs)
+            raise RuntimeError('boom')
+
+        with (
+            patch.object(source_options, 'apply_update', side_effect=then_fail),
+            patch.object(source_options, 'restore_include_shorts') as late_restore,
+        ):
+            response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'includeShorts': True})
+        self.assertEqual(response.status_code, 500)
+        self.assertFalse(source_options.includes_shorts(source))
+        late_restore.assert_not_called()
+
     def test_a_shorts_only_index_only_source_is_active_and_indexes(self):
         self.writable()
         source = make_source(download_media=False, index_videos=False, index_streams=False)
