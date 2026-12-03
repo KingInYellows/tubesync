@@ -251,6 +251,33 @@ class UpdateOptionsTestCase(ConfigDirMixin, BridgeTestCase):
         self.assertTrue(source.is_active)
         self.assertIsNotNone(find_pending_or_running_index_task(str(source.pk)))
 
+    def test_a_shorts_only_source_paused_in_tubesync_can_be_resumed(self):
+        # Codex review on #93: no bridge record, schedule set to never in
+        # TubeSync's own UI; the Shorts choice alone makes it read paused.
+        from .. import pause
+
+        self.writable()
+        source = make_source(download_media=False, index_videos=False, index_streams=False)
+        source_options.set_include_shorts(source.pk, True)
+        source.index_schedule = Val(IndexSchedule.NEVER)
+        source.save(update_fields={'index_schedule'})
+        self.assertTrue(pause.is_paused(source))
+        response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'paused': False})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(json.loads(response.content)['settings']['paused'])
+        source.refresh_from_db()
+        self.assertNotEqual(source.index_schedule, Val(IndexSchedule.NEVER))
+
+    def test_a_failed_request_never_undoes_a_later_shorts_choice(self):
+        # cubic review on #93: the restore checks the record under the lock.
+        self.writable()
+        source = make_source()
+        source_options.set_include_shorts(source.pk, True)
+        source_options.restore_include_shorts(source.pk, written=False, previous=False)
+        self.assertTrue(source_options.includes_shorts(source))
+        source_options.restore_include_shorts(source.pk, written=True, previous=False)
+        self.assertFalse(source_options.includes_shorts(source))
+
     def test_livestreams_and_cap(self):
         self.writable()
         source = make_source()
@@ -597,18 +624,19 @@ class ReapplyDefaultsTestCase(ConfigDirMixin, BridgeTestCase):
         self.assertTrue(source.write_json)
 
     @override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=())
-    def test_a_download_in_progress_is_busy_even_when_no_file_would_move(self):
-        # CodeRabbit review on #93: the contract counts any source with a
-        # download in progress as busy.
+    def test_a_change_that_moves_no_file_applies_during_a_download(self):
+        # `busy` guards file moves; with the cascade off and no path field
+        # changed, nothing can move (cubic review on #93).
         self.writable(MEDIANEST_BRIDGE_SOURCE_DEFAULTS=json.dumps({
             'channel': {'write_json': True}, 'playlist': {},
         }))
         source = make_source(write_json=False)
-        with patch('medianest_bridge.reapply_defaults._media_locked', return_value=True):
+        with patch('medianest_bridge.reapply_defaults._media_locked', return_value=True) as locked:
             body = json.loads(self.reapply().content)
-        self.assertEqual(body['busy'], 1)
+        self.assertEqual(body['updated'], 1)
+        locked.assert_not_called()
         source.refresh_from_db()
-        self.assertFalse(source.write_json)
+        self.assertTrue(source.write_json)
 
     def test_read_only_and_bad_body(self):
         self.enable_bridge()

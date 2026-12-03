@@ -100,8 +100,11 @@ class SourceDetailControlView(SourceDetailDeleteView):
             # The Shorts record is a file the rollback cannot undo: put it
             # back whenever the request fails, even after apply_update()
             # returned (CodeRabbit review on #93).
-            if source_options.includes_shorts(source) != shorts_before:
-                source_options.set_include_shorts(source.pk, shorts_before)
+            asked = body.get('includeShorts')
+            if asked is not None and asked != shorts_before:
+                source_options.restore_include_shorts(
+                    source.pk, written=asked, previous=shorts_before,
+                )
             raise
         log.info(
             'medianest_bridge: source updated source_uuid=%s fields=%s request_id=%s',

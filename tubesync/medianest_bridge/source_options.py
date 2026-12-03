@@ -174,6 +174,19 @@ def set_include_shorts(source_pk, include_shorts):
             _remove_record(source_pk)
 
 
+def restore_include_shorts(source_pk, *, written, previous):
+    '''
+        Puts the Shorts record back to `previous` after a request that wrote
+        `written` failed. Under the source's row lock, and only while the
+        record still holds what that request wrote, so a later request's
+        choice is never undone (cubic review on #93).
+    '''
+    with transaction.atomic():
+        source = Source.objects.select_for_update().filter(pk=source_pk).first()
+        if source is not None and includes_shorts(source) == written:
+            set_include_shorts(source_pk, previous)
+
+
 def apply_update(source_pk, *, include_shorts=None, include_livestreams=None,
                  download_cap_days=None, set_cap=False):
     '''

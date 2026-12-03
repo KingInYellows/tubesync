@@ -75,7 +75,13 @@ def is_paused(source):
         return False
     # A source that indexes nothing reads as paused only when the bridge
     # paused it (its record is there), so it can still be resumed.
-    return bool(source.index_videos or source.index_streams) or _record_path(source).exists()
+    # A channel that reads only its Shorts tab counts too (Codex review on
+    # #93), so one paused in TubeSync's own UI can be resumed here.
+    return (
+        bool(source.index_videos or source.index_streams)
+        or _record_path(source).exists()
+        or source.indexes_shorts()
+    )
 
 
 def read_record(source):

@@ -121,13 +121,14 @@ def reapply_to_source(source, overlay, command):
     # rename_all_media_for_source), which moves every downloaded file to
     # where the source's settings now put it, whichever field changed. So
     # the files are checked whenever that cascade is on, not only when a
-    # path field changes. A download in progress is `busy` whatever
-    # changed, as the contract says.
-    if _media_locked(source):
-        return 'busy'
-    may_move = _PATH_FIELDS & set(changes) or command._cascade_enabled_for(source)
-    if may_move and _file_would_move(source, form.instance):
-        return 'needsRename'
+    # path field changes. `busy` belongs to that guarantee: a source whose
+    # files could move is left alone while a video holds its lock. A change
+    # that moves no file applies even then (cubic review on #93).
+    if _PATH_FIELDS & set(changes) or command._cascade_enabled_for(source):
+        if _media_locked(source):
+            return 'busy'
+        if _file_would_move(source, form.instance):
+            return 'needsRename'
     with transaction.atomic():
         locked = Source.objects.select_for_update().get(pk=source.pk)
         for field, value in changes.items():
