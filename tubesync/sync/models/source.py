@@ -464,16 +464,32 @@ class Source(db.models.Model):
             Keys of the index `Metadata` rows `get_index` stores for this
             source, in preference order: the videos tab when `index_videos`
             is set, then the streams tab when `index_streams` is set and the
-            source is not a playlist. The one place that decides which index
-            rows `download_source_images`, `get_image_urls` and
-            `sync.tvshow_nfo` read.
+            source is not a playlist, then (fork change, MED-815) the shorts
+            tab when indexes_shorts() and the source is not a playlist. The
+            one place that decides which index rows `download_source_images`,
+            `get_image_urls` and `sync.tvshow_nfo` read.
         '''
         keys = []
         if self.index_videos:
             keys.append(self.get_index_url('videos'))
         if self.index_streams and not self.is_playlist:
             keys.append(self.get_index_url('streams'))
+        if not self.is_playlist and self.indexes_shorts():
+            keys.append(self.get_index_url('shorts'))
         return keys
+
+    def indexes_shorts(self):
+        '''
+            Fork change (MED-815): whether this source also indexes the
+            channel's Shorts tab, which upstream never reads. The choice is
+            kept by medianest_bridge in a record beside the database, not
+            in a model field, so the fork adds no migration.
+        '''
+        try:
+            from medianest_bridge.source_options import includes_shorts
+        except ImportError:
+            return False
+        return includes_shorts(self)
 
     @property
     def format_summary(self):
@@ -682,6 +698,18 @@ class Source(db.models.Model):
                         entries.maxlen - len(entries),
                     )
                     entries.extend(reversed(streams[: allowed_streams]))
+            # Fork change (MED-815): the shorts tab, sharing the queue the
+            # same way the streams tab does.
+            if self.indexes_shorts():
+                shorts = self.get_index('shorts')
+                if entries.maxlen is None or 0 == len(entries):
+                    entries.extend(reversed(shorts))
+                else:
+                    allowed_shorts = max(
+                        entries.maxlen // 2,
+                        entries.maxlen - len(entries),
+                    )
+                    entries.extend(reversed(shorts[: allowed_shorts]))
 
         return entries
 

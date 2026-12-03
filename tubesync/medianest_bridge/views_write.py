@@ -31,7 +31,7 @@ from django.http import JsonResponse
 from common.logger import log
 from sync.models import Source
 
-from . import config, deletion, mapping
+from . import config, deletion, mapping, source_options
 from .errors import error_response
 from .request_schemas import validate_create_source_request, validate_validate_source_request
 from .source_forms import (
@@ -305,18 +305,29 @@ class CreateSourceView(SourceLookupView):
         if defaults_error:
             return defaults_error
 
+        # Contract 1.8.0 (MED-814, MED-815): the request's own choices win
+        # over the source defaults. A field left out keeps the default.
+        overlay = dict(defaults_by_type[contract_source_type] or {})
+        overlay.update(source_options.form_overrides(body))
+        include_shorts = body.get('includeShorts') is True
+
+        def after_create(source):
+            if include_shorts:
+                source_options.set_include_shorts(source.pk, True)
+
         return save_new_source(
             request_id,
             tubesync_source_type=tubesync_source_type,
             canonical_key=canonical_key,
             name=name,
             directory=directory,
-            defaults_overlay=defaults_by_type[contract_source_type],
+            defaults_overlay=overlay,
+            after_create=after_create,
         )
 
 
 def save_new_source(request_id, *, tubesync_source_type, canonical_key, name,
-                    directory, defaults_overlay):
+                    directory, defaults_overlay, after_create=None):
     '''
         The create-or-adopt tail of POST /sources, shared with
         POST /videolists (contract 1.5.0, views_videolist.py): key
@@ -393,6 +404,9 @@ def save_new_source(request_id, *, tubesync_source_type, canonical_key, name,
         # an unexpected DB-level failure, not a namespace race.
         raise
 
+    if after_create is not None:
+        # Before the first index runs: creation schedules it 10 minutes out.
+        after_create(source)
     return _json_response(mapping.serialize_source(source), status=201)
 
 

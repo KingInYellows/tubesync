@@ -108,6 +108,7 @@ class PauseResumeTestCase(ControlsTestMixin, BridgeTestCase):
         self.assertEqual(body['settings'], {
             'paused': False, 'pausedAt': None,
             'indexSchedule': WEEKLY, 'downloadMedia': True,
+            'includeShorts': False, 'includeLivestreams': False, 'downloadCapDays': None,
         })
 
     def test_pause_twice_keeps_the_first_record(self):
@@ -178,6 +179,7 @@ class PauseResumeTestCase(ControlsTestMixin, BridgeTestCase):
         self.assertEqual(body['settings'], {
             'paused': False, 'pausedAt': None,
             'indexSchedule': HOURLY, 'downloadMedia': True,
+            'includeShorts': False, 'includeLivestreams': False, 'downloadCapDays': None,
         })
         source.refresh_from_db()
         self.assertEqual(source.index_schedule, HOURLY)

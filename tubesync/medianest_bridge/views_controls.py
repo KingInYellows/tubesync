@@ -32,7 +32,7 @@ from sync.tasks import (
     schedule_manual_media_download,
 )
 
-from . import deletion, mapping, pause
+from . import deletion, mapping, pause, source_options
 from .errors import error_response
 from .request_schemas import validate_update_source_request
 from .sync_dedup import _REVOKED_VERBOSE_PREFIX, _revoke_pending_index_task
@@ -63,7 +63,8 @@ class SourceDetailControlView(SourceDetailDeleteView):
     '''
         GET and DELETE /sources/{sourceUuid} (inherited) + PATCH, the
         contract's updateSource. Changes only UpdateSourceRequest's fields;
-        see pause.py for what pausing does to the TubeSync source.
+        see pause.py for what pausing does to the TubeSync source, and
+        source_options.py for the contract 1.8.0 choices.
     '''
 
     def patch(self, request, source_uuid, *args, **kwargs):
@@ -81,11 +82,30 @@ class SourceDetailControlView(SourceDetailDeleteView):
             return _invalid(request_id, [
                 'A video list never indexes, so it cannot be paused or given a schedule.',
             ])
-        updated = pause.apply_update(
-            source.pk,
-            paused=body.get('paused'),
-            index_schedule=body.get('indexSchedule'),
-        )
+        if not source_options.takes_tab_choices(source):
+            refused = [
+                f'{field} applies to channels only; a playlist has no such tab.'
+                for field in ('includeShorts', 'includeLivestreams')
+                if body.get(field) is True
+            ]
+            if refused:
+                return _invalid(request_id, refused)
+        updated = source
+        if 'paused' in body or 'indexSchedule' in body:
+            updated = pause.apply_update(
+                source.pk,
+                paused=body.get('paused'),
+                index_schedule=body.get('indexSchedule'),
+            )
+        # Contract 1.8.0 (MED-814, MED-815).
+        if source_options.OPTION_FIELDS & set(body):
+            updated = source_options.apply_update(
+                source.pk,
+                include_shorts=body.get('includeShorts'),
+                include_livestreams=body.get('includeLivestreams'),
+                download_cap_days=body.get('downloadCapDays'),
+                set_cap='downloadCapDays' in body,
+            )
         log.info(
             'medianest_bridge: source updated source_uuid=%s fields=%s request_id=%s',
             source.pk, ','.join(sorted(body)), request_id,

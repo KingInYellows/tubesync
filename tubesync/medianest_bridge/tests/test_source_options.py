@@ -1,0 +1,490 @@
+'''
+    Contract 1.8.0 (MED-814, MED-815, MED-817, MED-824, MediaNest
+    ADR-0043): the source choices (includeShorts, includeLivestreams,
+    downloadCapDays) on create and PATCH, POST /sources/preview, POST
+    /sources/reapply-defaults and Source.sizeBytes. yt-dlp is always
+    mocked; no test here makes a network call.
+'''
+import json
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import yt_dlp
+from django.test import override_settings
+
+from common.models import TaskHistory
+from sync.choices import CapChoices, IndexSchedule, Val, YouTube_SourceType
+from sync.models import Media, Source
+
+from .. import source_options
+from ..sync_dedup import find_pending_or_running_index_task
+from .base import BridgeTestCase
+from .test_endpoints import assert_matches_schema
+from .test_write_sources import post_json
+
+API = '/api/medianest/v1'
+SOURCES_URL = f'{API}/sources'
+PREVIEW_URL = f'{API}/sources/preview'
+REAPPLY_URL = f'{API}/sources/reapply-defaults'
+CAPS_URL = f'{API}/capabilities'
+KEY = 'UCabcdefghijklmnopqrstuv'
+PLAYLIST_KEY = 'PLabcdefghijklmnopqrstuvwxyz012345'
+CHANNEL_URL = f'https://www.youtube.com/channel/{KEY}'
+PLAYLIST_URL = f'https://www.youtube.com/playlist?list={PLAYLIST_KEY}'
+YOUTUBE_DL = 'medianest_bridge.source_preview.yt_dlp.YoutubeDL'
+HOURLY = Val(IndexSchedule.EVERY_HOUR)
+
+
+def create_body(**overrides):
+    body = {
+        'sourceType': 'channel',
+        'canonicalKey': KEY,
+        'canonicalUrl': CHANNEL_URL,
+        'name': f'acq-src-{KEY}',
+        'directory': f'acq-src-{KEY}',
+    }
+    body.update(overrides)
+    return body
+
+
+def make_source(**overrides):
+    fields = dict(
+        source_type=Val(YouTube_SourceType.CHANNEL_ID),
+        key=KEY, name=f'acq-src-{KEY}', directory=f'acq-src-{KEY}',
+        index_schedule=HOURLY,
+    )
+    fields.update(overrides)
+    return Source.objects.create(**fields)
+
+
+class ConfigDirMixin:
+
+    def setUp(self):
+        super().setUp()
+        self._config_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._config_dir.cleanup)
+        settings_ctx = override_settings(CONFIG_BASE_DIR=Path(self._config_dir.name))
+        settings_ctx.enable()
+        self.addCleanup(settings_ctx.disable)
+
+    def writable(self, **extra_env):
+        self.enable_bridge(MEDIANEST_BRIDGE_READ_ONLY='false', **extra_env)
+
+    def patch_json(self, url, body):
+        return self.client.patch(
+            url, data=json.dumps(body), content_type='application/json',
+            **self.auth_header(),
+        )
+
+
+class CreateWithOptionsTestCase(ConfigDirMixin, BridgeTestCase):
+
+    def test_create_applies_the_choices(self):
+        self.writable()
+        response = post_json(
+            self.client, SOURCES_URL,
+            create_body(includeShorts=True, includeLivestreams=True, downloadCapDays=365),
+            **self.auth_header(),
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        body = json.loads(response.content)
+        assert_matches_schema(self, body, 'Source')
+        assert_matches_schema(self, body['settings'], 'SourceSettings')
+        self.assertEqual(body['settings']['includeShorts'], True)
+        self.assertEqual(body['settings']['includeLivestreams'], True)
+        self.assertEqual(body['settings']['downloadCapDays'], 365)
+        source = Source.objects.get(key=KEY)
+        self.assertTrue(source.index_streams)
+        self.assertEqual(source.download_cap, Val(CapChoices.CAP_1YEAR))
+        self.assertTrue(source.indexes_shorts())
+        self.assertIn(f'{CHANNEL_URL}/shorts', source.index_metadata_keys())
+
+    def test_create_without_choices_keeps_the_defaults(self):
+        self.writable()
+        response = post_json(self.client, SOURCES_URL, create_body(), **self.auth_header())
+        self.assertEqual(response.status_code, 201, response.content)
+        settings = json.loads(response.content)['settings']
+        self.assertEqual(settings['includeShorts'], False)
+        self.assertEqual(settings['includeLivestreams'], False)
+        self.assertIsNone(settings['downloadCapDays'])
+        source = Source.objects.get(key=KEY)
+        self.assertFalse(source.indexes_shorts())
+        self.assertNotIn(f'{CHANNEL_URL}/shorts', source.index_metadata_keys())
+
+    def test_create_refuses_tab_choices_on_a_playlist(self):
+        self.writable()
+        response = post_json(
+            self.client, SOURCES_URL,
+            create_body(
+                sourceType='playlist', canonicalKey=PLAYLIST_KEY, canonicalUrl=PLAYLIST_URL,
+                name=f'acq-src-{PLAYLIST_KEY}', directory=f'acq-src-{PLAYLIST_KEY}',
+                includeShorts=True,
+            ),
+            **self.auth_header(),
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(json.loads(response.content)['code'], 'SOURCE_INVALID')
+        self.assertFalse(Source.objects.exists())
+
+    def test_create_refuses_a_cap_it_does_not_offer(self):
+        self.writable()
+        for value in (7, 0, True, '365'):
+            response = post_json(
+                self.client, SOURCES_URL, create_body(downloadCapDays=value), **self.auth_header(),
+            )
+            self.assertEqual(response.status_code, 400, value)
+        self.assertFalse(Source.objects.exists())
+
+    def test_adopting_an_existing_source_ignores_the_choices(self):
+        self.writable()
+        source = make_source()
+        response = post_json(
+            self.client, SOURCES_URL, create_body(includeShorts=True), **self.auth_header(),
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(source_options.includes_shorts(source))
+
+
+class UpdateOptionsTestCase(ConfigDirMixin, BridgeTestCase):
+
+    def test_turning_shorts_on_asks_for_an_index(self):
+        self.writable()
+        source = make_source()
+        response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'includeShorts': True})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertTrue(json.loads(response.content)['settings']['includeShorts'])
+        self.assertTrue(source_options.includes_shorts(source))
+        self.assertIsNotNone(find_pending_or_running_index_task(str(source.pk)))
+
+        response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'includeShorts': False})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(json.loads(response.content)['settings']['includeShorts'])
+        self.assertFalse(source_options.includes_shorts(source))
+
+    def test_livestreams_and_cap(self):
+        self.writable()
+        source = make_source()
+        response = self.patch_json(
+            f'{SOURCES_URL}/{source.pk}',
+            {'includeLivestreams': True, 'downloadCapDays': 30},
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        source.refresh_from_db()
+        self.assertTrue(source.index_streams)
+        self.assertEqual(source.download_cap, Val(CapChoices.CAP_30DAYS))
+
+        response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'downloadCapDays': None})
+        self.assertEqual(response.status_code, 200)
+        source.refresh_from_db()
+        self.assertEqual(source.download_cap, Val(CapChoices.CAP_NOCAP))
+        self.assertIsNone(json.loads(response.content)['settings']['downloadCapDays'])
+
+    def test_a_paused_source_stays_paused_without_an_index(self):
+        self.writable()
+        source = make_source()
+        self.patch_json(f'{SOURCES_URL}/{source.pk}', {'paused': True})
+        TaskHistory.objects.all().delete()
+        response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'includeShorts': True})
+        self.assertEqual(response.status_code, 200)
+        body = json.loads(response.content)
+        self.assertEqual(body['normalizedState'], 'paused')
+        self.assertTrue(body['settings']['includeShorts'])
+        self.assertIsNone(find_pending_or_running_index_task(str(source.pk)))
+
+    def test_tab_choices_refused_on_a_playlist(self):
+        self.writable()
+        source = make_source(
+            source_type=Val(YouTube_SourceType.PLAYLIST), key=PLAYLIST_KEY,
+            name=f'acq-src-{PLAYLIST_KEY}', directory=f'acq-src-{PLAYLIST_KEY}',
+        )
+        response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'includeShorts': True})
+        self.assertEqual(response.status_code, 400)
+        response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'downloadCapDays': 180})
+        self.assertEqual(response.status_code, 200)
+        source.refresh_from_db()
+        self.assertEqual(source.download_cap, Val(CapChoices.CAP_6MONTHS))
+
+    def test_read_only_refuses(self):
+        self.enable_bridge()
+        source = make_source()
+        response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'includeShorts': True})
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(source_options.includes_shorts(source))
+
+
+class IndexShortsTestCase(ConfigDirMixin, BridgeTestCase):
+
+    def test_index_media_reads_the_shorts_tab_only_when_included(self):
+        source = make_source()
+        calls = []
+
+        def fake_get_index(self, url_type):
+            calls.append(url_type)
+            return [{'id': f'{url_type}-1'}]
+
+        with patch.object(Source, 'get_index', fake_get_index):
+            entries = list(source.index_media())
+            self.assertEqual(calls, ['videos'])
+            self.assertEqual(len(entries), 1)
+            calls.clear()
+            source_options.set_include_shorts(source.pk, True)
+            entries = list(source.index_media())
+            self.assertEqual(calls, ['videos', 'shorts'])
+            self.assertEqual(len(entries), 2)
+
+    def test_unreadable_record_means_no_shorts(self):
+        source = make_source()
+        source_options.record_dir().mkdir(parents=True, exist_ok=True)
+        (source_options.record_dir() / f'{source.pk}.json').write_text('{oops', encoding='utf-8')
+        self.assertFalse(source.indexes_shorts())
+
+
+def _ydl_counting(responses):
+    '''
+        A YoutubeDL mock whose extract_info answers by the URL's last path
+        segment: a dict response, an int (that many flat entries) or an
+        exception to raise.
+    '''
+    ydl_class = MagicMock(name='YoutubeDL')
+    seen = []
+
+    def extract_info(url, download=False):
+        seen.append(url)
+        for marker, answer in responses.items():
+            if url.endswith(marker):
+                if isinstance(answer, Exception):
+                    raise answer
+                if isinstance(answer, int):
+                    return {'entries': [{'id': str(i)} for i in range(answer)]}
+                return answer
+        raise AssertionError(f'unexpected url {url}')
+
+    ydl_class.return_value.__enter__.return_value.extract_info.side_effect = extract_info
+    return ydl_class, seen
+
+
+class PreviewTestCase(BridgeTestCase):
+
+    def preview(self, body, responses):
+        ydl_class, seen = _ydl_counting(responses)
+        with patch(YOUTUBE_DL, ydl_class):
+            response = post_json(self.client, PREVIEW_URL, body, **self.auth_header())
+        return response, seen, ydl_class
+
+    def channel_body(self, **extra):
+        body = {'sourceType': 'channel', 'canonicalKey': KEY, 'canonicalUrl': CHANNEL_URL}
+        body.update(extra)
+        return body
+
+    def test_counts_the_videos_tab_by_default(self):
+        self.enable_bridge()  # read-only: preview persists nothing
+        response, seen, ydl_class = self.preview(self.channel_body(), {'/videos': 40})
+        self.assertEqual(response.status_code, 200, response.content)
+        body = json.loads(response.content)
+        assert_matches_schema(self, body, 'SourcePreview')
+        self.assertEqual(body['tabs'], [{'tab': 'videos', 'count': 40, 'overLimit': False}])
+        self.assertEqual(body['total'], 40)
+        self.assertFalse(body['overLimit'])
+        self.assertEqual(seen, [f'{CHANNEL_URL}/videos'])
+        opts = ydl_class.call_args[0][0]
+        self.assertEqual(opts['playlist_items'], '1-101')
+        self.assertTrue(opts['extract_flat'])
+
+    def test_total_over_the_limit_across_tabs(self):
+        self.enable_bridge()
+        response, _, _ = self.preview(
+            self.channel_body(includeShorts=True, includeLivestreams=True, limit=50),
+            {
+                '/videos': 30,
+                '/shorts': 30,
+                '/streams': yt_dlp.utils.DownloadError(
+                    'ERROR: [youtube:tab] UC...: This channel does not have a streams tab',
+                ),
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        body = json.loads(response.content)
+        self.assertEqual([tab['count'] for tab in body['tabs']], [30, 30, 0])
+        self.assertEqual(body['total'], 60)
+        self.assertTrue(body['overLimit'])
+
+    def test_a_tab_count_stops_at_limit_plus_one(self):
+        self.enable_bridge()
+        response, _, _ = self.preview(self.channel_body(limit=10), {'/videos': 500})
+        body = json.loads(response.content)
+        self.assertEqual(body['tabs'][0], {'tab': 'videos', 'count': 11, 'overLimit': True})
+
+    def test_playlist_uses_its_reported_count(self):
+        self.enable_bridge()
+        response, seen, _ = self.preview(
+            {'sourceType': 'playlist', 'canonicalKey': PLAYLIST_KEY, 'canonicalUrl': PLAYLIST_URL},
+            {PLAYLIST_KEY: {'playlist_count': 250, 'entries': [{'id': '1'}]}},
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        body = json.loads(response.content)
+        self.assertEqual(body['tabs'], [{'tab': 'playlist', 'count': 101, 'overLimit': True}])
+
+    def test_not_found_and_unavailable(self):
+        self.enable_bridge()
+        response, _, _ = self.preview(
+            self.channel_body(),
+            {'/videos': yt_dlp.utils.DownloadError('ERROR: This channel does not exist.')},
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(json.loads(response.content)['code'], 'SOURCE_NOT_FOUND')
+        response, _, _ = self.preview(
+            self.channel_body(),
+            {'/videos': yt_dlp.utils.DownloadError('ERROR: Read timed out')},
+        )
+        self.assertEqual(response.status_code, 503)
+        body = json.loads(response.content)
+        self.assertEqual(body['code'], 'PROVIDER_UNAVAILABLE')
+        self.assertTrue(body['retryable'])
+
+    def test_bad_requests_never_reach_youtube(self):
+        self.enable_bridge()
+        for body in (
+            self.channel_body(limit=0),
+            self.channel_body(limit=501),
+            self.channel_body(includeShorts='yes'),
+            self.channel_body(canonicalUrl=PLAYLIST_URL),
+            self.channel_body(extra=True),
+            {'sourceType': 'playlist', 'canonicalKey': PLAYLIST_KEY,
+             'canonicalUrl': PLAYLIST_URL, 'includeLivestreams': True},
+        ):
+            response, seen, _ = self.preview(body, {})
+            self.assertEqual(response.status_code, 400, body)
+            self.assertEqual(seen, [])
+
+
+class SizeBytesTestCase(ConfigDirMixin, BridgeTestCase):
+
+    def test_size_sums_downloaded_videos(self):
+        self.enable_bridge()
+        source = make_source()
+        common = dict(source=source, title='A video')
+        Media.objects.create(key='aaaaaaaaaaa', downloaded=True, downloaded_filesize=1000, **common)
+        Media.objects.create(key='bbbbbbbbbbb', downloaded=True, downloaded_filesize=500, **common)
+        Media.objects.create(key='ccccccccccc', downloaded=False, downloaded_filesize=9999, **common)
+        response = self.client.get(f'{SOURCES_URL}/{source.pk}', **self.auth_header())
+        self.assertEqual(response.status_code, 200)
+        body = json.loads(response.content)
+        assert_matches_schema(self, body, 'Source')
+        self.assertEqual(body['sizeBytes'], 1500)
+
+    def test_size_is_zero_with_nothing_downloaded(self):
+        self.enable_bridge()
+        source = make_source()
+        response = self.client.get(f'{SOURCES_URL}/{source.pk}', **self.auth_header())
+        self.assertEqual(json.loads(response.content)['sizeBytes'], 0)
+
+
+class ReapplyDefaultsTestCase(ConfigDirMixin, BridgeTestCase):
+
+    def reapply(self, body=None):
+        if body is None:
+            return self.client.post(
+                REAPPLY_URL, data='', content_type='application/json', **self.auth_header(),
+            )
+        return post_json(self.client, REAPPLY_URL, body, **self.auth_header())
+
+    def test_applies_profile_fields_and_keeps_per_source_ones(self):
+        self.writable(MEDIANEST_BRIDGE_SOURCE_DEFAULTS=json.dumps({
+            'channel': {'write_json': True, 'index_schedule': 86400, 'index_streams': True},
+            'playlist': {},
+        }))
+        source = make_source(write_json=False, index_streams=False)
+        other = make_source(
+            key='UCzzzzzzzzzzzzzzzzzzzzzz', name='my-own-source', directory='my-own-source',
+            write_json=False,
+        )
+        response = self.reapply()
+        self.assertEqual(response.status_code, 200, response.content)
+        body = json.loads(response.content)
+        assert_matches_schema(self, body, 'ReapplyDefaultsResult')
+        self.assertEqual(body['updated'], 1)
+        self.assertEqual(body['fields'], ['write_json'])
+        source.refresh_from_db()
+        other.refresh_from_db()
+        self.assertTrue(source.write_json)
+        self.assertEqual(source.index_schedule, HOURLY)
+        self.assertFalse(source.index_streams)
+        self.assertFalse(other.write_json)
+
+        # A second run changes nothing.
+        body = json.loads(self.reapply({}).content)
+        self.assertEqual(body['updated'], 0)
+        self.assertEqual(body['unchanged'], 1)
+
+    def test_a_path_change_that_would_move_a_file_is_left_alone(self):
+        self.writable(MEDIANEST_BRIDGE_SOURCE_DEFAULTS=json.dumps({
+            'channel': {'media_format': '{yyyy_mm_dd}_{key}.{ext}'},
+            'playlist': {},
+        }))
+        source = make_source()
+        before = source.media_format
+        with patch('medianest_bridge.reapply_defaults._file_would_move', return_value=True), \
+                patch('medianest_bridge.reapply_defaults._media_locked', return_value=False):
+            body = json.loads(self.reapply().content)
+        self.assertEqual(body['needsRename'], 1)
+        self.assertEqual(body['updated'], 0)
+        source.refresh_from_db()
+        self.assertEqual(source.media_format, before)
+
+        with patch('medianest_bridge.reapply_defaults._media_locked', return_value=True):
+            body = json.loads(self.reapply().content)
+        self.assertEqual(body['busy'], 1)
+
+        with patch('medianest_bridge.reapply_defaults._file_would_move', return_value=False), \
+                patch('medianest_bridge.reapply_defaults._media_locked', return_value=False):
+            body = json.loads(self.reapply().content)
+        self.assertEqual(body['updated'], 1)
+        source.refresh_from_db()
+        self.assertEqual(source.media_format, '{yyyy_mm_dd}_{key}.{ext}')
+
+    def test_read_only_and_bad_body(self):
+        self.enable_bridge()
+        self.assertEqual(self.reapply().status_code, 403)
+        self.writable()
+        self.assertEqual(self.reapply({'all': True}).status_code, 400)
+
+    def test_invalid_defaults_change_nothing(self):
+        self.writable(MEDIANEST_BRIDGE_SOURCE_DEFAULTS='{not json')
+        response = self.reapply()
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(json.loads(response.content)['code'], 'PROVIDER_UNAVAILABLE')
+
+
+class CapabilitiesTestCase(BridgeTestCase):
+
+    def test_reports_the_new_capabilities(self):
+        self.enable_bridge()
+        body = json.loads(self.client.get(CAPS_URL, **self.auth_header()).content)
+        assert_matches_schema(self, body, 'Capabilities')
+        self.assertTrue(body['previewSource'])
+        self.assertTrue(body['sourceOptions'])
+        self.assertTrue(body['reapplySourceDefaults'])
+
+
+class FileWouldMoveTestCase(ConfigDirMixin, BridgeTestCase):
+
+    def test_compares_each_downloaded_file_with_its_new_path(self):
+        from unittest.mock import PropertyMock
+
+        from ..reapply_defaults import _file_would_move
+
+        source = make_source()
+        media = Media.objects.create(
+            source=source, key='aaaaaaaaaaa', title='A video', downloaded=True,
+        )
+        Media.objects.create(source=source, key='bbbbbbbbbbb', title='Not downloaded')
+        media.media_file.name = 'acq-src-x/a.mkv'
+        media.save(update_fields=['media_file'])
+        current = str(Media.objects.get(pk=media.pk).media_file.path)
+        with patch.object(Media, 'filepath', new_callable=PropertyMock, return_value=current):
+            self.assertFalse(_file_would_move(source, source))
+        with patch.object(Media, 'filepath', new_callable=PropertyMock, return_value='/elsewhere.mkv'):
+            self.assertTrue(_file_would_move(source, source))
+        with patch.object(Media, 'filepath', new_callable=PropertyMock, side_effect=ValueError('bad')):
+            self.assertTrue(_file_would_move(source, source))

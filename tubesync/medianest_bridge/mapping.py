@@ -14,12 +14,13 @@ from functools import reduce
 from operator import or_ as _or_
 
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from common.models import TaskHistory
 from common.utils import clean_emoji
 from sync.choices import MediaState, Val, YouTube_SourceType
+from sync.models import Media
 from sync.tasks import get_error_message, get_running_tasks, get_source_index_task
 from sync.tvshow_nfo import resolve_show_title
 
@@ -27,6 +28,7 @@ from .error_sanitize import sanitize_error_message
 from .failure_kind import classify as classify_failure
 from .next_check import next_check_at
 from .pause import is_paused, settings_for
+from .source_options import options_for
 from .videolist import is_videolist
 
 _MISSING = object()
@@ -193,9 +195,26 @@ def serialize_source(source):
         'lastCrawlAt': _iso(source.last_crawl),
         # Contract 1.6.1 (MED-816).
         'nextCheckAt': _iso(next_check_at(source, index_task=index_task)),
-        # Contract 1.6.0 (MED-809).
-        'settings': settings_for(source),
+        # Contract 1.6.0 (MED-809); contract 1.8.0 adds the
+        # source_options.py choices.
+        'settings': {**settings_for(source), **options_for(source)},
+        # Contract 1.8.0 (MED-824).
+        'sizeBytes': source_size_bytes(source),
     }
+
+
+def source_size_bytes(source):
+    '''
+        Contract 1.8.0 (MED-824): the total size of the source's
+        downloaded videos, from the size TubeSync records for each
+        download (Media.downloaded_filesize). One aggregate query, no disk
+        walk, so thumbnails and NFO files are not counted. A download
+        without a recorded size counts as 0.
+    '''
+    total = Media.objects.filter(
+        source=source, downloaded=True,
+    ).aggregate(total=Sum('downloaded_filesize'))['total']
+    return int(total or 0)
 
 
 def batch_media_download_tasks(media_ids):

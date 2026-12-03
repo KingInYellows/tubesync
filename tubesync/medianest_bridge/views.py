@@ -416,5 +416,11 @@ class CapabilitiesView(BridgeView):
             # Contract 1.1.0 (MED-589): POST /sources/resolve
             # (views_resolve.py).
             'resolveChannelHandle': True,
+            # Contract 1.8.0 (MED-814, MED-815, MED-817):
+            # POST /sources/preview, the source choices on create and PATCH
+            # (source_options.py), POST /sources/reapply-defaults.
+            'previewSource': True,
+            'sourceOptions': True,
+            'reapplySourceDefaults': True,
         }
         return JsonResponse(body)

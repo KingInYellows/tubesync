@@ -2,9 +2,17 @@
 #
 # Canonical source: KingInYellows/medianest,
 #   docs/planning/tubesync-integration/bridge-openapi.v1.yaml
-#   @ d31f9ab81227db598f840a398a0ce1be76de0bd6 (MediaNest download tracker branch).
-#   Contract version 1.7.0 adds GET /download-queue and its optional
-#   readDownloadQueue capability.
+#   @ MediaNest branch claude/project-thread-oupkck (lane G, MED-814/815/817/824,
+#   ADR-0043); re-vendor from MediaNest main once that PR merges.
+#   Contract version 1.8.0 adds POST /sources/preview, POST
+#   /sources/reapply-defaults, the OPTIONAL source choices includeShorts,
+#   includeLivestreams and downloadCapDays (create, PATCH, Source.settings),
+#   the OPTIONAL Source.sizeBytes, Capabilities.previewSource, sourceOptions
+#   and reapplySourceDefaults, and the MED-851 item 8 wording (skipMedia's
+#   MEDIA_BUSY, paused sources that still download).
+#   (Previous re-vendor: d31f9ab81227db598f840a398a0ce1be76de0bd6, MediaNest
+#   download tracker branch. Contract version 1.7.0 adds GET /download-queue
+#   and its optional readDownloadQueue capability.)
 #   (Previous re-vendor: 61db623c10fa55126b024b15f3eea0aa06c21f22,
 #   MediaNest main, PR #3615 squash merge, MED-816, 2026-11-28.)
 #   Contract version 1.6.1 (MED-816): adds the OPTIONAL, nullable
@@ -89,7 +97,7 @@
 openapi: 3.1.0
 info:
   title: MediaNest TubeSync Bridge API
-  version: "1.7.0"
+  version: "1.8.0"
   summary: >-
     Slice-1 minimal server-to-server bridge exposed by the medianest_bridge
     Django app inside the KingInYellows/tubesync fork. Consumed only by the
@@ -124,6 +132,13 @@ info:
     TubeSync next looks the source over for new videos.
     Contract 1.7.0 adds GET /download-queue, gated by
     Capabilities.readDownloadQueue.
+    Contract 1.8.0 (MED-814, MED-815, MED-817, MED-824, ADR-0043) adds POST
+    /sources/preview (count a source's videos up to a limit before
+    creating it), the OPTIONAL source choices includeShorts,
+    includeLivestreams and downloadCapDays on create, on PATCH and in
+    Source.settings, POST /sources/reapply-defaults, and the OPTIONAL
+    Source.sizeBytes. Capability-gated (Capabilities.previewSource,
+    sourceOptions, reapplySourceDefaults).
 externalDocs:
   description: ADR-0006 and the reconciled technical specification
   url: ../../../docs/adr/ADR-0006-tubesync-as-youtube-acquisition-provider.md
@@ -394,6 +409,96 @@ paths:
         "503":
           $ref: "#/components/responses/ProviderUnavailable"
 
+  /sources/preview:
+    post:
+      tags: [sources]
+      operationId: previewSource
+      summary: Count a source's videos, up to a limit, before creating it
+      description: >-
+        Contract 1.8.0 (MED-814, ADR-0043). Optional: served only by bridges
+        whose /capabilities reports `previewSource: true`. Lists the tabs the
+        request names (a channel's Videos tab by default, its Shorts and
+        livestream tabs on request; a playlist's own list) without looking
+        up each video, and stops at `limit + 1` entries per tab, so a count
+        of `limit + 1` means "more than the limit", not an exact number.
+        A channel without a tab counts 0 for it. The lookup runs inside
+        TubeSync, through its own YouTube egress (ADR-0006 §2). Persists
+        nothing. 400 SOURCE_INVALID for a malformed request or a
+        canonicalUrl that does not match sourceType and canonicalKey, 404
+        SOURCE_NOT_FOUND when YouTube reports no such channel or playlist,
+        503 PROVIDER_UNAVAILABLE (retryable) when the lookup fails.
+      parameters:
+        - $ref: "#/components/parameters/CorrelationId"
+        - $ref: "#/components/parameters/RequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreviewSourceRequest"
+      responses:
+        "200":
+          description: The counts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourcePreview"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ProviderUnavailable"
+
+  /sources/reapply-defaults:
+    post:
+      tags: [sources]
+      operationId: reapplySourceDefaults
+      summary: Give existing sources the current source defaults
+      description: >-
+        Contract 1.8.0 (MED-817, ADR-0043). Optional: served only by bridges
+        whose /capabilities reports `reapplySourceDefaults: true`. Applies
+        the bridge's current source defaults (the profile POST /sources uses)
+        to every source MediaNest created, except video lists and sources
+        being deleted. Never changes a per-source choice (pause and schedule,
+        downloadCapDays, includeShorts, includeLivestreams, title and length
+        filters). Never re-downloads a video: videos not downloaded yet use
+        the new settings, downloaded ones stay as they are. Never renames a
+        downloaded file: a source whose changed settings would move a
+        downloaded file is left alone and counted in `needsRename`; one with
+        a download in progress is left alone and counted in `busy`. The
+        request body is empty or `{}`. 503 PROVIDER_UNAVAILABLE, with
+        nothing changed, when the bridge's source defaults are invalid.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/CorrelationId"
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: What happened to each source.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReapplyDefaultsResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ReadOnly"
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/ProviderUnavailable"
+
   /sources:
     get:
       tags: [sources]
@@ -456,7 +561,11 @@ paths:
         10-minute delay (source_post_save signal); callers SHOULD follow up
         with POST /sources/{uuid}/sync for an acceptable first-run
         experience (see ADR-0006 §4 and the dynamic-verification obligation
-        on double-indexing in TRACEABILITY.md).
+        on double-indexing in TRACEABILITY.md). Contract 1.8.0: the request
+        may set includeShorts, includeLivestreams and downloadCapDays
+        (bridges reporting `sourceOptions: true`); a field left out keeps
+        the bridge's source default. They apply only to a source this call
+        creates, never to one it reports for adoption.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/CorrelationId"
@@ -619,6 +728,16 @@ paths:
         `indexSchedule` sets how often TubeSync looks for new videos, in
         seconds. On a paused source it sets the schedule resume brings
         back, and the source stays paused.
+
+
+        Contract 1.8.0 (`sourceOptions: true`): `includeShorts` and
+        `includeLivestreams` add or drop a channel's Shorts or livestream
+        tab. Turning one on asks for an index right away, unless the source
+        is paused. Turning one off stops looking on that tab; videos already
+        found stay as they are. Either set to true on a playlist is 400
+        SOURCE_INVALID. `downloadCapDays` stops downloading videos older
+        than that many days (null removes the limit); videos not downloaded
+        yet are checked again, downloaded ones never change.
 
 
         A video list (sourceType `videolist`) never indexes, so it can't be
@@ -1028,8 +1147,9 @@ paths:
 
         409 MEDIA_DOWNLOADED when the video is already downloaded: this
         route never deletes a file (removing a downloaded video is a later
-        contract change). 409 MEDIA_BUSY while it is downloading right now
-        (retryable). 409 SOURCE_DELETING while the source is being deleted.
+        contract change). 409 MEDIA_BUSY while it is downloading right now,
+        or while TubeSync is fetching its metadata or refreshing its
+        formats (retryable). 409 SOURCE_DELETING while the source is being deleted.
         404 MEDIA_NOT_FOUND when the source has no video with this id.
       parameters:
         - $ref: "#/components/parameters/SourceUuid"
@@ -1534,6 +1654,25 @@ components:
           description: >-
             Contract 1.6.0: POST /sources/{sourceUuid}/media/{mediaId}/skip
             is available.
+        previewSource:
+          type: boolean
+          default: false
+          description: >-
+            Contract 1.8.0: POST /sources/preview is available. Absent means
+            false.
+        sourceOptions:
+          type: boolean
+          default: false
+          description: >-
+            Contract 1.8.0: POST /sources and PATCH /sources/{sourceUuid}
+            take includeShorts, includeLivestreams and downloadCapDays, and
+            Source.settings reports them. Absent means false.
+        reapplySourceDefaults:
+          type: boolean
+          default: false
+          description: >-
+            Contract 1.8.0: POST /sources/reapply-defaults is available.
+            Absent means false.
         enableMedia:
           type: boolean
           default: false
@@ -1738,6 +1877,25 @@ components:
             to match `Source.directory`'s `max_length=100` in TubeSync.
         profile:
           $ref: "#/components/schemas/SourceProfile"
+        includeShorts:
+          type: boolean
+          description: >-
+            OPTIONAL (contract 1.8.0). Also download the channel's Shorts.
+            Channels only: true on a playlist is 400 SOURCE_INVALID.
+            Left out: no Shorts.
+        includeLivestreams:
+          type: boolean
+          description: >-
+            OPTIONAL (contract 1.8.0). Also download the channel's past
+            livestreams. Channels only, as includeShorts. Left out: the
+            bridge's source default.
+        downloadCapDays:
+          type: [integer, "null"]
+          enum: [30, 180, 365, null]
+          description: >-
+            OPTIONAL (contract 1.8.0). Do not download videos older than
+            this many days; null for no limit. Left out: the bridge's source
+            default.
 
     Source:
       type: object
@@ -1811,6 +1969,9 @@ components:
             Contract 1.6.0: `paused` is emitted for a source that is
             paused (settings.paused true). It wins over every other state,
             since nothing happens to a paused source until it is resumed.
+            A source set to never index in TubeSync's own UI, with videos
+            still indexed, is reported as `paused` too, even though its
+            downloads may still be on (settings.downloadMedia true).
             `disabled` stays for a source that TubeSync has set to never
             index or download anything. A consumer older than 1.6.0 maps
             `paused` to `unknown`.
@@ -1841,6 +2002,15 @@ components:
             unknown, not as "never".
         settings:
           $ref: "#/components/schemas/SourceSettings"
+        sizeBytes:
+          type: [integer, "null"]
+          minimum: 0
+          description: >-
+            OPTIONAL (contract 1.8.0, MED-824). The total size of the
+            source's downloaded videos, from the size TubeSync records for
+            each download (thumbnails and NFO files are not counted). Not in
+            `required`: bridges older than 1.8.0 omit it, and a consumer
+            treats a missing value as unknown.
 
     SourceSettings:
       type: object
@@ -1869,7 +2039,28 @@ components:
           type: boolean
           description: >-
             Whether TubeSync downloads this source's videos right now
-            (false while paused).
+            (false while the bridge has it paused). A source set to never
+            index in TubeSync's own UI reports `paused: true` and can still
+            report `downloadMedia: true`: TubeSync finds nothing new, but
+            downloads videos it already found.
+        includeShorts:
+          type: boolean
+          description: >-
+            OPTIONAL (contract 1.8.0). Whether the channel's Shorts tab is
+            indexed. Always false for a playlist or video list.
+        includeLivestreams:
+          type: boolean
+          description: >-
+            OPTIONAL (contract 1.8.0). Whether the channel's livestream tab is
+            indexed. Always false for a playlist or video list.
+        downloadCapDays:
+          type: [integer, "null"]
+          minimum: 1
+          description: >-
+            OPTIONAL (contract 1.8.0). Videos older than this many days are
+            not downloaded; null for no limit. A limit set in TubeSync's
+            own UI to a value the request enum does not offer (7 days, 2
+            years) is reported in whole days all the same.
 
     UpdateSourceRequest:
       type: object
@@ -1877,14 +2068,125 @@ components:
       minProperties: 1
       description: >-
         Contract 1.6.0 (MED-809). Every field is optional; send only what
-        changes. Later contract versions add fields here (a download cap,
-        filters); a bridge refuses a field it doesn't know.
+        changes. Later contract versions add fields here; a bridge refuses a
+        field it doesn't know. Contract 1.8.0 adds includeShorts,
+        includeLivestreams and downloadCapDays (Capabilities.sourceOptions).
       properties:
         paused:
           type: boolean
         indexSchedule:
           type: integer
           enum: [3600, 7200, 10800, 14400, 18000, 21600, 43200, 86400, 259200, 604800]
+        includeShorts:
+          type: boolean
+        includeLivestreams:
+          type: boolean
+        downloadCapDays:
+          type: [integer, "null"]
+          enum: [30, 180, 365, null]
+
+    PreviewSourceRequest:
+      type: object
+      additionalProperties: false
+      required: [sourceType, canonicalKey, canonicalUrl]
+      description: >-
+        Contract 1.8.0 (MED-814). The ValidateSourceRequest identity fields,
+        which tabs to count and the limit. For a playlist the tab fields are
+        ignored, except that includeShorts or includeLivestreams set to true
+        is 400 SOURCE_INVALID.
+      properties:
+        sourceType:
+          type: string
+          enum: [channel, playlist]
+        canonicalKey:
+          type: string
+          minLength: 1
+          maxLength: 100
+        canonicalUrl:
+          type: string
+          format: uri
+          minLength: 1
+          maxLength: 2048
+        includeVideos:
+          type: boolean
+          default: true
+        includeShorts:
+          type: boolean
+          default: false
+        includeLivestreams:
+          type: boolean
+          default: false
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+
+    SourcePreview:
+      type: object
+      required: [sourceType, canonicalKey, limit, tabs, total, overLimit]
+      properties:
+        sourceType:
+          type: string
+          enum: [channel, playlist]
+        canonicalKey:
+          type: string
+        limit:
+          type: integer
+        tabs:
+          type: array
+          description: One entry per counted tab, in the order videos, shorts, livestreams.
+          items:
+            type: object
+            required: [tab, count, overLimit]
+            properties:
+              tab:
+                type: string
+                enum: [videos, shorts, livestreams, playlist]
+              count:
+                type: integer
+                minimum: 0
+                description: >-
+                  Entries found, at most `limit + 1`: `limit + 1` means
+                  more than the limit.
+              overLimit:
+                type: boolean
+        total:
+          type: integer
+          minimum: 0
+          description: The sum of the tab counts.
+        overLimit:
+          type: boolean
+          description: Whether `total` is over `limit`.
+
+    ReapplyDefaultsResult:
+      type: object
+      required: [updated, unchanged, needsRename, busy, failed, fields]
+      properties:
+        updated:
+          type: integer
+          minimum: 0
+        unchanged:
+          type: integer
+          minimum: 0
+        needsRename:
+          type: integer
+          minimum: 0
+          description: >-
+            Left alone: the new settings would move a downloaded file. The
+            operator command medianest_backfill_plex_sidecars applies them.
+        busy:
+          type: integer
+          minimum: 0
+          description: Left alone because a download was in progress; retry later.
+        failed:
+          type: integer
+          minimum: 0
+        fields:
+          type: array
+          items:
+            type: string
+          description: The TubeSync source fields the defaults set.
 
     CreateVideoListRequest:
       type: object
