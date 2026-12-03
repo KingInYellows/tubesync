@@ -613,7 +613,8 @@ choices inline -- most notably, TubeSync's `MediaState.UNKNOWN` maps to
   by the fork's `Source.indexes_shorts()`. Turning a tab on asks for an
   index right away unless the source is paused (`source_options.py`).
   Turning one off keeps the videos already found, except on a source with
-  TubeSync's `delete_removed_media` on (the bridge never sets it), where
+  TubeSync's `delete_removed_media` on (off in the built-in profile; an
+  operator's `MEDIANEST_BRIDGE_SOURCE_DEFAULTS` can turn it on), where
   TubeSync's next index removes them like any video that leaves a channel.
   `Source.settings` reports all three.
 - `POST /sources/preview` lists the requested tabs flat, through
