@@ -141,6 +141,50 @@ def _record_bytes(source):
         return None
 
 
+def record_snapshot(source):
+    '''The pause record's bytes, or None when there is none.'''
+    return _record_bytes(source)
+
+
+def restore_record(source, snapshot):
+    '''
+        Puts the pause record back to `snapshot` (record_snapshot()) after a
+        request that wrote it failed: the database rollback cannot undo a
+        file (Codex review on #93). Callers hold the source's row lock.
+    '''
+    if snapshot is None:
+        try:
+            _record_path(source).unlink()
+        except FileNotFoundError:
+            pass
+        return
+    directory = record_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=directory, prefix='.tmp-', suffix='.json')
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(snapshot)
+        os.replace(tmp_name, _record_path(source))
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def restore_record_if_unchanged(source_pk, *, expected, snapshot):
+    '''
+        restore_record() after a failed commit, under the row lock, and only
+        while the record still holds what the failed request left (each
+        write carries a fresh recordId), so a later request's record stays.
+    '''
+    with transaction.atomic():
+        source = Source.objects.select_for_update().filter(pk=source_pk).first()
+        if source is not None and _record_bytes(source) == expected:
+            restore_record(source, snapshot)
+
+
 def _remove_record_after_resume(source_pk, resumed_from):
     '''
         Runs once the resume has committed (MED-851 item 6). Removing the

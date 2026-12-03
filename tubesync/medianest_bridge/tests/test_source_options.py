@@ -334,6 +334,46 @@ class UpdateOptionsTestCase(ConfigDirMixin, BridgeTestCase):
         self.assertEqual(lock_held_during_restore, [True])
         self.assertFalse(source_options.includes_shorts(source))
 
+    def test_a_failed_combined_update_keeps_the_resume_schedule(self):
+        # Codex review on #93: the pause record is a file the rollback
+        # cannot undo, so a failed request puts it back.
+        from .. import pause
+
+        self.writable()
+        source = make_source()
+        paused = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'paused': True})
+        self.assertEqual(paused.status_code, 200, paused.content)
+        before = pause.read_record(source)
+        real = source_options.apply_update
+
+        def then_fail(*args, **kwargs):
+            real(*args, **kwargs)
+            raise RuntimeError('boom')
+
+        with patch.object(source_options, 'apply_update', side_effect=then_fail):
+            response = self.patch_json(
+                f'{SOURCES_URL}/{source.pk}', {'indexSchedule': 86400, 'includeShorts': True},
+            )
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(pause.read_record(source), before)
+        self.assertFalse(source_options.includes_shorts(source))
+
+    def test_a_failed_commit_takes_back_a_pause_record(self):
+        from .. import pause, views_controls
+
+        self.writable()
+        source = make_source()
+        real = views_controls.SourceDetailControlView._apply
+
+        def commit_fails(*args, **kwargs):
+            real(*args, **kwargs)
+            raise RuntimeError('commit failed')
+
+        with patch.object(views_controls.SourceDetailControlView, '_apply', side_effect=commit_fails):
+            response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'paused': True})
+        self.assertEqual(response.status_code, 500)
+        self.assertIsNone(pause.read_record(source))
+
     def test_a_shorts_only_index_only_source_is_active_and_indexes(self):
         self.writable()
         source = make_source(download_media=False, index_videos=False, index_streams=False)

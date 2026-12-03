@@ -102,13 +102,20 @@ class SourceDetailControlView(SourceDetailDeleteView):
         # then, so no other request can set it in between (CodeRabbit and
         # cubic reviews on #93).
         shorts_written = []
+        # The pause record is a file too: (before, after) once _apply()
+        # has written it, so a failed commit can put it back.
+        pause_written = []
         with self._shorts_lock(source, body):
             try:
-                updated = self._apply(source, body, shorts_written)
+                updated = self._apply(source, body, shorts_written, pause_written)
             except Exception:
                 for previous, written in shorts_written:
                     source_options.restore_include_shorts(
                         source.pk, written=written, previous=previous,
+                    )
+                for before, after in pause_written:
+                    pause.restore_record_if_unchanged(
+                        source.pk, expected=after, snapshot=before,
                     )
                 raise
         log.info(
@@ -124,11 +131,15 @@ class SourceDetailControlView(SourceDetailDeleteView):
         return source_options.shorts_choice_lock(source.pk)
 
     @staticmethod
-    def _apply(source, body, shorts_written):
+    def _apply(source, body, shorts_written, pause_written):
         updated = source
         # One transaction, so a failed option write never leaves a pause or
         # schedule change committed behind an error.
         with transaction.atomic():
+            # Locked first, so the pause record read here is the one this
+            # request changes (Codex review on #93).
+            locked = Source.objects.select_for_update().get(pk=source.pk)
+            pause_before = pause.record_snapshot(locked)
             try:
                 if 'paused' in body or 'indexSchedule' in body:
                     updated = pause.apply_update(
@@ -152,7 +163,11 @@ class SourceDetailControlView(SourceDetailDeleteView):
                 for previous, _written in shorts_written:
                     source_options.set_include_shorts(source.pk, previous)
                 shorts_written.clear()
+                pause.restore_record(locked, pause_before)
                 raise
+            pause_after = pause.record_snapshot(locked)
+            if pause_after != pause_before:
+                pause_written.append((pause_before, pause_after))
         return updated
 
 
