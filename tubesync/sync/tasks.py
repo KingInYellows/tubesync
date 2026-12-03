@@ -285,6 +285,27 @@ def delete_deleted_sources():
         log.debug(f'Result: {result!r}')
 
 
+@retry_django_db(3)
+def _release_waiting_premiere(media):
+    '''One UPDATE that applies only while the row is still a waiting
+    premiere. Retried on a locked database, as save_model() is (cubic
+    review on #92).'''
+    return Media.objects.filter(
+        pk=media.pk, manual_skip=True, skip=False,
+    ).update(
+        manual_skip=media.manual_skip,
+        skip=media.skip,
+        title=media.title,
+    )
+
+
+@retry_django_db(3)
+def _save_premiere_title(media):
+    with atomic(durable=False):
+        media.save(update_fields={'title'})
+    sqlite_backoff()
+
+
 @db_periodic_task(
     huey_crontab(minute=40, strict=True,),
     priority=100,
@@ -310,20 +331,12 @@ def upcoming_media():
             # MED-851 item 3: the flags change only while the row is still
             # a waiting premiere, in one UPDATE, so a skip a person commits
             # after the query above is never written over.
-            matched = Media.objects.filter(
-                pk=media.pk, manual_skip=True, skip=False,
-            ).update(
-                manual_skip=media.manual_skip,
-                skip=media.skip,
-                title=media.title,
-            )
+            matched = _release_waiting_premiere(media)
             if matched and not media.manual_skip:
                 # The premiere has started: run media_post_save() (metadata,
                 # thumbnail and download scheduling) without writing the
                 # flags again.
-                with atomic(durable=False):
-                    media.save(update_fields={'title'})
-                sqlite_backoff()
+                _save_premiere_title(media)
         log.debug(f'upcoming_media: wait_for_premiere: {media.key}: {valid=} {hours=}')
 
 
@@ -1506,7 +1519,9 @@ class RefreshFormatsBackoff(BackoffAlgorithm):
         return 600 + (3600 * attempt)
 
 @db_task(priority=50, retries=15, backoff_class=RefreshFormatsBackoff, task_base=AttemptsTask, queue=Val(TaskQueue.LIMIT))
-def refresh_formats(media_id):
+def refresh_formats(media_id, manual_download=False):
+    '''manual_download: a manual download is queued beside this task (the
+    bridge's retry), so this save must not queue an automatic one too.'''
     try:
         media = Media.objects.get(pk=media_id)
     except Media.DoesNotExist as e:
@@ -1540,6 +1555,11 @@ def refresh_formats(media_id):
         # Media.refresh_formats() also clears skip on this instance.
         # the metadata has already been saved, trigger the post_save signal
         log.info(f'Saving refreshed formats for "{media.key}": {msg}')
+        if manual_download:
+            # The manual download may still be waiting for a worker, and
+            # media_post_save() only sees running downloads (cubic review
+            # on #92, MED-851 item 7).
+            media._skip_automatic_download = True
         save_keeping_committed_skip(media)
 
 

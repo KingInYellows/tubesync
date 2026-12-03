@@ -426,6 +426,26 @@ class BridgeSkipRaceTestCase(TestCase):
         media.refresh_from_db()
         self.assertFalse(media.skip)
 
+    def test_a_retry_format_refresh_queues_no_automatic_download(self):
+        # cubic review on #92: the retry's manual download can still be
+        # waiting for a worker when the refresh saves the row, and
+        # media_post_save() only sees running downloads.
+        def refreshed(instance):
+            instance.skip = False
+            instance.can_download = True
+            return (True, False, 'refreshed')
+
+        for manual_download, expected in ((False, 1), (True, 0)):
+            with self.subTest(manual_download=manual_download):
+                _, media = self.make(f'refresh-auto-{manual_download}')
+                get_model_tasks(str(media.pk)).delete()
+                with patch('sync.tasks.wait_for_errors'), \
+                        patch.object(Media, 'refresh_formats', refreshed), \
+                        patch('sync.signals.filter_media', return_value=False):
+                    refresh_formats.call_local(str(media.pk), manual_download=manual_download)
+                downloads = get_model_tasks(str(media.pk), name='download_media_file')
+                self.assertEqual(downloads.count(), expected)
+
     def test_thumbnail_save_writes_only_the_thumbnail(self):
         _, media = self.make('thumb-gap', download_media=False)
 

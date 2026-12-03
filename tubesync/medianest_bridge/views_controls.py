@@ -236,7 +236,13 @@ def _pending_retry_metadata_fetch(media):
             # revoke is gone and its row still looks queued, behind a
             # sibling that ran and failed (CodeRabbit review on #92; the
             # same shape check _not_started_download() uses).
-            or mapping._pending_likely_auto_revoked_duplicate(task, executed)
+            # Only a twin with the same task data: huey revokes nothing
+            # else, so an automatic fetch that failed says nothing about a
+            # manual one (cubic review on #92).
+            or mapping._pending_likely_auto_revoked_duplicate(
+                task,
+                [sibling for sibling in executed if sibling.task_params == task.task_params],
+            )
         ):
             continue
         return task
@@ -271,6 +277,7 @@ def _queue_formats_and_download(media):
     TaskHistory.schedule(
         refresh_formats,
         str(media.pk),
+        manual_download=True,
         priority=90,
         remove_duplicates=False,
         retries=1,

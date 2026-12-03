@@ -457,6 +457,8 @@ class RetryMediaTestCase(ControlsTestMixin, BridgeTestCase):
         names = self.scheduled(schedule)
         self.assertIn(refresh_formats.name, names)
         self.assertIn(download_media_file.name, names)
+        refresh = [c for c in schedule.call_args_list if c.args[0] is refresh_formats]
+        self.assertTrue(refresh[0].kwargs.get('manual_download'))
         manual = [
             call for call in schedule.call_args_list
             if call.args[0] is download_media_file and call.kwargs.get('override')
@@ -602,6 +604,31 @@ class RetryMediaTestCase(ControlsTestMixin, BridgeTestCase):
             response = self.post(media_url(self.source.pk, self.media.pk, 'retry'))
         self.assertEqual(response.status_code, 202)
         self.assertEqual(len(self.metadata_fetches(schedule)), 1)
+
+    def test_a_failed_automatic_fetch_does_not_hide_a_queued_retry_fetch(self):
+        # cubic review on #92: huey revokes only a twin with the same task
+        # data, so a failed automatic fetch says nothing about a queued
+        # manual one.
+        self.writable()
+        failed_at = timezone.now() - timezone.timedelta(seconds=30)
+        make_download_task(
+            self.media, name='sync.tasks.download_media_metadata',
+            start_at=failed_at - timezone.timedelta(seconds=30),
+            end_at=failed_at, failed_at=failed_at, attempts=1,
+            scheduled_at=failed_at - timezone.timedelta(seconds=30),
+            task_params=[[str(self.media.pk)], '{}'],
+        )
+        make_download_task(
+            self.media, name='sync.tasks.download_media_metadata',
+            start_at=None, attempts=0,
+            end_at=failed_at - timezone.timedelta(seconds=25),
+            scheduled_at=timezone.now() + timezone.timedelta(seconds=60),
+            task_params=[[str(self.media.pk)], repr({'manual': True, 'download_after': True})],
+        )
+        with patch.object(TaskHistory, 'schedule') as schedule:
+            response = self.post(media_url(self.source.pk, self.media.pk, 'retry'))
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(self.metadata_fetches(schedule), [])
 
     def test_an_automatic_metadata_fetch_does_not_stand_in_for_a_retry(self):
         # The automatic fetch has no download_after: it would not download
