@@ -19,9 +19,11 @@
     Playlists take none of the tab choices: a playlist downloads what is on
     it. A video list takes none of the three.
 '''
+import fcntl
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from django.conf import settings
@@ -172,6 +174,26 @@ def set_include_shorts(source_pk, include_shorts):
             _write_record(source_pk, record)
         else:
             _remove_record(source_pk)
+
+
+@contextmanager
+def shorts_choice_lock(source_pk):
+    '''
+        Serializes the requests that change one source's Shorts choice,
+        across worker processes, from the snapshot through a failed
+        commit's restore. The record is a file outside the database
+        transaction, so the row lock alone ends too early: after a failed
+        commit another request could set the same value and then see it
+        undone by the restore (CodeRabbit review on #93).
+    '''
+    directory = record_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    with open(directory / f'.{source_pk}.lock', 'a', encoding='utf-8') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def restore_include_shorts(source_pk, *, written, previous):

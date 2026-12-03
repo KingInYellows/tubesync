@@ -13,6 +13,7 @@
     downloaded file, so both refuse a downloaded video (409
     MEDIA_DOWNLOADED).
 '''
+import contextlib
 import uuid
 
 from django.conf import settings
@@ -95,23 +96,32 @@ class SourceDetailControlView(SourceDetailDeleteView):
                 return _invalid(request_id, refused)
         # The Shorts record is a file the rollback cannot undo. Only a write
         # this request made (recorded under the source lock) is put back.
-        # _apply() puts it back before it lets go of the lock; this covers
-        # only a failed commit, and only while the record still holds that
-        # write (CodeRabbit and cubic reviews on #93).
+        # _apply() puts it back before it lets go of the row lock; this
+        # covers only a failed commit, and only while the record still holds
+        # that write. A request that sets Shorts holds the choice lock until
+        # then, so no other request can set it in between (CodeRabbit and
+        # cubic reviews on #93).
         shorts_written = []
-        try:
-            updated = self._apply(source, body, shorts_written)
-        except Exception:
-            for previous, written in shorts_written:
-                source_options.restore_include_shorts(
-                    source.pk, written=written, previous=previous,
-                )
-            raise
+        with self._shorts_lock(source, body):
+            try:
+                updated = self._apply(source, body, shorts_written)
+            except Exception:
+                for previous, written in shorts_written:
+                    source_options.restore_include_shorts(
+                        source.pk, written=written, previous=previous,
+                    )
+                raise
         log.info(
             'medianest_bridge: source updated source_uuid=%s fields=%s request_id=%s',
             source.pk, ','.join(sorted(body)), request_id,
         )
         return JsonResponse(mapping.serialize_source(updated))
+
+    @staticmethod
+    def _shorts_lock(source, body):
+        if body.get('includeShorts') is None:
+            return contextlib.nullcontext()
+        return source_options.shorts_choice_lock(source.pk)
 
     @staticmethod
     def _apply(source, body, shorts_written):

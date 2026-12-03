@@ -5,6 +5,7 @@
     /sources/reapply-defaults and Source.sizeBytes. yt-dlp is always
     mocked; no test here makes a network call.
 '''
+import fcntl
 import json
 import tempfile
 from pathlib import Path
@@ -297,6 +298,41 @@ class UpdateOptionsTestCase(ConfigDirMixin, BridgeTestCase):
         self.assertEqual(response.status_code, 500)
         self.assertFalse(source_options.includes_shorts(source))
         late_restore.assert_not_called()
+
+    def test_a_failed_commit_restores_shorts_while_holding_the_choice_lock(self):
+        # CodeRabbit review on #93: after a failed commit, no other request
+        # may set Shorts before this one puts its write back.
+        from .. import views_controls
+
+        self.writable()
+        source = make_source()
+        real = views_controls.SourceDetailControlView._apply
+        lock_held_during_restore = []
+
+        def commit_fails(*args, **kwargs):
+            real(*args, **kwargs)
+            raise RuntimeError('commit failed')
+
+        def restore(source_pk, *, written, previous):
+            lock_path = source_options.record_dir() / f'.{source_pk}.lock'
+            with open(lock_path, 'a', encoding='utf-8') as other:
+                try:
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    lock_held_during_restore.append(True)
+                else:
+                    fcntl.flock(other, fcntl.LOCK_UN)
+                    lock_held_during_restore.append(False)
+            source_options.set_include_shorts(source_pk, previous)
+
+        with (
+            patch.object(views_controls.SourceDetailControlView, '_apply', side_effect=commit_fails),
+            patch.object(source_options, 'restore_include_shorts', side_effect=restore),
+        ):
+            response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'includeShorts': True})
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(lock_held_during_restore, [True])
+        self.assertFalse(source_options.includes_shorts(source))
 
     def test_a_shorts_only_index_only_source_is_active_and_indexes(self):
         self.writable()
