@@ -2,8 +2,8 @@
 #
 # Canonical source: KingInYellows/medianest,
 #   docs/planning/tubesync-integration/bridge-openapi.v1.yaml
-#   @ MediaNest branch claude/project-thread-oupkck (lane G, MED-814/815/817/824,
-#   ADR-0043); re-vendor from MediaNest main once that PR merges.
+#   @ 31c5fdd038efc0053c1535830d08dbe663a9b8b3 (MediaNest main, PR #3707
+#   squash merge, lane G, MED-814/815/817/824, ADR-0043, 2026-12-03).
 #   Contract version 1.8.0 adds POST /sources/preview, POST
 #   /sources/reapply-defaults, the OPTIONAL source choices includeShorts,
 #   includeLivestreams and downloadCapDays (create, PATCH, Source.settings),
@@ -472,7 +472,8 @@ paths:
         the new settings, downloaded ones stay as they are. Never renames a
         downloaded file: a source whose changed settings would move a
         downloaded file is left alone and counted in `needsRename`; one with
-        a download in progress is left alone and counted in `busy`. The
+        a download in progress, while its changed settings could move a
+        file, is left alone and counted in `busy`. The
         request body is empty or `{}`. 503 PROVIDER_UNAVAILABLE, with
         nothing changed, when the bridge's source defaults are invalid.
       parameters:
@@ -742,7 +743,9 @@ paths:
         `includeLivestreams` add or drop a channel's Shorts or livestream
         tab. Turning one on asks for an index right away, unless the source
         is paused. Turning one off stops looking on that tab; videos already
-        found stay as they are. Either set to true on a playlist is 400
+        found stay as they are, unless the source deletes removed media (off
+        in the built-in profile): then TubeSync's next index removes videos
+        no longer on an indexed tab. Either set to true on a playlist is 400
         SOURCE_INVALID. `downloadCapDays` stops downloading videos older
         than that many days (null removes the limit); videos not downloaded
         yet are checked again, downloaded ones never change.
@@ -2186,7 +2189,9 @@ components:
         busy:
           type: integer
           minimum: 0
-          description: Left alone because a download was in progress; retry later.
+          description: >-
+            Left alone because a video was being downloaded while the new
+            settings could move a file; retry later.
         failed:
           type: integer
           minimum: 0
