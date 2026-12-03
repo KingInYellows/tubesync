@@ -255,7 +255,10 @@ def apply_update(source_pk, *, paused=None, index_schedule=None):
             # Videos published while the source was paused are found by
             # the next index; ask for it now rather than after a whole
             # schedule period. Same dedup as POST /sources/{uuid}/sync.
-            schedule_sync_now_index(source)
+            # Only once committed: a PATCH that fails after the resume rolls
+            # it back, and must not leave an index queued (cubic review on
+            # #93).
+            transaction.on_commit(lambda: schedule_sync_now_index(source))
             # The record goes only once the resume is committed, and only
             # if a later pause has not replaced it (Codex review on #86,
             # MED-851 item 6).

@@ -114,7 +114,8 @@ def map_source_state(source, *, index_task=None):
            (sync.tasks.get_source_index_task, the same helper
            SourceSyncNowView's dedup logic would use) -> "syncing".
         3. Not source.is_active (index_schedule is NEVER, or none of
-           download_media/index_streams/index_videos are enabled) ->
+           download_media/index_streams/index_videos, nor the Shorts
+           choice, is on) ->
            "disabled".
         4. is_active but last_crawl is still None (created, first index
            hasn't completed yet) -> "provisioning".

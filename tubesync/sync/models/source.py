@@ -374,7 +374,10 @@ class Source(db.models.Model):
         active = (
             self.download_media or
             self.index_streams or
-            self.index_videos
+            self.index_videos or
+            # Fork change (MED-815): an index-only source that reads only
+            # its Shorts tab is active too. Checked last: it reads a file.
+            (self.pk is not None and self.indexes_shorts())
         )
         return self.index_schedule and active
 

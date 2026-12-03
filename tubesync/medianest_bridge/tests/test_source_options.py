@@ -199,6 +199,31 @@ class UpdateOptionsTestCase(ConfigDirMixin, BridgeTestCase):
         source.refresh_from_db()
         self.assertEqual(source.index_schedule, HOURLY)
 
+    def test_a_failed_option_write_never_queues_the_resume_index(self):
+        self.writable()
+        source = make_source()
+        self.patch_json(f'{SOURCES_URL}/{source.pk}', {'paused': True})
+        TaskHistory.objects.all().delete()
+        with (
+            self.captureOnCommitCallbacks(execute=True),
+            patch.object(source_options, 'apply_update', side_effect=RuntimeError('boom')),
+        ):
+            response = self.patch_json(
+                f'{SOURCES_URL}/{source.pk}', {'paused': False, 'includeLivestreams': True},
+            )
+        self.assertEqual(response.status_code, 500)
+        self.assertIsNone(find_pending_or_running_index_task(str(source.pk)))
+
+    def test_a_shorts_only_index_only_source_is_active_and_indexes(self):
+        self.writable()
+        source = make_source(download_media=False, index_videos=False, index_streams=False)
+        self.assertFalse(source.is_active)
+        response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'includeShorts': True})
+        self.assertEqual(response.status_code, 200, response.content)
+        source.refresh_from_db()
+        self.assertTrue(source.is_active)
+        self.assertIsNotNone(find_pending_or_running_index_task(str(source.pk)))
+
     def test_livestreams_and_cap(self):
         self.writable()
         source = make_source()
@@ -480,6 +505,16 @@ class ReapplyDefaultsTestCase(ConfigDirMixin, BridgeTestCase):
         body = json.loads(self.reapply({}).content)
         self.assertEqual(body['updated'], 0)
         self.assertEqual(body['unchanged'], 1)
+
+    def test_a_source_of_a_type_the_bridge_never_makes_is_counted_as_failed(self):
+        self.writable(MEDIANEST_BRIDGE_SOURCE_DEFAULTS=json.dumps({
+            'channel': {'write_json': True}, 'playlist': {},
+        }))
+        by_handle = make_source(source_type=Val(YouTube_SourceType.CHANNEL), key='somehandle')
+        body = json.loads(self.reapply().content)
+        self.assertEqual(body['failed'], 1)
+        by_handle.refresh_from_db()
+        self.assertFalse(by_handle.write_json)
 
     def test_a_path_change_that_would_move_a_file_is_left_alone(self):
         self.writable(MEDIANEST_BRIDGE_SOURCE_DEFAULTS=json.dumps({

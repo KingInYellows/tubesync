@@ -168,9 +168,18 @@ def reapply_all():
     for source in _bridge_sources():
         if is_videolist(source) or deletion.is_pending_deletion(source):
             continue
-        # The backfill command's own type map: a channel by handle never
-        # comes from the bridge, so it is left alone as that command does.
-        overlay = overlays.get(_TUBESYNC_TO_CONTRACT_SOURCE_TYPE.get(source.source_type))
+        # The backfill command's own type map. A channel by handle never
+        # comes from the bridge; one found anyway is counted and logged, as
+        # that command does, so the totals add up (cubic review on #93).
+        contract_type = _TUBESYNC_TO_CONTRACT_SOURCE_TYPE.get(source.source_type)
+        if contract_type is None:
+            log.warning(
+                'medianest_bridge: reapply-defaults skipped source %s: no contract source type',
+                source.pk,
+            )
+            counts['failed'] += 1
+            continue
+        overlay = overlays.get(contract_type)
         if overlay is None:
             continue
         try:

@@ -229,9 +229,10 @@ class PauseResumeTestCase(ControlsTestMixin, BridgeTestCase):
         self.patch_json(source_url(source.pk), {'paused': True})
         with self.captureOnCommitCallbacks(execute=False) as callbacks:
             pause.apply_update(source.pk, paused=False)
-        self.assertEqual(len(callbacks), 1)
+        # The index request, then the record cleanup.
+        self.assertEqual(len(callbacks), 2)
         pause.apply_update(source.pk, paused=True, index_schedule=WEEKLY)
-        callbacks[0]()
+        callbacks[-1]()
         source.refresh_from_db()
         record = pause.read_record(source)
         self.assertIsNotNone(record)

@@ -313,7 +313,13 @@ class CreateSourceView(SourceLookupView):
 
         def after_create(source):
             if include_shorts:
+                # Creation queued the first index only for a source already
+                # active without Shorts; one that reads only its Shorts tab
+                # asks for it here.
+                first_index_queued = source.is_active
                 source_options.set_include_shorts(source.pk, True)
+                if not first_index_queued and source.is_active:
+                    schedule_sync_now_index(source)
 
         return save_new_source(
             request_id,
