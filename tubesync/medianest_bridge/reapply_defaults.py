@@ -19,8 +19,9 @@
       already where the new settings would put it, the source is left
       alone and reported as `needsRename`: the
       operator command medianest_backfill_plex_sidecars applies it with its
-      own safety checks. A source with a download in progress is left
-      alone the same way (`busy`) and can be retried later.
+      own safety checks. In that same case (a file could move), a source
+      with a video being downloaded is left alone the same way (`busy`)
+      and can be retried later; a change that moves no file applies.
 
     Sources are those the backfill command's --all-bridge-sources picks
     (name and directory both start with acq-src-), minus video lists and
