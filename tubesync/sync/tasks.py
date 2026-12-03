@@ -306,9 +306,24 @@ def upcoming_media():
     )
     for media in qs_gen(qs):
         valid, hours = media.wait_for_premiere()
-        # MED-851 item 3: a person skipped it after the query above.
-        if valid and not Media.objects.filter(pk=media.pk, skip=True).exists():
-            save_model(media)
+        if valid:
+            # MED-851 item 3: the flags change only while the row is still
+            # a waiting premiere, in one UPDATE, so a skip a person commits
+            # after the query above is never written over.
+            matched = Media.objects.filter(
+                pk=media.pk, manual_skip=True, skip=False,
+            ).update(
+                manual_skip=media.manual_skip,
+                skip=media.skip,
+                title=media.title,
+            )
+            if matched and not media.manual_skip:
+                # The premiere has started: run media_post_save() (metadata,
+                # thumbnail and download scheduling) without writing the
+                # flags again.
+                with atomic(durable=False):
+                    media.save(update_fields={'title'})
+                sqlite_backoff()
         log.debug(f'upcoming_media: wait_for_premiere: {media.key}: {valid=} {hours=}')
 
 

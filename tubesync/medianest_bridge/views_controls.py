@@ -253,6 +253,22 @@ def _running_row_saving_task(media):
     return None
 
 
+def _queue_formats_and_download(media):
+    '''Fresh formats first (the usual cure for an expired-format 403), then
+    the one manual download with TubeSync's own retries.'''
+    TaskHistory.schedule(
+        refresh_formats,
+        str(media.pk),
+        priority=90,
+        remove_duplicates=False,
+        retries=1,
+        retry_delay=300,
+        vn_fmt=_('Refreshing formats (manually) for "{}"'),
+        vn_args=(media.key,),
+    )
+    schedule_manual_media_download(media)
+
+
 def _media_response(media):
     fresh = Media.objects.select_related('source').get(pk=media.pk)
     return JsonResponse(mapping.serialize_media(fresh), status=202)
@@ -321,17 +337,10 @@ class RetryMediaView(_MediaControlView):
             if media.has_metadata:
                 media.save_to_metadata('_refresh_formats_attempted', 1)
                 media.save_to_metadata('formats_epoch', 1)
-                TaskHistory.schedule(
-                    refresh_formats,
-                    str(media.pk),
-                    priority=90,
-                    remove_duplicates=False,
-                    retries=1,
-                    retry_delay=300,
-                    vn_fmt=_('Refreshing formats (manually) for "{}"'),
-                    vn_args=(media.key,),
-                )
-                schedule_manual_media_download(media)
+                # Queued once the un-skip below is committed: a worker that
+                # read the row first would drop the download as skipped
+                # (cubic review on #92).
+                transaction.on_commit(lambda m=media: _queue_formats_and_download(m))
                 media.skip = False
                 media.manual_skip = False
                 # The manual download above is the one download; no
@@ -352,7 +361,9 @@ class RetryMediaView(_MediaControlView):
         (MED-851 item 1): none when an earlier retry's fetch is still
         queued or running.'''
         if not _pending_retry_metadata_fetch(media):
-            TaskHistory.schedule(
+            # After the un-skip below commits: the fetch returns at once for
+            # a manually skipped video (cubic review on #92).
+            transaction.on_commit(lambda: TaskHistory.schedule(
                 download_media_metadata,
                 str(media.pk),
                 manual=True,
@@ -361,7 +372,7 @@ class RetryMediaView(_MediaControlView):
                 remove_duplicates=True,
                 vn_fmt=_('Downloading metadata (manually) for "{}": "{}"'),
                 vn_args=(media.key, media.name),
-            )
+            ))
         # An UPDATE, not save(): media_post_save() would queue an automatic
         # metadata fetch beside the manual one, a second yt-dlp call. The
         # manual fetch's own save runs the signal once the metadata is in.

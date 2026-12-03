@@ -35,11 +35,12 @@
 import json
 import os
 import tempfile
+import uuid
 from datetime import datetime, timezone as dt_timezone
 from pathlib import Path
 
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, transaction
 
 from common.logger import log
 from sync.choices import IndexSchedule, Val
@@ -102,7 +103,10 @@ def read_record(source):
 
 
 def _write_record(source, record):
-    '''Atomic write: a reader sees the old record or the new one, never half.'''
+    '''Atomic write: a reader sees the old record or the new one, never half.
+    Each write carries a fresh recordId, so two records never have the same
+    bytes and resume can tell whether it is still looking at its own.'''
+    record = dict(record, recordId=uuid.uuid4().hex)
     directory = record_dir()
     directory.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=directory, prefix='.tmp-', suffix='.json')
@@ -139,6 +143,18 @@ def _remove_record_after_resume(source_pk, resumed_from):
     '''
     if resumed_from is None:
         return
+    try:
+        _remove_matching_record(source_pk, resumed_from)
+    except DatabaseError:
+        # The resume itself is committed; a leftover record for a source
+        # that is not paused is never read, and the next pause replaces it.
+        log.warning(
+            'medianest_bridge: could not remove pause record for source %s after resume',
+            source_pk, exc_info=True,
+        )
+
+
+def _remove_matching_record(source_pk, resumed_from):
     with transaction.atomic():
         source = Source.objects.select_for_update().filter(pk=source_pk).first()
         if source is None or _record_bytes(source) != resumed_from:

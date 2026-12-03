@@ -428,8 +428,13 @@ class BridgeSkipRaceTestCase(TestCase):
 
     def test_thumbnail_save_writes_only_the_thumbnail(self):
         _, media = self.make('thumb-gap', download_media=False)
-        Media.objects.filter(pk=media.pk).update(title='Renamed meanwhile')
-        with patch('sync.tasks.get_remote_image', return_value=Image.new('RGB', (16, 16))), \
+
+        def fetch_while_renamed(*args, **kwargs):
+            # After the task loaded the row (cubic review on #92).
+            Media.objects.filter(pk=media.pk).update(title='Renamed meanwhile')
+            return Image.new('RGB', (16, 16))
+
+        with patch('sync.tasks.get_remote_image', side_effect=fetch_while_renamed), \
                 self.skip_after_the_reread(media):
             self.assertTrue(
                 download_media_image.call_local(str(media.pk), media.thumbnail, manual=True),
@@ -475,6 +480,25 @@ class BridgeSkipRaceTestCase(TestCase):
         self.assert_skipped(media)
         self.assertEqual(media.published, published)
 
+    def test_upcoming_media_keeps_a_skip_made_while_it_runs(self):
+        # cubic review on #92: the skip lands after upcoming_media()'s query.
+        _, media = self.make('upcoming-race')
+        Media.objects.filter(pk=media.pk).update(
+            skip=False, manual_skip=True,
+            published=timezone.now() - timezone.timedelta(minutes=5),
+        )
+        real = Media.wait_for_premiere
+
+        def started_then_skipped(instance):
+            result = real(instance)
+            Media.objects.filter(pk=instance.pk).update(skip=True, manual_skip=True)
+            return result
+
+        from sync.tasks import upcoming_media
+        with patch.object(Media, 'wait_for_premiere', started_then_skipped):
+            upcoming_media.call_local()
+        self.assert_skipped(media)
+
     def test_upcoming_media_leaves_a_skip_by_a_person_alone(self):
         _, media = self.make('upcoming-skip')
         Media.objects.filter(pk=media.pk).update(
@@ -485,10 +509,18 @@ class BridgeSkipRaceTestCase(TestCase):
         upcoming_media.call_local()
         self.assert_skipped(media)
 
-    def run_download(self, media, override):
+    def run_download(self, media, override, **flags):
+        '''Runs the download; flags are committed after download_checklist()
+        passes, before the media lock (cubic review on #92).'''
         from sync.tasks import download_media_file
+
+        def checklist_then_flags(*args, **kwargs):
+            if flags:
+                Media.objects.filter(pk=media.pk).update(**flags)
+            return True
+
         with patch('sync.tasks.wait_for_errors'), \
-                patch.object(Media, 'download_checklist', return_value=True), \
+                patch.object(Media, 'download_checklist', side_effect=checklist_then_flags), \
                 patch.object(Media, 'download_media', side_effect=RuntimeError('downloading')) as fetch:
             try:
                 download_media_file.call_local(str(media.pk), override=override)
@@ -499,16 +531,16 @@ class BridgeSkipRaceTestCase(TestCase):
     def test_download_rechecks_a_skip_under_the_media_lock(self):
         # Item 5: the skip lands after download_checklist() passed.
         _, media = self.make('lock-skip')
-        Media.objects.filter(pk=media.pk).update(skip=True, manual_skip=True)
-        self.run_download(media, override=False).assert_not_called()
+        skipped = dict(skip=True, manual_skip=True)
+        self.run_download(media, override=False, **skipped).assert_not_called()
         # A manual skip stops a retry's override download too.
-        self.run_download(media, override=True).assert_not_called()
+        Media.objects.filter(pk=media.pk).update(skip=False, manual_skip=False)
+        self.run_download(media, override=True, **skipped).assert_not_called()
 
     def test_override_download_still_downloads_a_filter_skip(self):
         _, media = self.make('lock-filter')
-        Media.objects.filter(pk=media.pk).update(skip=True)
-        self.run_download(media, override=True).assert_called_once()
-        self.run_download(media, override=False).assert_not_called()
+        self.run_download(media, override=True, skip=True).assert_called_once()
+        self.run_download(media, override=False, skip=True).assert_not_called()
 
     def test_retry_of_a_video_the_filters_pass_queues_one_manual_download(self):
         # Item 7: download_after=True on a normal source whose filters pass

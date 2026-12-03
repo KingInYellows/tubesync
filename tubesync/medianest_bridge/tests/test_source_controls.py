@@ -4,6 +4,7 @@
     /sources/{uuid}/media/{id}/retry and /skip, Source.settings and
     MediaItem.failureKind.
 '''
+import contextlib
 import json
 import tempfile
 import uuid
@@ -68,14 +69,22 @@ class ControlsTestMixin:
         settings_ctx.enable()
         self.addCleanup(settings_ctx.disable)
 
+    def committed(self):
+        '''Each request commits in production: run what it queues on commit.
+        A TransactionTestCase commits for real and runs them itself.'''
+        capture = getattr(self, 'captureOnCommitCallbacks', None)
+        return capture(execute=True) if capture else contextlib.nullcontext()
+
     def patch_json(self, url, body, **extra):
-        return self.client.patch(
-            url, data=json.dumps(body), content_type='application/json',
-            **self.auth_header(), **extra,
-        )
+        with self.committed():
+            return self.client.patch(
+                url, data=json.dumps(body), content_type='application/json',
+                **self.auth_header(), **extra,
+            )
 
     def post(self, url):
-        return self.client.post(url, **self.auth_header())
+        with self.committed():
+            return self.client.post(url, **self.auth_header())
 
     def writable(self):
         self.enable_bridge(MEDIANEST_BRIDGE_READ_ONLY='false')
@@ -172,8 +181,7 @@ class PauseResumeTestCase(ControlsTestMixin, BridgeTestCase):
         source = make_source()
         self.patch_json(source_url(source.pk), {'paused': True})
         TaskHistory.objects.all().delete()
-        with self.captureOnCommitCallbacks(execute=True):
-            response = self.patch_json(source_url(source.pk), {'paused': False})
+        response = self.patch_json(source_url(source.pk), {'paused': False})
         self.assertEqual(response.status_code, 200)
         body = json.loads(response.content)
         self.assertNotEqual(body['normalizedState'], 'paused')
@@ -207,8 +215,7 @@ class PauseResumeTestCase(ControlsTestMixin, BridgeTestCase):
         self.assertEqual(source.index_schedule, NEVER)
         self.assertTrue(pause.is_paused(source))
         self.assertIsNotNone(pause.read_record(source))
-        with self.captureOnCommitCallbacks(execute=True):
-            body = json.loads(self.patch_json(source_url(source.pk), {'paused': False}).content)
+        body = json.loads(self.patch_json(source_url(source.pk), {'paused': False}).content)
         self.assertFalse(body['settings']['paused'])
         self.assertFalse(list(pause.record_dir().glob('*.json')))
 
@@ -228,6 +235,38 @@ class PauseResumeTestCase(ControlsTestMixin, BridgeTestCase):
         self.assertIsNotNone(record)
         self.assertEqual(record['indexSchedule'], WEEKLY)
         self.assertTrue(pause.is_paused(source))
+
+    def test_a_failed_record_cleanup_does_not_fail_the_resume(self):
+        # cubic review on #92: the resume is already committed.
+        from django.db import OperationalError
+
+        self.writable()
+        source = make_source()
+        self.patch_json(source_url(source.pk), {'paused': True})
+        with patch.object(pause, '_remove_matching_record',
+                          side_effect=OperationalError('database is locked')):
+            response = self.patch_json(source_url(source.pk), {'paused': False})
+        self.assertEqual(response.status_code, 200)
+        source.refresh_from_db()
+        self.assertEqual(source.index_schedule, HOURLY)
+
+    def test_retry_queues_its_work_only_after_the_unskip_commits(self):
+        # cubic review on #92: a worker must not read the row while the
+        # retry's un-skip is still uncommitted.
+        self.writable()
+        media = make_media(make_source(key='UCyyyyyyyyyyyyyyyyyyyyyy', name='y', directory='y'))
+        Media.objects.filter(pk=media.pk).update(skip=True, manual_skip=True)
+        fetches = lambda: [  # noqa: E731
+            c for c in schedule.call_args_list if c.args[0] is download_media_metadata
+        ]
+        with patch.object(TaskHistory, 'schedule') as schedule:
+            with self.captureOnCommitCallbacks(execute=False) as callbacks:
+                self.client.post(media_url(media.source_id, media.pk, 'retry'), **self.auth_header())
+            self.assertFalse(fetches())
+            self.assertTrue(callbacks)
+            for callback in callbacks:
+                callback()
+            self.assertEqual(len(fetches()), 1)
 
     def test_resume_keeps_a_source_that_did_not_download_index_only(self):
         self.writable()
