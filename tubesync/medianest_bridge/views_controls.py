@@ -93,17 +93,17 @@ class SourceDetailControlView(SourceDetailDeleteView):
             ]
             if refused:
                 return _invalid(request_id, refused)
-        shorts_before = source_options.includes_shorts(source)
+        # The Shorts record is a file the rollback cannot undo. Only a write
+        # this request made (recorded under the source lock) is put back,
+        # and only while the record still holds it (CodeRabbit and cubic
+        # reviews on #93).
+        shorts_written = []
         try:
-            updated = self._apply(source, body)
+            updated = self._apply(source, body, shorts_written)
         except Exception:
-            # The Shorts record is a file the rollback cannot undo: put it
-            # back whenever the request fails, even after apply_update()
-            # returned (CodeRabbit review on #93).
-            asked = body.get('includeShorts')
-            if asked is not None and asked != shorts_before:
+            for previous, written in shorts_written:
                 source_options.restore_include_shorts(
-                    source.pk, written=asked, previous=shorts_before,
+                    source.pk, written=written, previous=previous,
                 )
             raise
         log.info(
@@ -113,7 +113,7 @@ class SourceDetailControlView(SourceDetailDeleteView):
         return JsonResponse(mapping.serialize_source(updated))
 
     @staticmethod
-    def _apply(source, body):
+    def _apply(source, body, shorts_written):
         updated = source
         # One transaction, so a failed option write never leaves a pause or
         # schedule change committed behind an error.
@@ -132,6 +132,7 @@ class SourceDetailControlView(SourceDetailDeleteView):
                     include_livestreams=body.get('includeLivestreams'),
                     download_cap_days=body.get('downloadCapDays'),
                     set_cap='downloadCapDays' in body,
+                    shorts_written=shorts_written,
                 )
         return updated
 

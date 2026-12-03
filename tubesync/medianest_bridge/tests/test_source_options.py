@@ -241,6 +241,42 @@ class UpdateOptionsTestCase(ConfigDirMixin, BridgeTestCase):
         source.refresh_from_db()
         self.assertFalse(source.download_cap)
 
+    def test_a_failed_request_that_wrote_nothing_leaves_shorts_alone(self):
+        # CodeRabbit review on #93: another request turned Shorts on before
+        # this one took the lock, so this one wrote nothing and its failure
+        # must not undo the other's choice.
+        self.writable()
+        source = make_source()
+        real = source_options.apply_update
+
+        def other_request_first(*args, **kwargs):
+            source_options.set_include_shorts(source.pk, True)
+            real(*args, **kwargs)
+            raise RuntimeError('boom')
+
+        with patch.object(source_options, 'apply_update', side_effect=other_request_first):
+            response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'includeShorts': True})
+        self.assertEqual(response.status_code, 500)
+        self.assertTrue(source_options.includes_shorts(source))
+
+    def test_a_failed_request_puts_back_the_value_it_replaced(self):
+        # CodeRabbit review on #93: the snapshot is taken under the lock, so
+        # a choice another request made before it is what comes back.
+        self.writable()
+        source = make_source()
+        source_options.set_include_shorts(source.pk, True)
+        real = source_options.apply_update
+
+        def other_request_first(*args, **kwargs):
+            source_options.set_include_shorts(source.pk, False)
+            real(*args, **kwargs)
+            raise RuntimeError('boom')
+
+        with patch.object(source_options, 'apply_update', side_effect=other_request_first):
+            response = self.patch_json(f'{SOURCES_URL}/{source.pk}', {'includeShorts': True})
+        self.assertEqual(response.status_code, 500)
+        self.assertFalse(source_options.includes_shorts(source))
+
     def test_a_shorts_only_index_only_source_is_active_and_indexes(self):
         self.writable()
         source = make_source(download_media=False, index_videos=False, index_streams=False)

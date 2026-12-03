@@ -188,7 +188,7 @@ def restore_include_shorts(source_pk, *, written, previous):
 
 
 def apply_update(source_pk, *, include_shorts=None, include_livestreams=None,
-                 download_cap_days=None, set_cap=False):
+                 download_cap_days=None, set_cap=False, shorts_written=None):
     '''
         Applies the contract 1.8.0 fields of an UpdateSourceRequest, under
         a row lock. `set_cap` tells "downloadCapDays: null" (remove the cap)
@@ -201,7 +201,9 @@ def apply_update(source_pk, *, include_shorts=None, include_livestreams=None,
         leaves it off; an operator's MEDIANEST_BRIDGE_SOURCE_DEFAULTS can
         turn it on), TubeSync's next index removes videos no longer on an
         indexed tab, as it does for any video that leaves a channel. Callers
-        validate the fields first.
+        validate the fields first. When it writes the Shorts record it
+        appends (previous, new) to `shorts_written`, so a caller whose
+        transaction fails later can put back exactly that write.
     '''
     from . import pause
 
@@ -228,6 +230,8 @@ def apply_update(source_pk, *, include_shorts=None, include_livestreams=None,
             # back if anything after it fails, so a retry sees the old state
             # and asks for the index again.
             set_include_shorts(source.pk, include_shorts)
+            if shorts_written is not None:
+                shorts_written.append((not include_shorts, include_shorts))
             tab_added = tab_added or include_shorts
         try:
             if tab_added and not pause.is_paused(source):
@@ -235,5 +239,7 @@ def apply_update(source_pk, *, include_shorts=None, include_livestreams=None,
         except Exception:
             if shorts_changed:
                 set_include_shorts(source.pk, not include_shorts)
+                if shorts_written is not None:
+                    shorts_written.clear()
             raise
     return Source.objects.get(pk=source_pk)
