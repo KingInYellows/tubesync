@@ -255,7 +255,10 @@ def media_post_save(sender, instance, created, **kwargs):
             skip_changed = True if not instance.skip else False
             instance.skip = True
         downloaded = False
-    if (instance.source.download_media and instance.can_download) and not (
+    # MediaNest bridge (MED-851 item 7): a retry's metadata fetch queues
+    # one manual download itself once this save is done.
+    automatic_download = not getattr(instance, '_skip_automatic_download', False)
+    if automatic_download and (instance.source.download_media and instance.can_download) and not (
         instance.skip or downloaded or existing_media_download_task):
         TaskHistory.schedule(
             download_media_file,
@@ -266,8 +269,12 @@ def media_post_save(sender, instance, created, **kwargs):
         )
     # Save the instance if any changes were required
     if skip_changed or can_download_changed:
+        # This instance may predate a manual skip committed meanwhile (a
+        # task that loaded the video before a network call, MED-851 item
+        # 4); the filters never undo a manual skip.
         Media.objects.filter(
             pk=instance.pk,
+            manual_skip=False,
         ).update(
             can_download=instance.can_download,
             skip=instance.skip,
