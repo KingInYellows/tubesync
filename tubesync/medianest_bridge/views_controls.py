@@ -21,9 +21,12 @@ from django.db.models import F, Q
 from django.http import JsonResponse
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
+from django_huey import lock_task as huey_lock_task
+from huey.exceptions import TaskLockedException
 
 from common.logger import log
 from common.models import TaskHistory
+from sync.choices import TaskQueue, Val
 from sync.models import Media, Source
 from sync.tasks import (
     download_media_metadata,
@@ -198,6 +201,36 @@ def _not_started_download(media):
     return None
 
 
+def _pending_retry_metadata_fetch(media):
+    '''A metadata fetch an earlier retry queued (download_after=True)
+    that has not finished: queued and not revoked, or running now.
+    remove_duplicates=True only drops a queued twin once one of them
+    starts, so without this check every repeat retry queued another
+    yt-dlp call (MED-851 item 1).'''
+    cutoff = timezone.now() - timezone.timedelta(
+        seconds=getattr(settings, 'MAX_RUN_TIME', 3600),
+    )
+    candidates = get_model_tasks(
+        str(media.pk),
+        name='download_media_metadata',
+        qs=TaskHistory.objects.filter(
+            Q(start_at__isnull=True, failed_at__isnull=True)
+            | Q(start_at__isnull=False, start_at=F('end_at'), end_at__gt=cutoff),
+        ).exclude(
+            verbose_name__startswith=_REVOKED_VERBOSE_PREFIX,
+        ),
+    )
+    for task in candidates:
+        # task_params[1] is repr(kwargs), as mapping._task_has_override().
+        params = task.task_params or []
+        if len(params) < 2 or "'download_after': True" not in (params[1] or ''):
+            continue
+        if task.start_at is None and _huey_revoked(task):
+            continue
+        return task
+    return None
+
+
 def _running_row_saving_task(media):
     '''A metadata fetch or format refresh running right now (start_at ==
     end_at, as sync_dedup._is_actively_running): each loads the video
@@ -299,25 +332,40 @@ class RetryMediaView(_MediaControlView):
                     vn_args=(media.key,),
                 )
                 schedule_manual_media_download(media)
+                media.skip = False
+                media.manual_skip = False
+                # The manual download above is the one download; no
+                # automatic twin from media_post_save() (MED-851 item 7).
+                media._skip_automatic_download = True
+                media.save()
             else:
-                TaskHistory.schedule(
-                    download_media_metadata,
-                    str(media.pk),
-                    manual=True,
-                    download_after=True,
-                    priority=90,
-                    remove_duplicates=True,
-                    vn_fmt=_('Downloading metadata (manually) for "{}": "{}"'),
-                    vn_args=(media.key, media.name),
-                )
-            media.skip = False
-            media.manual_skip = False
-            media.save()
+                self._fetch_metadata_then_download(media)
         log.info(
             'medianest_bridge: media retry media_id=%s source_uuid=%s request_id=%s',
             media.pk, media.source_id, request_id,
         )
         return _media_response(media)
+
+    @staticmethod
+    def _fetch_metadata_then_download(media):
+        '''One manual metadata fetch that queues the download itself
+        (MED-851 item 1): none when an earlier retry's fetch is still
+        queued or running.'''
+        if not _pending_retry_metadata_fetch(media):
+            TaskHistory.schedule(
+                download_media_metadata,
+                str(media.pk),
+                manual=True,
+                download_after=True,
+                priority=90,
+                remove_duplicates=True,
+                vn_fmt=_('Downloading metadata (manually) for "{}": "{}"'),
+                vn_args=(media.key, media.name),
+            )
+        # An UPDATE, not save(): media_post_save() would queue an automatic
+        # metadata fetch beside the manual one, a second yt-dlp call. The
+        # manual fetch's own save runs the signal once the metadata is in.
+        Media.objects.filter(pk=media.pk).update(skip=False, manual_skip=False)
 
 
 class SkipMediaView(_MediaControlView):
@@ -340,6 +388,30 @@ class SkipMediaView(_MediaControlView):
         if _running_download_task(media) or _running_row_saving_task(media):
             return _media_busy(request_id)
 
+        # download_media_file() rechecks the skip under this lock, so a
+        # download that passed its checklist either sees the skip or holds
+        # the lock and the skip answers busy (MED-851 item 5). The lock is
+        # released only after the transaction commits.
+        media_lock = huey_lock_task(f'media:{media.uuid}', queue=Val(TaskQueue.DB))
+        try:
+            media_lock.acquire()
+        except TaskLockedException:
+            return _media_busy(request_id)
+        try:
+            response = self._skip_locked(request_id, media)
+        finally:
+            media_lock.release()
+        if response is not None:
+            return response
+        log.info(
+            'medianest_bridge: media skip media_id=%s source_uuid=%s request_id=%s',
+            media.pk, media.source_id, request_id,
+        )
+        return _media_response(media)
+
+    def _skip_locked(self, request_id, media):
+        '''The skip itself, under the media lock. None when it committed,
+        else the error response.'''
         with transaction.atomic():
             media = Media.objects.select_for_update().select_related('source').get(pk=media.pk)
             if media.downloaded:
@@ -374,8 +446,4 @@ class SkipMediaView(_MediaControlView):
                 media.skip = True
                 media.manual_skip = True
                 media.save()
-        log.info(
-            'medianest_bridge: media skip media_id=%s source_uuid=%s request_id=%s',
-            media.pk, media.source_id, request_id,
-        )
-        return _media_response(media)
+        return None

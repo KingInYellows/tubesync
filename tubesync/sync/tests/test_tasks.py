@@ -337,6 +337,196 @@ class ManualActionBypassesIndexOnlyGuardTestCase(TestCase):
         media.refresh_from_db()
         self.assertTrue(media.thumb_file_exists)
 
+class BridgeSkipRaceTestCase(TestCase):
+    '''
+        MED-851: the retry/skip races left after tubesync #86. A skip here
+        is what the MediaNest bridge (and TubeSync's own Skip) writes:
+        skip and manual_skip both set.
+    '''
+
+    def setUp(self):
+        logging.disable(logging.CRITICAL)
+
+    def tearDown(self):
+        logging.disable(logging.NOTSET)
+
+    def make(self, key, **source_overrides):
+        fields = dict(
+            key=f'race-{key}', name=f'race-{key}', directory=f'/tmp/race-{key}',
+            download_media=True,
+            source_resolution=Val(SourceResolution.VIDEO_1080P),
+            source_vcodec=Val(YouTube_VideoCodec.VP9),
+            source_acodec=Val(YouTube_AudioCodec.OPUS),
+            prefer_60fps=False,
+            prefer_hdr=False,
+            fallback=Val(Fallback.FAIL),
+        )
+        fields.update(source_overrides)
+        source = Source.objects.create(**fields)
+        media = Media.objects.create(
+            source=source, key=f'vid-{key}', title=f'Vid {key}',
+            published=timezone.now() - timezone.timedelta(days=30),
+        )
+        return source, media
+
+    def skip_after_the_reread(self, media):
+        '''keep_committed_skip() runs, then a skip commits before the save:
+        the gap a re-read alone cannot close (items 2 and 4).'''
+        from sync import tasks
+
+        real = tasks.keep_committed_skip
+
+        def keep_then_skip(instance):
+            real(instance)
+            Media.objects.filter(pk=media.pk).update(skip=True, manual_skip=True)
+
+        return patch.object(tasks, 'keep_committed_skip', side_effect=keep_then_skip)
+
+    def assert_skipped(self, media):
+        media.refresh_from_db()
+        self.assertTrue(media.skip)
+        self.assertTrue(media.manual_skip)
+
+    def test_metadata_save_keeps_a_skip_after_the_reread(self):
+        _, media = self.make('meta-gap', download_cap=Val(CapChoices.CAP_7DAYS))
+        fake_response = json.loads(all_test_metadata['minimal'])
+        with patch.object(Media, 'index_metadata', return_value=fake_response), \
+                self.skip_after_the_reread(media):
+            download_media_metadata.call_local(str(media.pk))
+        self.assert_skipped(media)
+        self.assertTrue(media.has_metadata)
+
+    def test_format_refresh_keeps_a_skip_after_the_reread(self):
+        _, media = self.make('refresh-gap')
+
+        def refreshed(instance):
+            instance.skip = False
+            return (True, False, 'refreshed')
+
+        with patch('sync.tasks.wait_for_errors'), \
+                patch.object(Media, 'refresh_formats', refreshed), \
+                self.skip_after_the_reread(media):
+            refresh_formats.call_local(str(media.pk))
+        self.assert_skipped(media)
+
+    def test_format_refresh_still_clears_a_filter_skip(self):
+        # Upstream: refreshing formats clears skip so the filters decide
+        # again. Only a manual skip is protected.
+        _, media = self.make('refresh-unskip')
+        Media.objects.filter(pk=media.pk).update(skip=True)
+
+        def refreshed(instance):
+            instance.skip = False
+            return (True, False, 'refreshed')
+
+        with patch('sync.tasks.wait_for_errors'), \
+                patch.object(Media, 'refresh_formats', refreshed), \
+                patch('sync.signals.filter_media', return_value=False):
+            refresh_formats.call_local(str(media.pk))
+        media.refresh_from_db()
+        self.assertFalse(media.skip)
+
+    def test_thumbnail_save_writes_only_the_thumbnail(self):
+        _, media = self.make('thumb-gap', download_media=False)
+        Media.objects.filter(pk=media.pk).update(title='Renamed meanwhile')
+        with patch('sync.tasks.get_remote_image', return_value=Image.new('RGB', (16, 16))), \
+                self.skip_after_the_reread(media):
+            self.assertTrue(
+                download_media_image.call_local(str(media.pk), media.thumbnail, manual=True),
+            )
+        self.assert_skipped(media)
+        self.assertEqual(media.title, 'Renamed meanwhile')
+        self.assertTrue(media.thumb_file_exists)
+
+    def premiere_error(self):
+        from sync.youtube import YouTubeError
+        return YouTubeError('ERROR: [youtube] vid: Premieres in 5 hours')
+
+    def test_premiere_marks_a_waiting_premiere(self):
+        _, media = self.make('premiere')
+        with patch.object(Media, 'index_metadata', side_effect=self.premiere_error()):
+            download_media_metadata.call_local(str(media.pk))
+        media.refresh_from_db()
+        self.assertTrue(media.manual_skip)
+        self.assertFalse(media.skip)
+        self.assertGreater(media.published, timezone.now() + timezone.timedelta(hours=4))
+        # Once it starts, upcoming_media() lets it download as before.
+        Media.objects.filter(pk=media.pk).update(
+            published=timezone.now() - timezone.timedelta(minutes=5),
+        )
+        from sync.tasks import upcoming_media
+        upcoming_media.call_local()
+        media.refresh_from_db()
+        self.assertFalse(media.manual_skip)
+
+    def test_skip_during_a_premiere_error_fetch_is_kept(self):
+        # Item 3: the premiere branch used to save the row it loaded before
+        # the fetch, and upcoming_media() later cleared both flags.
+        _, media = self.make('premiere-skip')
+        published = media.published
+        error = self.premiere_error()
+
+        def fetch_while_skipped(*args, **kwargs):
+            Media.objects.filter(pk=media.pk).update(skip=True, manual_skip=True)
+            raise error
+
+        with patch.object(Media, 'index_metadata', side_effect=fetch_while_skipped):
+            download_media_metadata.call_local(str(media.pk))
+        self.assert_skipped(media)
+        self.assertEqual(media.published, published)
+
+    def test_upcoming_media_leaves_a_skip_by_a_person_alone(self):
+        _, media = self.make('upcoming-skip')
+        Media.objects.filter(pk=media.pk).update(
+            skip=True, manual_skip=True,
+            published=timezone.now() - timezone.timedelta(minutes=5),
+        )
+        from sync.tasks import upcoming_media
+        upcoming_media.call_local()
+        self.assert_skipped(media)
+
+    def run_download(self, media, override):
+        from sync.tasks import download_media_file
+        with patch('sync.tasks.wait_for_errors'), \
+                patch.object(Media, 'download_checklist', return_value=True), \
+                patch.object(Media, 'download_media', side_effect=RuntimeError('downloading')) as fetch:
+            try:
+                download_media_file.call_local(str(media.pk), override=override)
+            except RuntimeError:
+                pass
+        return fetch
+
+    def test_download_rechecks_a_skip_under_the_media_lock(self):
+        # Item 5: the skip lands after download_checklist() passed.
+        _, media = self.make('lock-skip')
+        Media.objects.filter(pk=media.pk).update(skip=True, manual_skip=True)
+        self.run_download(media, override=False).assert_not_called()
+        # A manual skip stops a retry's override download too.
+        self.run_download(media, override=True).assert_not_called()
+
+    def test_override_download_still_downloads_a_filter_skip(self):
+        _, media = self.make('lock-filter')
+        Media.objects.filter(pk=media.pk).update(skip=True)
+        self.run_download(media, override=True).assert_called_once()
+        self.run_download(media, override=False).assert_not_called()
+
+    def test_retry_of_a_video_the_filters_pass_queues_one_manual_download(self):
+        # Item 7: download_after=True on a normal source whose filters pass
+        # used to leave only the automatic download.
+        _, media = self.make('retry-pass')
+        media.published = timezone.now()
+        media.save()
+        get_model_tasks(str(media.pk)).delete()
+        fake_response = json.loads(all_test_metadata['minimal'])
+        with patch.object(Media, 'index_metadata', return_value=fake_response):
+            download_media_metadata.call_local(str(media.pk), manual=True, download_after=True)
+        media.refresh_from_db()
+        self.assertFalse(media.skip)
+        downloads = list(get_model_tasks(str(media.pk), name='download_media_file'))
+        self.assertEqual(len(downloads), 1)
+        self.assertIn("'override': True", downloads[0].task_params[1])
+
+
 class IndexSourceSkipsIndexOnlyFetchTestCase(TestCase):
     '''
         index_source() schedules metadata/thumbnail fetches for a

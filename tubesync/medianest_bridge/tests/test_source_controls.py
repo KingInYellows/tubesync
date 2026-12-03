@@ -10,11 +10,12 @@ import uuid
 from pathlib import Path
 from unittest.mock import PropertyMock, patch
 
+from django.db import transaction
 from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
 from common.models import TaskHistory
-from sync.choices import IndexSchedule, Val, YouTube_SourceType
+from sync.choices import IndexSchedule, TaskQueue, Val, YouTube_SourceType
 from sync.models import Media, Source
 from sync.tasks import download_media_file, download_media_metadata, refresh_formats
 
@@ -171,7 +172,8 @@ class PauseResumeTestCase(ControlsTestMixin, BridgeTestCase):
         source = make_source()
         self.patch_json(source_url(source.pk), {'paused': True})
         TaskHistory.objects.all().delete()
-        response = self.patch_json(source_url(source.pk), {'paused': False})
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.patch_json(source_url(source.pk), {'paused': False})
         self.assertEqual(response.status_code, 200)
         body = json.loads(response.content)
         self.assertNotEqual(body['normalizedState'], 'paused')
@@ -184,6 +186,48 @@ class PauseResumeTestCase(ControlsTestMixin, BridgeTestCase):
         self.assertTrue(source.download_media)
         self.assertFalse(list(pause.record_dir().glob('*.json')))
         self.assertIsNotNone(find_pending_or_running_index_task(str(source.pk)))
+
+    def test_a_resume_whose_commit_fails_keeps_the_record(self):
+        # MED-851 item 6: for a source with both indexing flags off, the
+        # record is the only thing that says it is paused.
+        self.writable()
+        source = make_source(index_videos=False, index_streams=False)
+        self.patch_json(source_url(source.pk), {'paused': True})
+
+        class CommitFailed(Exception):
+            pass
+
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            with self.assertRaises(CommitFailed):
+                with transaction.atomic():
+                    pause.apply_update(source.pk, paused=False)
+                    raise CommitFailed
+        self.assertEqual(callbacks, [])
+        source.refresh_from_db()
+        self.assertEqual(source.index_schedule, NEVER)
+        self.assertTrue(pause.is_paused(source))
+        self.assertIsNotNone(pause.read_record(source))
+        with self.captureOnCommitCallbacks(execute=True):
+            body = json.loads(self.patch_json(source_url(source.pk), {'paused': False}).content)
+        self.assertFalse(body['settings']['paused'])
+        self.assertFalse(list(pause.record_dir().glob('*.json')))
+
+    def test_a_resume_leaves_the_record_of_a_pause_that_followed_it(self):
+        # MED-851 item 6: the record goes only if it is still the one the
+        # resume read.
+        self.writable()
+        source = make_source()
+        self.patch_json(source_url(source.pk), {'paused': True})
+        with self.captureOnCommitCallbacks(execute=False) as callbacks:
+            pause.apply_update(source.pk, paused=False)
+        self.assertEqual(len(callbacks), 1)
+        pause.apply_update(source.pk, paused=True, index_schedule=WEEKLY)
+        callbacks[0]()
+        source.refresh_from_db()
+        record = pause.read_record(source)
+        self.assertIsNotNone(record)
+        self.assertEqual(record['indexSchedule'], WEEKLY)
+        self.assertTrue(pause.is_paused(source))
 
     def test_resume_keeps_a_source_that_did_not_download_index_only(self):
         self.writable()
@@ -360,6 +404,9 @@ class RetryMediaTestCase(ControlsTestMixin, BridgeTestCase):
     def scheduled(self, schedule_mock):
         return [getattr(call.args[0], 'name', None) for call in schedule_mock.call_args_list]
 
+    def metadata_fetches(self, schedule_mock):
+        return [c for c in schedule_mock.call_args_list if c.args[0] is download_media_metadata]
+
     def test_failed_video_with_metadata_queues_a_manual_download(self):
         self.writable()
         make_failed_task(self.media)
@@ -456,6 +503,70 @@ class RetryMediaTestCase(ControlsTestMixin, BridgeTestCase):
         self.assertTrue(calls)
         self.assertTrue(any(c.kwargs.get('manual') for c in calls))
         self.assertTrue(any(c.kwargs.get('download_after') for c in calls))
+
+    def test_repeat_retries_queue_one_metadata_fetch(self):
+        # MED-851 item 1: remove_duplicates=True drops a queued twin only
+        # once one starts; a repeat retry must not queue another fetch.
+        self.writable()
+        first = make_download_task(
+            self.media, name='sync.tasks.download_media_metadata', start_at=None,
+            scheduled_at=timezone.now() + timezone.timedelta(seconds=60),
+            task_params=[[str(self.media.pk)], repr({'manual': True, 'download_after': True})],
+        )
+        Media.objects.filter(pk=self.media.pk).update(skip=True, manual_skip=True)
+        with patch.object(TaskHistory, 'schedule') as schedule:
+            response = self.post(media_url(self.source.pk, self.media.pk, 'retry'))
+        self.assertEqual(response.status_code, 202)
+        self.assertFalse(self.metadata_fetches(schedule))
+        # The retry still un-skips the video, so the queued fetch runs.
+        self.media.refresh_from_db()
+        self.assertFalse(self.media.skip)
+        self.assertFalse(self.media.manual_skip)
+        first.refresh_from_db()
+        self.assertFalse((first.verbose_name or '').startswith('[revoked] '))
+
+    def test_a_running_retry_metadata_fetch_is_not_queued_again(self):
+        self.writable()
+        now = timezone.now()
+        make_download_task(
+            self.media, name='sync.tasks.download_media_metadata',
+            start_at=now, end_at=now, scheduled_at=now - timezone.timedelta(seconds=5),
+            task_params=[[str(self.media.pk)], repr({'manual': True, 'download_after': True})],
+        )
+        Media.objects.filter(pk=self.media.pk).update(skip=True, manual_skip=True)
+        with patch.object(TaskHistory, 'schedule') as schedule:
+            response = self.post(media_url(self.source.pk, self.media.pk, 'retry'))
+        self.assertEqual(response.status_code, 202)
+        self.assertFalse(self.metadata_fetches(schedule))
+
+    def test_an_automatic_metadata_fetch_does_not_stand_in_for_a_retry(self):
+        # The automatic fetch has no download_after: it would not download
+        # a video the filters skip.
+        self.writable()
+        make_download_task(
+            self.media, name='sync.tasks.download_media_metadata', start_at=None,
+            scheduled_at=timezone.now() + timezone.timedelta(seconds=60),
+            task_params=[[str(self.media.pk)], '{}'],
+        )
+        with patch.object(TaskHistory, 'schedule') as schedule:
+            response = self.post(media_url(self.source.pk, self.media.pk, 'retry'))
+        self.assertEqual(response.status_code, 202)
+        calls = self.metadata_fetches(schedule)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0].kwargs.get('download_after'))
+
+    def test_a_revoked_retry_metadata_fetch_is_queued_again(self):
+        self.writable()
+        make_download_task(
+            self.media, name='sync.tasks.download_media_metadata', start_at=None,
+            scheduled_at=timezone.now() + timezone.timedelta(seconds=60),
+            verbose_name='[revoked] Downloading metadata (manually)',
+            task_params=[[str(self.media.pk)], repr({'manual': True, 'download_after': True})],
+        )
+        with patch.object(TaskHistory, 'schedule') as schedule:
+            response = self.post(media_url(self.source.pk, self.media.pk, 'retry'))
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(len(self.metadata_fetches(schedule)), 1)
 
     def test_retry_unskips_a_skipped_video(self):
         self.writable()
@@ -585,14 +696,20 @@ class SkipMediaTestCase(ControlsTestMixin, BridgeTestCase):
             scheduled_at=timezone.now() - timezone.timedelta(seconds=5),
             task_params=[[str(self.media.pk)], repr({'override': True})],
         )
-        from .. import views_controls
-        with patch.object(
-            views_controls, '_revoke_pending_index_task',
-            wraps=views_controls._revoke_pending_index_task,
-        ) as revoke:
+        # The row names a configured queue, so the revoke reaches huey
+        # itself, not only the helper (MED-851 item 9).
+        from django_huey import DJANGO_HUEY, get_queue
+        from huey.api import Task
+
+        queue = get_queue(next(iter(DJANGO_HUEY['queues'])))
+        TaskHistory.objects.filter(pk=due.pk).update(queue=queue.name)
+        self.assertFalse(queue.is_revoked(Task(id=due.task_id), peek=True))
+        try:
             response = self.post(media_url(self.source.pk, self.media.pk, 'skip'))
-        self.assertEqual(response.status_code, 202)
-        self.assertEqual([call.args[0].pk for call in revoke.call_args_list], [due.pk])
+            self.assertEqual(response.status_code, 202)
+            self.assertTrue(queue.is_revoked(Task(id=due.task_id), peek=True))
+        finally:
+            queue.restore_by_id(due.task_id)
         due.refresh_from_db()
         self.assertTrue(due.verbose_name.startswith('[revoked] '))
 
@@ -636,6 +753,27 @@ class SkipMediaTestCase(ControlsTestMixin, BridgeTestCase):
         response = self.post(media_url(self.source.pk, self.media.pk, 'skip'))
         self.assertEqual(response.status_code, 409)
         self.assertEqual(json.loads(response.content)['code'], 'MEDIA_BUSY')
+
+    def test_skip_while_the_media_lock_is_held_is_busy(self):
+        # MED-851 item 5: a download that passed its checklist and holds
+        # the media lock; the skip must not commit around it.
+        from django_huey import lock_task
+
+        self.writable()
+        held = lock_task(f'media:{self.media.uuid}', queue=Val(TaskQueue.DB))
+        held.acquire()
+        try:
+            response = self.post(media_url(self.source.pk, self.media.pk, 'skip'))
+        finally:
+            held.release()
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(json.loads(response.content)['code'], 'MEDIA_BUSY')
+        self.media.refresh_from_db()
+        self.assertFalse(self.media.manual_skip)
+        # Free again once the skip is done.
+        response = self.post(media_url(self.source.pk, self.media.pk, 'skip'))
+        self.assertEqual(response.status_code, 202)
+        self.assertFalse(lock_task(f'media:{self.media.uuid}', queue=Val(TaskQueue.DB)).is_locked())
 
     def test_skip_survives_a_later_save(self):
         self.writable()
