@@ -16,12 +16,15 @@
       leaves;
     - a video list (videolist.py) also has index_schedule NEVER, but it
       indexes nothing, and its reserved key tells it apart anyway;
-    - a source whose download and index flags are all off is TubeSync's
-      own "disabled", and stays `disabled`.
+    - a source whose download and index flags are all off, and that does
+      not index its Shorts tab either, is TubeSync's own "disabled", and
+      stays `disabled`.
 
     So `paused` is: not a video list, index_schedule NEVER, and index
-    videos or streams still on. That includes a source set to "never" in
-    TubeSync's own UI, which is honestly paused too.
+    videos, streams or Shorts (source_options.py) still on, or a pause
+    record. That includes a source set to "never" in TubeSync's own UI,
+    which is honestly paused too, and a Shorts-only source with downloads
+    off.
 
     What resume brings back (the schedule and download setting the source
     had) is kept in a small JSON record per source under the config
