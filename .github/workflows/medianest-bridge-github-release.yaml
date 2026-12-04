@@ -99,13 +99,15 @@ jobs:
           fi
           # Latest only when this is the highest bridge version with a page,
           # so a late or out-of-order older tag never takes Latest back.
-          current="$(gh release view --json tagName --jq .tagName 2>/dev/null || true)"
+          # Compare against every published bridge-v* release, not the
+          # repository's current Latest (which could be a non-bridge one).
+          highest="$(
+            { gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+                --jq '.[] | select(.draft | not) | .tag_name' \
+              | sed -n 's/^bridge-v//p'; printf '%s\n' "${version}"; } \
+            | sort -V | tail -n1
+          )"
           latest=--latest
-          case "${current}" in
-            (bridge-v*)
-              highest="$(printf '%s\n%s\n' "${current#bridge-v}" "${version}" | sort -V | tail -n1)"
-              [ "${highest}" = "${version}" ] || latest=--latest=false
-              ;;
-          esac
+          [ "${highest}" = "${version}" ] || latest=--latest=false
           gh release create "${TAG}" --verify-tag "${latest}" \
             --title "medianest_bridge ${version} (${TAG})" "${notes_args[@]}"
