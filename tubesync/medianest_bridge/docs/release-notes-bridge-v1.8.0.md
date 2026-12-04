@@ -61,6 +61,11 @@ before adding, no approvals, no size.
 - Turning a tab off on a source with TubeSync's `delete_removed_media` on
   (off in the built-in profile) lets TubeSync's next index remove that
   tab's videos, as it does for anything that leaves a channel.
+- If a source's Shorts record under `<config>/medianest-bridge/options/`
+  can't be read, the bridge logs a warning and treats Shorts as off. With
+  `delete_removed_media` on, the next index can then remove that source's
+  Shorts. Restore the record (or turn Shorts on again from MediaNest)
+  before that source is indexed.
 - The preview is a count up to `limit + 1`, not a full channel size.
 
 ## Tag and release
@@ -79,5 +84,8 @@ image, before upgrading MediaNest. Rolling back to `bridge-v1.7.0` hides
 the new features in MediaNest (`/capabilities` no longer reports them).
 The Shorts records under `<config>/medianest-bridge/options/` stay on
 disk; `bridge-v1.7.0` ignores them, so those channels go back to their
-Videos tab until the bridge is upgraded again. Livestream and "recent
-only" choices are TubeSync's own fields and keep working.
+Videos tab until the bridge is upgraded again. On a source with
+`delete_removed_media` on, that means the next index can remove its Shorts,
+as when the tab is turned off. Turn `delete_removed_media` off on those
+sources before rolling back if you want to keep them. Livestream and
+"recent only" choices are TubeSync's own fields and keep working.
