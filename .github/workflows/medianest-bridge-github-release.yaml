@@ -51,6 +51,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: refs/tags/${{ steps.tag.outputs.tag }}
+          # Nothing here pushes, so keep the token out of .git/config: a
+          # notes path symlinked to it could otherwise publish the token.
+          persist-credentials: false
+
+      - name: Check the tag still names the built commit
+        shell: bash
+        env:
+          BUILT_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # The page must describe the image that was built. If the tag was
+          # moved after the build, stop rather than pair new source with an
+          # image built from the old commit.
+          tag_sha="$(git rev-parse HEAD)"
+          if [ "${tag_sha}" != "${BUILT_SHA}" ]; then
+            echo "::error::tag now points at ${tag_sha}, but the image was built from ${BUILT_SHA}"
+            exit 1
+          fi
 
       - name: Create the GitHub Release
         shell: bash
@@ -68,7 +85,8 @@ jobs:
           notes_path="tubesync/medianest_bridge/docs/release-notes-${TAG}.md"
           body="$(mktemp)"
           printf -- '**Image:** `%s`\n\n' "${image}" > "${body}"
-          if [ -f "${notes_path}" ]; then
+          # A regular file only: never follow a symlink out of the notes dir.
+          if [ -f "${notes_path}" ] && [ ! -L "${notes_path}" ]; then
             printf -- '---\n\n' >> "${body}"
             sed '1{/^# Release notes/d}' "${notes_path}" >> "${body}"
             notes_args=(--notes-file "${body}")
@@ -79,6 +97,15 @@ jobs:
             printf -- 'No `%s` at this tag yet.\n' "${notes_path}" >> "${body}"
             notes_args=(--notes-file "${body}" --generate-notes)
           fi
-          # Bridge tags are released in order, so the newest tag is Latest.
-          gh release create "${TAG}" --verify-tag --latest \
+          # Latest only when this is the highest bridge version with a page,
+          # so a late or out-of-order older tag never takes Latest back.
+          current="$(gh release view --json tagName --jq .tagName 2>/dev/null || true)"
+          latest=--latest
+          case "${current}" in
+            (bridge-v*)
+              highest="$(printf '%s\n%s\n' "${current#bridge-v}" "${version}" | sort -V | tail -n1)"
+              [ "${highest}" = "${version}" ] || latest=--latest=false
+              ;;
+          esac
+          gh release create "${TAG}" --verify-tag "${latest}" \
             --title "medianest_bridge ${version} (${TAG})" "${notes_args[@]}"
