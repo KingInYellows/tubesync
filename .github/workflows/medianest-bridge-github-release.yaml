@@ -101,10 +101,12 @@ jobs:
           # so a late or out-of-order older tag never takes Latest back.
           # Compare against every published bridge-v* release, not the
           # repository's current Latest (which could be a non-bridge one).
+          # Fetched on its own line so a failed API call fails the step
+          # instead of leaving only this version in the comparison.
+          published="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | select(.draft | not) | .tag_name')"
           highest="$(
-            { gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-                --jq '.[] | select(.draft | not) | .tag_name' \
-              | sed -n 's/^bridge-v//p'; printf '%s\n' "${version}"; } \
+            { printf '%s\n' "${published}" | sed -n 's/^bridge-v//p'; printf '%s\n' "${version}"; } \
             | sort -V | tail -n1
           )"
           latest=--latest
