@@ -177,7 +177,7 @@ def remove_video(source, video_id, *, delete_files, media_uuid=None):
     '''
     found = Media.objects.filter(source=source, key=video_id).only('uuid').first()
     if found is None or (media_uuid is not None and found.pk != media_uuid):
-        if delete_files and not video_files.confirmed_removal(source.pk, video_id, media_uuid):
+        if delete_files and not video_files.replay_removal(source.pk, video_id, media_uuid):
             raise video_files.FileRemovalUnconfirmed
         return False
     try:
@@ -185,7 +185,7 @@ def remove_video(source, video_id, *, delete_files, media_uuid=None):
             # A download that finished before the lock may have saved its path.
             media = Media.objects.filter(pk=found.pk).select_related('source').first()
             if media is None:
-                if delete_files and not video_files.confirmed_removal(
+                if delete_files and not video_files.replay_removal(
                     source.pk, video_id, media_uuid,
                 ):
                     raise video_files.FileRemovalUnconfirmed

@@ -19,10 +19,28 @@ class FileRemovalUnconfirmed(Exception):
     """The bridge cannot verify removal for this download."""
 
 
-def confirmed_removal(source_uuid, video_id, media_uuid):
-    return media_uuid is not None and VideoFileRemoval.objects.filter(
-        media_uuid=media_uuid, source_uuid=source_uuid, video_id=video_id, completed=True,
-    ).exists()
+def replay_removal(source_uuid, video_id, media_uuid):
+    if media_uuid is None:
+        return False
+    removal = VideoFileRemoval.objects.filter(
+        media_uuid=media_uuid, source_uuid=source_uuid, video_id=video_id,
+    ).first()
+    if removal is None or removal.completed:
+        return removal is not None
+    if Media.objects.filter(pk=media_uuid).exists():
+        return False
+
+    # A provider-side removal may have purged the media row after the
+    # manifest was saved. Verify the original paths, without mutating a
+    # directory that may now be owned by a replacement source.
+    try:
+        if paths_for_removal(removal):
+            raise FileRemovalUnconfirmed
+    except OSError as exc:
+        raise FileRemovalUnconfirmed from exc
+    removal.completed = True
+    removal.save(update_fields=['completed'])
+    return True
 
 
 def related_files(path):
@@ -84,12 +102,17 @@ def find_paths(path, *, allow_missing_directory):
         return None, []
 
 
-def remove_and_verify_files(removal):
-    video_path = Path(removal.video_path)
-    allow_missing_directory = removal.directory_identity is None
-    identity, paths = find_paths(video_path, allow_missing_directory=allow_missing_directory)
+def paths_for_removal(removal):
+    identity, paths = find_paths(
+        Path(removal.video_path), allow_missing_directory=removal.directory_identity is None,
+    )
     if identity != removal.directory_identity:
         raise FileRemovalUnconfirmed
+    return paths
+
+
+def remove_and_verify_files(removal):
+    paths = paths_for_removal(removal)
     expected = {item['path']: item for item in removal.files}
     for path in paths:
         identity = path.lstat()
@@ -102,6 +125,5 @@ def remove_and_verify_files(removal):
             shutil.rmtree(path)
         else:
             raise FileRemovalUnconfirmed
-    identity, paths = find_paths(video_path, allow_missing_directory=allow_missing_directory)
-    if identity != removal.directory_identity or paths:
+    if paths_for_removal(removal):
         raise FileRemovalUnconfirmed

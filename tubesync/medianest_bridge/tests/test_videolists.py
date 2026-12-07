@@ -394,6 +394,27 @@ class RemoveVideoTestCase(VideoListTestCase):
             self.assertEqual(response['X-MediaNest-File-Removal'], 'verified')
             self.assertFalse(video.with_suffix('.nfo').exists())
 
+    def test_manifest_can_verify_absence_after_the_source_is_lost(self):
+        self.enable_bridge(MEDIANEST_BRIDGE_READ_ONLY='false')
+        with temp_download_root():
+            source = make_videolist()
+            video = self.downloaded(source)
+            media = Media.objects.get(key=VIDEO)
+            url = video_url(source.pk, VIDEO) + f'?deleteFiles=true&mediaUuid={media.pk}'
+            with patch('medianest_bridge.video_files.delete_file', return_value=False):
+                self.assertEqual(self.client.delete(url, **self.auth_header()).status_code, 409)
+
+            source.delete()
+            self.assertFalse(Media.objects.filter(pk=media.pk).exists())
+            self.assertEqual(self.client.delete(url, **self.auth_header()).status_code, 409)
+            self.assertTrue(video.exists())
+
+            video.unlink()
+            video.with_suffix('.nfo').unlink()
+            response = self.client.delete(url, **self.auth_header())
+            self.assertEqual(response.status_code, 204)
+            self.assertEqual(response['X-MediaNest-File-Removal'], 'verified')
+
     def test_a_video_that_is_downloading_is_refused_and_kept(self):
         self.enable_bridge(MEDIANEST_BRIDGE_READ_ONLY='false')
         source = make_videolist()

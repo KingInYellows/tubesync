@@ -143,12 +143,12 @@ class SourceVideoDetailView(BridgeView):
             source_id = UUID(source_uuid)
         except ValueError:
             return _source_not_found(request_id)
-        if delete_files and video_files.confirmed_removal(source_id, video_id, media_uuid):
-            return self.removed(delete_files)
-        source, error = _videolist_or_error(source_uuid, request_id)
-        if error:
-            return error
         try:
+            if delete_files and video_files.replay_removal(source_id, video_id, media_uuid):
+                return self.removed(delete_files)
+            source, error = _videolist_or_error(source_id, request_id)
+            if error:
+                return error
             videolist.remove_video(
                 source, video_id, delete_files=delete_files, media_uuid=media_uuid,
             )
