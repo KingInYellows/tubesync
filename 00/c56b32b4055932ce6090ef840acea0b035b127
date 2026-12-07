@@ -1,0 +1,23 @@
+tubesync/medianest_bridge/tests/test_videolists.py
+  s_7566efd42f2e5b::t_e4bca1cbfe8d8e 375,385-395,408-423
+tubesync/medianest_bridge/videolist.py
+  s_7566efd42f2e5b::t_317c2ca5386064 94-95,184-198
+tubesync/sync/tasks.py
+  s_7566efd42f2e5b::t_82bef4155a2105 1328
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "00c56b32b4055932ce6090ef840acea0b035b127",
+  "prompts": {},
+  "sessions": {
+    "s_7566efd42f2e5b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a24df6-a4b2-7cc1-b6f4-45e3f34ed544",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
