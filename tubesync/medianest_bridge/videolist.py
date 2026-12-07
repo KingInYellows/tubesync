@@ -3,9 +3,8 @@
 
     A video list is a TubeSync source that holds only the single videos
     MediaNest puts on it, one Plex show per MediaNest group ("Cooking:
-    Single videos"). The fork adds no migrations (see
-    docs/migration-upgrade-proof.md), so a video list is an ordinary
-    playlist-type Source ('p') told apart by its reserved key prefix:
+    Single videos"). A video list is an ordinary playlist-type Source
+    ('p') told apart by its reserved key prefix:
 
     - its key is `medianest-videolist-<suffix>`. No YouTube playlist ID
       contains "medianest-", and POST /sources refuses that prefix, so a

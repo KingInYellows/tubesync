@@ -7,8 +7,7 @@
 
     All three are ordinary write routes behind BridgeView.dispatch()'s
     gates (token, CIDR, MEDIANEST_BRIDGE_READ_ONLY, body size, audit line).
-    What a video list is, and why it needs no migration, is in
-    videolist.py's docstring.
+    Video-list source representation is documented in videolist.py.
 '''
 from uuid import UUID
 
