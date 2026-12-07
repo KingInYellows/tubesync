@@ -91,8 +91,8 @@ def add_video(source, video_id):
     with transaction.atomic():
         Source.objects.select_for_update().filter(pk=source.pk).first()
         media = Media.objects.filter(source=source, key=video_id).first()
-        if media is not None and VideoFileRemoval.objects.filter(
-            media_uuid=media.pk, completed=False,
+        if VideoFileRemoval.objects.filter(
+            source_uuid=source.pk, video_id=video_id, completed=False,
         ).exists():
             raise video_files.FileRemovalUnconfirmed
         existing = media is not None and not media.manual_skip
@@ -181,19 +181,22 @@ def remove_video(source, video_id, *, delete_files, media_uuid=None):
         return False
     try:
         with huey_lock_task(f'media:{found.uuid}', queue=Val(TaskQueue.DB)):
-            # A download that finished before the lock may have saved its path.
-            media = Media.objects.filter(pk=found.pk).select_related('source').first()
-            if media is None:
-                if delete_files and not video_files.replay_removal(
-                    source.pk, video_id, media_uuid,
-                ):
-                    raise video_files.FileRemovalUnconfirmed
-                return False
-            removal = video_files.prepare_file_removal(media) if delete_files else None
+            # Serialize the manifest and committed skip flags with add_video's
+            # revival. Commit them before touching the filesystem.
+            with transaction.atomic():
+                Source.objects.select_for_update().filter(pk=source.pk).first()
+                media = Media.objects.filter(pk=found.pk).select_related('source').first()
+                if media is None:
+                    if delete_files and not video_files.replay_removal(
+                        source.pk, video_id, media_uuid,
+                    ):
+                        raise video_files.FileRemovalUnconfirmed
+                    return False
+                removal = video_files.prepare_file_removal(media) if delete_files else None
+                if removal is not None:
+                    # Keep queued workers from writing files after partial cleanup.
+                    Media.objects.filter(pk=media.pk).update(skip=True, manual_skip=True)
             if removal is not None:
-                # Keep download workers from rewriting the manifest's files after
-                # a partial failure releases the media lock.
-                Media.objects.filter(pk=media.pk).update(skip=True, manual_skip=True)
                 video_files.remove_and_verify_files(removal)
             # This operation has its own bounded path set.
             media.source.delete_files_on_disk = False

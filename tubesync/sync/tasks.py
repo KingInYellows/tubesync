@@ -1325,7 +1325,7 @@ def download_media_image(media_id, url, manual=False):
             # deleting with its files: the removal takes the same lock,
             # and the row is checked again while it is held.
             with huey_lock_task(f'media:{media.uuid}', queue=Val(TaskQueue.DB)):
-                if Media.objects.filter(pk=media.pk).exists():
+                if Media.objects.filter(pk=media.pk, manual_skip=False).exists():
                     log.info(f'Copying media thumbnail from: {media.thumb.path} '
                              f'to: {media.thumbpath}')
                     copyfile(media.thumb.path, media.thumbpath)
