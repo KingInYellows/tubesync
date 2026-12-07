@@ -46,8 +46,9 @@ def replay_removal(source_uuid, video_id, media_uuid):
 def related_files(path):
     """Enumerate the video and the sidecar names written beside it."""
     stem = re.escape(path.stem)
+    subtitle = r'(?:[\w-]+\.)?(?:vtt|srt|ass|ttml|json3|srv[1-3])'
     sidecar = re.compile(
-        rf'{stem}(?:\.(?:nfo|jpg|webp|info\.json|(?:[\w-]+\.)?(?:vtt|srt|ass)|trickplay)'
+        rf'{stem}(?:\.(?:nfo|jpg|webp|info\.json|live_chat\.json|{subtitle}|trickplay)'
         rf'|-poster\.(?:jpg|webp))\Z'
     )
     return [item for item in path.parent.iterdir()

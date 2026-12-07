@@ -315,6 +315,8 @@ class RemoveVideoTestCase(VideoListTestCase):
         with temp_download_root():
             source = make_videolist()
             video = self.downloaded(source)
+            chat = video.with_suffix('.live_chat.json')
+            chat.write_text('{}')
             other = self.downloaded(source, key='aaaaaaaaaaa')
             response = self.client.delete(
                 video_url(source.pk, VIDEO) + '?deleteFiles=true', **self.auth_header(),
@@ -322,6 +324,7 @@ class RemoveVideoTestCase(VideoListTestCase):
             self.assertEqual(response.status_code, 204)
             self.assertFalse(video.exists())
             self.assertFalse(video.with_suffix('.nfo').exists())
+            self.assertFalse(chat.exists())
             self.assertTrue(other.exists())
             self.assertEqual(Media.objects.count(), 1)
             # The flag was set on the deleted row's in-memory source only.
