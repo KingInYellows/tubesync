@@ -328,6 +328,72 @@ class RemoveVideoTestCase(VideoListTestCase):
             source.refresh_from_db()
             self.assertFalse(source.delete_files_on_disk)
 
+    def test_verified_delete_replays_after_a_readd_without_touching_the_new_download(self):
+        self.enable_bridge(MEDIANEST_BRIDGE_READ_ONLY='false')
+        with temp_download_root():
+            source = make_videolist()
+            video = self.downloaded(source)
+            media = Media.objects.get(key=VIDEO)
+            url = video_url(source.pk, VIDEO) + f'?deleteFiles=true&mediaUuid={media.pk}'
+            response = self.client.delete(url, **self.auth_header())
+            self.assertEqual(response.status_code, 204)
+            self.assertEqual(response['X-MediaNest-File-Removal'], 'verified')
+            self.assertFalse(video.exists())
+
+            new_video = self.downloaded(source)
+            self.assertNotEqual(Media.objects.get(key=VIDEO).pk, media.pk)
+            replay = self.client.delete(url, **self.auth_header())
+            self.assertEqual(replay.status_code, 204)
+            self.assertEqual(replay['X-MediaNest-File-Removal'], 'verified')
+            self.assertTrue(new_video.exists())
+
+    def test_replacement_list_without_media_cannot_verify_retained_files(self):
+        self.enable_bridge(MEDIANEST_BRIDGE_READ_ONLY='false')
+        with temp_download_root():
+            original = make_videolist()
+            video = self.downloaded(original)
+            media = Media.objects.get(key=VIDEO)
+            response = self.client.delete(video_url(original.pk, VIDEO), **self.auth_header())
+            self.assertEqual(response.status_code, 204)
+            original.delete()
+            replacement = make_videolist()
+            self.assertNotEqual(replacement.pk, media.source_id)
+            url = video_url(replacement.pk, VIDEO) + f'?deleteFiles=true&mediaUuid={media.pk}'
+            response = self.client.delete(url, **self.auth_header())
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()['code'], 'FILE_REMOVAL_UNCONFIRMED')
+            self.assertNotIn('X-MediaNest-File-Removal', response)
+            self.assertTrue(video.exists())
+            self.assertTrue(video.with_suffix('.nfo').exists())
+
+    def test_partial_delete_keeps_the_media_row_and_retries_the_sidecar(self):
+        self.enable_bridge(MEDIANEST_BRIDGE_READ_ONLY='false')
+        with temp_download_root():
+            source = make_videolist()
+            video = self.downloaded(source)
+            media = Media.objects.get(key=VIDEO)
+            url = video_url(source.pk, VIDEO) + f'?deleteFiles=true&mediaUuid={media.pk}'
+
+            def keep_sidecar(path):
+                if path == video:
+                    path.unlink()
+                return False
+
+            with patch('medianest_bridge.video_files.delete_file', side_effect=keep_sidecar):
+                response = self.client.delete(url, **self.auth_header())
+            self.assertEqual(response.status_code, 409)
+            self.assertFalse(video.exists())
+            self.assertTrue(video.with_suffix('.nfo').exists())
+            self.assertTrue(Media.objects.filter(pk=media.pk, manual_skip=True).exists())
+            add = self.post_json(videos_url(source.pk), {'videoId': VIDEO})
+            self.assertEqual(add.status_code, 409)
+            self.assertTrue(Media.objects.filter(pk=media.pk, manual_skip=True).exists())
+
+            response = self.client.delete(url, **self.auth_header())
+            self.assertEqual(response.status_code, 204)
+            self.assertEqual(response['X-MediaNest-File-Removal'], 'verified')
+            self.assertFalse(video.with_suffix('.nfo').exists())
+
     def test_a_video_that_is_downloading_is_refused_and_kept(self):
         self.enable_bridge(MEDIANEST_BRIDGE_READ_ONLY='false')
         source = make_videolist()

@@ -35,6 +35,9 @@ from common.models import TaskHistory
 from sync.choices import IndexSchedule, TaskQueue, Val, YouTube_SourceType
 from sync.models import Media, Source
 
+from . import video_files
+from .models import VideoFileRemoval
+
 KEY_PREFIX = 'medianest-videolist-'
 
 
@@ -89,6 +92,10 @@ def add_video(source, video_id):
     with transaction.atomic():
         Source.objects.select_for_update().filter(pk=source.pk).first()
         media = Media.objects.filter(source=source, key=video_id).first()
+        if media is not None and VideoFileRemoval.objects.filter(
+            media_uuid=media.pk, completed=False,
+        ).exists():
+            raise video_files.FileRemovalUnconfirmed
         existing = media is not None and not media.manual_skip
         if media is not None and not existing:
             # A row left skipped by hand (in TubeSync's UI): adding the
@@ -152,14 +159,12 @@ def _schedule_metadata(media):
     )
 
 
-def remove_video(source, video_id, *, delete_files):
+def remove_video(source, video_id, *, delete_files, media_uuid=None):
     '''
         Takes `video_id` off the video list `source`. Returns False when it
         was not on the list. With delete_files the video's file and its
         sidecars (NFO, thumbnail, subtitles) go too; without it every file
-        stays. media_post_delete reads delete_files_on_disk from the
-        in-memory source of the row being deleted, so the flag is set on
-        that instance only and never saved.
+        stays. The file manifest survives a partial cleanup or a lost reply.
 
         The delete takes the same `media:<uuid>` lock download_media_file()
         holds while it downloads, and raises VideoBusy when that lock is
@@ -171,17 +176,28 @@ def remove_video(source, video_id, *, delete_files):
         before it still has its files deleted.
     '''
     found = Media.objects.filter(source=source, key=video_id).only('uuid').first()
-    if found is None:
+    if found is None or (media_uuid is not None and found.pk != media_uuid):
+        if delete_files and not video_files.confirmed_removal(source.pk, video_id, media_uuid):
+            raise video_files.FileRemovalUnconfirmed
         return False
     try:
         with huey_lock_task(f'media:{found.uuid}', queue=Val(TaskQueue.DB)):
-            # Read the row again under the lock: a download that finished
-            # just before it set downloaded and media_file, which
-            # media_post_delete needs to find the files to delete.
+            # A download that finished before the lock may have saved its path.
             media = Media.objects.filter(pk=found.pk).select_related('source').first()
             if media is None:
+                if delete_files and not video_files.confirmed_removal(
+                    source.pk, video_id, media_uuid,
+                ):
+                    raise video_files.FileRemovalUnconfirmed
                 return False
-            media.source.delete_files_on_disk = bool(delete_files)
+            removal = video_files.prepare_file_removal(media) if delete_files else None
+            if removal is not None:
+                # Keep download workers from rewriting the manifest's files after
+                # a partial failure releases the media lock.
+                Media.objects.filter(pk=media.pk).update(skip=True, manual_skip=True)
+                video_files.remove_and_verify_files(removal)
+            # This operation has its own bounded path set.
+            media.source.delete_files_on_disk = False
             # skip + manual_skip stop media_post_delete from recreating the
             # row as a skipped placeholder (it keeps one so an index does
             # not download a deleted video again); a video list is never
@@ -189,7 +205,11 @@ def remove_video(source, video_id, *, delete_files):
             media.skip = True
             media.manual_skip = True
             storage, uuid = media.thumb.storage, media.uuid
-            media.delete()
+            with transaction.atomic():
+                media.delete()
+                if removal is not None:
+                    removal.completed = True
+                    removal.save(update_fields=['completed'])
             # media_pre_delete deletes the thumbnail this instance knows
             # of. A thumbnail task that saved its image after the read
             # above (it does not take the media lock) left one this
@@ -198,6 +218,10 @@ def remove_video(source, video_id, *, delete_files):
             _delete_cached_thumbnail(storage, uuid)
     except TaskLockedException as exc:
         raise VideoBusy(video_id) from exc
+    except OSError as exc:
+        if delete_files:
+            raise video_files.FileRemovalUnconfirmed from exc
+        raise
     log.info(
         'medianest_bridge: video removed from video list source=%s key=%s delete_files=%s',
         source.pk, video_id, bool(delete_files),

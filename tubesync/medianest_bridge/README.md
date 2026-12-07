@@ -919,13 +919,18 @@ uuid, none of which can carry either.
 ## Contract
 
 `medianest_bridge/contract/bridge-openapi.v1.yaml` is a vendored, read-only
-copy of the canonical contract. **Current copy: contract 1.8.0, sourced from
-the lane G MediaNest branch (`claude/project-thread-oupkck`) and
-byte-identical below the vendoring header.** It adds `POST /sources/preview`,
-`POST /sources/reapply-defaults`, the source choices, `Source.sizeBytes`
-and three optional capabilities (`previewSource`, `sourceOptions`,
-`reapplySourceDefaults`). Re-vendor from MediaNest `main` once that PR
-merges.
+copy of the canonical MediaNest contract. Contract 1.9.0 (MED-925) adds the
+`verifyVideoFileRemoval` capability. For single-video deletion with
+`deleteFiles=true`, a verified 204 includes `X-MediaNest-File-Removal: verified`.
+Pass the original list UUID and `mediaUuid` to replay a verified deletion.
+An unconfirmed file state returns a retryable conflict and keeps any
+remaining provider media row available for retry. Old rows without file
+evidence may require operator reconciliation. The bridge migration creates
+the table that stores these per-download removal records.
+
+Contract 1.8.0 added `POST /sources/preview`, `POST /sources/reapply-defaults`,
+the source choices, `Source.sizeBytes` and the optional `previewSource`,
+`sourceOptions` and `reapplySourceDefaults` capabilities.
 
 Contract 1.7.0 added `GET /download-queue` and the optional
 `readDownloadQueue` capability. Contract 1.6.1 added `Source.nextCheckAt`. Contract 1.6.0 added source
