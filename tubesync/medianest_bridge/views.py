@@ -410,6 +410,7 @@ class CapabilitiesView(BridgeView):
             # Contract 1.5.0 (MED-730): video lists, POST /videolists and
             # POST|DELETE /sources/{uuid}/videos (views_videolist.py).
             'oneOffVideoDownload': True,
+            'verifyVideoFileRemoval': True,
             'pushEvents': False,
             'plexScan': False,
             'plexCollectionCreation': False,

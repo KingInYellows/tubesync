@@ -7,18 +7,19 @@
 
     All three are ordinary write routes behind BridgeView.dispatch()'s
     gates (token, CIDR, MEDIANEST_BRIDGE_READ_ONLY, body size, audit line).
-    What a video list is, and why it needs no migration, is in
-    videolist.py's docstring.
+    Video-list source representation is documented in videolist.py.
 '''
+from uuid import UUID
+
 from django.http import HttpResponse, JsonResponse
 
-from . import deletion, mapping, videolist
+from . import deletion, mapping, video_files, videolist
 from .errors import error_response
 from .request_schemas import validate_add_video_request, validate_create_videolist_request
 from .source_forms import allowed_source_default_fields, contract_source_type_to_tubesync
 from .views import BridgeView
 from .views_delete import _parse_delete_files
-from .views_sources import _get_source_or_error, _invalid_request
+from .views_sources import _get_source_or_error, _invalid_request, _source_not_found
 from .views_write import (
     _invalid,
     _parse_json_body,
@@ -111,16 +112,17 @@ class SourceVideosView(BridgeView):
         source, error = _videolist_or_error(source_uuid, request_id)
         if error:
             return error
-        media, created = videolist.add_video(source, body['videoId'])
+        try:
+            media, created = videolist.add_video(source, body['videoId'])
+        except video_files.FileRemovalUnconfirmed:
+            return _file_removal_unconfirmed(request_id)
         return JsonResponse(mapping.serialize_media(media), status=201 if created else 200)
 
 
 class SourceVideoDetailView(BridgeView):
     '''
         DELETE /sources/{sourceUuid}/videos/{videoId}?deleteFiles=<bool> --
-        removeVideo. 204 whether or not the video was on the list, so a
-        retried call is safe. Files are kept unless deleteFiles=true. 409
-        MEDIA_BUSY (retryable) while the video is downloading.
+        A file deletion must be verified for the requested media generation.
     '''
 
     def delete(self, request, source_uuid, video_id, *args, **kwargs):
@@ -130,11 +132,27 @@ class SourceVideoDetailView(BridgeView):
             return _invalid_request(request_id, problem)
         if not videolist.VIDEO_ID_PATTERN.match(video_id or ''):
             return _invalid_request(request_id, 'videoId must be an 11-character YouTube video ID.')
-        source, error = _videolist_or_error(source_uuid, request_id)
-        if error:
-            return error
+        media_uuid = None
+        if 'mediaUuid' in request.GET:
+            try:
+                media_uuid = UUID(request.GET['mediaUuid'])
+            except ValueError:
+                return _invalid_request(request_id, 'mediaUuid must be a UUID.')
         try:
-            videolist.remove_video(source, video_id, delete_files=delete_files)
+            source_id = UUID(source_uuid)
+        except ValueError:
+            return _source_not_found(request_id)
+        try:
+            if delete_files and video_files.replay_removal(source_id, video_id, media_uuid):
+                return self.removed(delete_files)
+            source, error = _videolist_or_error(source_id, request_id)
+            if error:
+                return error
+            videolist.remove_video(
+                source, video_id, delete_files=delete_files, media_uuid=media_uuid,
+            )
+        except video_files.FileRemovalUnconfirmed:
+            return _file_removal_unconfirmed(request_id)
         except videolist.VideoBusy:
             return error_response(
                 status=409,
@@ -144,4 +162,22 @@ class SourceVideoDetailView(BridgeView):
                 request_id=request_id,
                 retryable=True,
             )
-        return HttpResponse(status=204)
+        return self.removed(delete_files)
+
+    @staticmethod
+    def removed(delete_files):
+        response = HttpResponse(status=204)
+        if delete_files:
+            response['X-MediaNest-File-Removal'] = 'verified'
+        return response
+
+
+def _file_removal_unconfirmed(request_id):
+    return error_response(
+        status=409,
+        code='FILE_REMOVAL_UNCONFIRMED',
+        title='Video file removal could not be verified',
+        detail='Retry after restoring access to the original files or reconciling them.',
+        request_id=request_id,
+        retryable=True,
+    )

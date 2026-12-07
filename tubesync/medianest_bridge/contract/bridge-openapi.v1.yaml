@@ -1,3 +1,6 @@
+# MED-925 contract 1.9.0 is vendored from MediaNest PR #3757 at
+# 6171ab60d525ce583463ceee2a9ca15195ab2f7a.
+#
 # Vendored copy -- NOT the canonical source. Do not edit directly.
 #
 # Canonical source: KingInYellows/medianest,
@@ -97,7 +100,7 @@
 openapi: 3.1.0
 info:
   title: MediaNest TubeSync Bridge API
-  version: "1.8.0"
+  version: "1.9.0"
   summary: >-
     Slice-1 minimal server-to-server bridge exposed by the medianest_bridge
     Django app inside the KingInYellows/tubesync fork. Consumed only by the
@@ -969,9 +972,8 @@ paths:
         does for a newly found video. 201 with the new item, or 200 with
         the existing one when the video is already on this list. 400
         SOURCE_INVALID when the source is not a video list, 409
-        SOURCE_DELETING while it is being deleted, 409 MEDIA_BUSY
-        (retryable) while the video is downloading: a download that
-        finished after the removal would bring the video back.
+        SOURCE_DELETING while the source is being deleted, or
+        FILE_REMOVAL_UNCONFIRMED while a prior file removal is pending.
       parameters:
         - $ref: "#/components/parameters/SourceUuid"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -1005,7 +1007,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: SOURCE_DELETING (retryable).
+          description: SOURCE_DELETING or FILE_REMOVAL_UNCONFIRMED (retryable).
           content:
             application/json:
               schema:
@@ -1019,12 +1021,13 @@ paths:
       operationId: removeVideo
       summary: Remove one video from a video list
       description: >-
-        Contract 1.5.0. Takes a video off a video list. With
-        `deleteFiles=false` (the default) its file and sidecars stay on
-        disk; with `deleteFiles=true` they are deleted too. 204 whether or
-        not the video was on the list, so a retry is safe. 400
-        SOURCE_INVALID when the source is not a video list, 409
-        SOURCE_DELETING while it is being deleted.
+        Contract 1.9.0 (MED-925). With `deleteFiles=false` (the default)
+        the video leaves the list and its files remain. With `deleteFiles=true`
+        bridges advertising `verifyVideoFileRemoval` verify absence of the
+        intended video's file and sidecars before returning a verified 204.
+        Send the original list UUID and media UUID to replay a confirmed
+        deletion, even if the list was replaced. A missing row alone leaves
+        the file state unconfirmed.
       parameters:
         - $ref: "#/components/parameters/SourceUuid"
         - $ref: "#/components/parameters/VideoId"
@@ -1037,12 +1040,29 @@ paths:
           schema:
             type: boolean
             default: false
+        - name: mediaUuid
+          in: query
+          required: false
+          description: >-
+            The TubeSync media UUID for the intended download. Required for
+            replay after the row is gone or this video has been re-added.
+          schema:
+            type: string
+            format: uuid
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/CorrelationId"
         - $ref: "#/components/parameters/RequestId"
       responses:
         "204":
-          description: The video is not on the list (any more).
+          description: >-
+            The target generation is off the list. File removal is confirmed
+            for `deleteFiles=true` when the verification header is present.
+          headers:
+            X-MediaNest-File-Removal:
+              description: Returned on verified file removal only.
+              schema:
+                type: string
+                enum: [verified]
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1052,7 +1072,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: SOURCE_DELETING or MEDIA_BUSY (both retryable).
+          description: SOURCE_DELETING, MEDIA_BUSY, or FILE_REMOVAL_UNCONFIRMED (retryable).
           content:
             application/json:
               schema:
@@ -1414,6 +1434,7 @@ components:
             # Contract 1.5.0 (MED-730): DELETE /sources/{uuid}/videos/{id}
             # while that video is downloading (409, retryable).
             - MEDIA_BUSY
+            - FILE_REMOVAL_UNCONFIRMED
             # Contract 1.6.0 (MED-810): retry or skip of a video that is
             # already downloaded, and retry of a video whose source is
             # paused (both 409, not retryable as is).
@@ -1702,6 +1723,12 @@ components:
           description: >-
             Contract 1.5.0: POST /videolists and POST|DELETE
             /sources/{sourceUuid}/videos are available.
+        verifyVideoFileRemoval:
+          type: boolean
+          default: false
+          description: >-
+            Contract 1.9.0. Single-video DELETE supports per-download file
+            verification and replay. An absent capability is false.
         pushEvents:
           type: boolean
           default: false
