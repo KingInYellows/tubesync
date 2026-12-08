@@ -54,7 +54,7 @@ signal-driven task scheduling.
 
 ## Fork delta
 
-Twenty-two upstream files are touched at twenty points (`settings.py` twice; point 13 spans two files, point 16 three), fifteen of the twenty minimal; the fork also owns `.github/workflows/medianest-bridge-release.yaml`, `.github/workflows/medianest-bridge-refresh.yaml` and a job-level `bridge-v*` guard in the inherited `.github/workflows/release.yaml`:
+Twenty-two upstream files are touched at twenty points (`settings.py` twice; point 13 spans two files, point 16 three), fifteen of the twenty minimal; the fork also owns `.github/workflows/medianest-bridge-release.yaml`, `.github/workflows/medianest-bridge-refresh.yaml`, `.github/workflows/medianest-bridge-github-release.yaml` and a job-level `bridge-v*` guard in the inherited `.github/workflows/release.yaml`:
 
 1. `tubesync/tubesync/settings.py` -- `INSTALLED_APPS += 'medianest_bridge'`.
 2. `tubesync/tubesync/urls.py` -- one `include('medianest_bridge.urls')` at

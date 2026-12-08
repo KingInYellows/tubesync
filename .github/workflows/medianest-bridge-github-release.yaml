@@ -1,0 +1,115 @@
+name: MediaNest Bridge GitHub Release
+
+# Gives each bridge-v* tag a GitHub Release page once its image is published,
+# so the Releases list and "Latest" follow the newest bridge image.
+#
+# This is a separate workflow, not a job in medianest-bridge-release.yaml:
+# that file is also a reusable workflow, and the scheduled refresh calls it
+# with `contents: read`. GitHub checks a called workflow's job permissions
+# against the caller before any `if:` runs, so a `contents: write` job there
+# would break every refresh (chatgpt-codex-connector review, #96).
+#
+# A release made with GITHUB_TOKEN starts no other workflow, and the
+# inherited release.yaml skips bridge-v* releases in any case, so this
+# cannot republish the image.
+
+on:
+  workflow_run:
+    workflows: ['MediaNest Bridge Release Image']
+    types: [completed]
+
+jobs:
+  github-release:
+    # Only a successful run started by a bridge-v* tag push. For a tag push,
+    # workflow_run.head_branch holds the tag name. Refreshes (schedule or
+    # dispatch) and manual dispatches rebuild images under existing tags and
+    # leave release pages alone.
+    if: >-
+      ${{ github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push'
+      && startsWith(github.event.workflow_run.head_branch, 'bridge-v') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Check the tag name
+        id: tag
+        shell: bash
+        env:
+          TAG: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          case "${TAG}" in
+            (bridge-v*) : ;;
+            (*) echo "::error::'${TAG}' is not a bridge-v* tag"; exit 1 ;;
+          esac
+          case "${TAG}" in
+            (*[!A-Za-z0-9._-]*) echo "::error::tag contains characters outside [A-Za-z0-9._-]"; exit 1 ;;
+          esac
+          printf -- 'tag=%s\n' "${TAG}" >> "${GITHUB_OUTPUT}"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          # Nothing here pushes, so keep the token out of .git/config: a
+          # notes path symlinked to it could otherwise publish the token.
+          persist-credentials: false
+
+      - name: Check the tag still names the built commit
+        shell: bash
+        env:
+          BUILT_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # The page must describe the image that was built. If the tag was
+          # moved after the build, stop rather than pair new source with an
+          # image built from the old commit.
+          tag_sha="$(git rev-parse HEAD)"
+          if [ "${tag_sha}" != "${BUILT_SHA}" ]; then
+            echo "::error::tag now points at ${tag_sha}, but the image was built from ${BUILT_SHA}"
+            exit 1
+          fi
+
+      - name: Create the GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; leaving it as it is."
+            exit 0
+          fi
+          version="${TAG#bridge-v}"
+          image="ghcr.io/${OWNER,,}/tubesync:${TAG}"
+          notes_path="tubesync/medianest_bridge/docs/release-notes-${TAG}.md"
+          body="$(mktemp)"
+          printf -- '**Image:** `%s`\n\n' "${image}" > "${body}"
+          # A regular file only: never follow a symlink out of the notes dir.
+          if [ -f "${notes_path}" ] && [ ! -L "${notes_path}" ]; then
+            printf -- '---\n\n' >> "${body}"
+            sed '1{/^# Release notes/d}' "${notes_path}" >> "${body}"
+            notes_args=(--notes-file "${body}")
+          else
+            # Release notes are often written after the tag (as for
+            # bridge-v1.8.0). Fall back to GitHub's generated change list;
+            # edit the page once the notes file lands on main.
+            printf -- 'No `%s` at this tag yet.\n' "${notes_path}" >> "${body}"
+            notes_args=(--notes-file "${body}" --generate-notes)
+          fi
+          # Latest only when this is the highest bridge version with a page,
+          # so a late or out-of-order older tag never takes Latest back.
+          # Compare against every published bridge-v* release, not the
+          # repository's current Latest (which could be a non-bridge one).
+          # Fetched on its own line so a failed API call fails the step
+          # instead of leaving only this version in the comparison.
+          published="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | select(.draft | not) | .tag_name')"
+          highest="$(
+            { printf '%s\n' "${published}" | sed -n 's/^bridge-v//p'; printf '%s\n' "${version}"; } \
+            | sort -V | tail -n1
+          )"
+          latest=--latest
+          [ "${highest}" = "${version}" ] || latest=--latest=false
+          gh release create "${TAG}" --verify-tag "${latest}" \
+            --title "medianest_bridge ${version} (${TAG})" "${notes_args[@]}"
