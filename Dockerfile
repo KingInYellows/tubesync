@@ -49,7 +49,7 @@ FROM scratch AS tubesync-etc
 COPY --from=tubesync-prepare-etc /etc/ /etc/
 COPY --from=tubesync-prepare-etc /usr/share/perl5/Debconf/ /usr/share/perl5/Debconf/
 
-FROM debian:${DEBIAN_VERSION} AS tubesync-base
+FROM debian:${DEBIAN_VERSION} AS tubesync-base-root
 
 ARG TARGETARCH
 
@@ -105,15 +105,41 @@ RUN --mount=type=cache,id=apt-lib-cache-${TARGETARCH},sharing=private,target=/va
         'Components: main' 'Signed-By: /usr/share/keyrings/debian-archive-keyring.pgp' && \
     unset -v _awk_output _awk_prog && \
     chmod a+r /etc/apt/sources.list.d/debian-backports.sources && \
-    # Install locales
+    # Install locales and upgrade the unheld libraries in this same
+    # layer. A later apt install would otherwise unpack a newer
+    # libssl3t64 on top of this filesystem and dive would count the
+    # shadowed copy.
     LC_ALL='C.UTF-8' LANG='C.UTF-8' LANGUAGE='C.UTF-8' \
-    apt-get -y --no-install-recommends install locales && \
+    apt-get -y --no-install-recommends install \
+      locales libc6 libssl3t64 zlib1g && \
     # localedef -v -i en_US -c -f UTF-8 -A /usr/share/locale/locale.alias en_US.UTF-8 && \
     printf -- "en_US.UTF-8 UTF-8\n" > /etc/locale.gen && \
     locale-gen && \
     # Clean up
     apt-get -y autopurge && \
     apt-get -y autoclean
+
+# The unheld libc6, libssl3t64, and zlib1g upgrades replace files that
+# already live in the debian layers. dive counts those shadowed copies
+# as waste, which fails the image budget once libc6's security update
+# installs. Publish the merged root filesystem so the image keeps the
+# updates and drops the old copies.
+# PATH and CMD match debian:13-slim, which this stage stands in for.
+# The final ENTRYPOINT ["/init"] inherits that CMD.
+FROM scratch AS tubesync-base
+COPY --from=tubesync-base-root / /
+ENV DEBIAN_FRONTEND="noninteractive" \
+    APT_KEEP_ARCHIVES=1 \
+    EDITOR="editor" \
+    HOME="/root" \
+    LANGUAGE="en_US.UTF-8" \
+    LANG="en_US.UTF-8" \
+    LC_ALL="en_US.UTF-8" \
+    TERM="xterm" \
+    PIP_NO_COMPILE=1 \
+    PIP_ROOT_USER_ACTION='ignore' \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+CMD ["bash"]
 
 FROM alpine:${ALPINE_VERSION} AS asfald-download
 ARG ASFALD_VERSION
