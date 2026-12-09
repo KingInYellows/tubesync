@@ -88,6 +88,18 @@ class CreateWithMediaOptionsTestCase(ConfigDirMixin, BridgeTestCase):
         self.assertFalse(source.write_subtitles)
         self.assertFalse(source.enable_sponsorblock)
 
+    def test_create_keeps_auto_subtitles_off_without_subtitles(self):
+        # yt-dlp would fetch auto-generated subtitles on their own (Codex review on #98).
+        self.writable(MEDIANEST_BRIDGE_SOURCE_DEFAULTS=json.dumps({'*': {'auto_subtitles': True}}))
+        response = post_json(
+            self.client, SOURCES_URL, create_body(includeAutoSubtitles=True), **self.auth_header(),
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertFalse(json.loads(response.content)['settings']['includeAutoSubtitles'])
+        source = Source.objects.get(key=KEY)
+        self.assertFalse(source.write_subtitles)
+        self.assertFalse(source.auto_subtitles)
+
     def test_create_refuses_a_switch_that_is_not_a_boolean(self):
         self.writable()
         for field in ('downloadSubtitles', 'includeAutoSubtitles', 'sponsorBlock'):
@@ -128,6 +140,21 @@ class UpdateMediaOptionsTestCase(ConfigDirMixin, BridgeTestCase):
         source.refresh_from_db()
         self.assertTrue(source.auto_subtitles)
         self.assertTrue(source.write_subtitles)
+
+    def test_turning_subtitles_off_turns_auto_subtitles_off(self):
+        self.writable()
+        source = make_source()
+        media_options.apply_update(source.pk, {'downloadSubtitles': True, 'includeAutoSubtitles': True})
+        response = self.patch_json(self.url(source), {'downloadSubtitles': False})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(json.loads(response.content)['settings']['includeAutoSubtitles'])
+        source.refresh_from_db()
+        self.assertFalse(source.auto_subtitles)
+        # Asking for auto-generated ones alone, with subtitles off, changes nothing.
+        response = self.patch_json(self.url(source), {'includeAutoSubtitles': True})
+        self.assertEqual(response.status_code, 200)
+        source.refresh_from_db()
+        self.assertFalse(source.auto_subtitles)
 
     def test_patch_on_a_playlist(self):
         self.writable()

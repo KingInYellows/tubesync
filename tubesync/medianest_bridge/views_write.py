@@ -311,6 +311,7 @@ class CreateSourceView(SourceLookupView):
         overlay.update(source_options.form_overrides(body))
         # Contract 1.9.0 (MED-931): the subtitle and SponsorBlock switches.
         overlay.update(media_options.form_overrides(body))
+        media_options.gate_auto_subtitles(overlay)
         include_shorts = body.get('includeShorts') is True
 
         def after_create(source):

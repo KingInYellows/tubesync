@@ -94,6 +94,18 @@ def form_overrides(body):
     }
 
 
+def gate_auto_subtitles(fields):
+    '''
+        yt-dlp fetches auto-generated subtitles whenever `auto_subtitles` is
+        on, even with `write_subtitles` off, so "Include auto-generated"
+        only counts while subtitles download (Codex review on #98). Turns
+        `auto_subtitles` off in a create overlay whose subtitles are off.
+    '''
+    if not fields.get('write_subtitles'):
+        fields['auto_subtitles'] = False
+    return fields
+
+
 def apply_update(source_pk, body):
     '''
         Applies the switches `body` carries, under a row lock. Only fields
@@ -111,6 +123,10 @@ def apply_update(source_pk, body):
             if bool(getattr(source, field)) != value:
                 setattr(source, field, value)
                 update_fields.add(field)
+        # Subtitles off turns auto-generated ones off too (gate_auto_subtitles).
+        if not source.write_subtitles and source.auto_subtitles:
+            source.auto_subtitles = False
+            update_fields.add('auto_subtitles')
         if update_fields:
             source.save(update_fields=update_fields)
     return Source.objects.get(pk=source_pk)
