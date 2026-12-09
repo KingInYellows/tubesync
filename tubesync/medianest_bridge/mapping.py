@@ -27,6 +27,7 @@ from sync.tvshow_nfo import resolve_show_title
 from .error_sanitize import sanitize_error_message
 from .failure_kind import classify as classify_failure
 from .next_check import next_check_at
+from .media_options import options_for as media_options_for
 from .pause import is_paused, settings_for
 from .source_options import options_for
 from .videolist import is_videolist
@@ -197,8 +198,11 @@ def serialize_source(source):
         # Contract 1.6.1 (MED-816).
         'nextCheckAt': _iso(next_check_at(source, index_task=index_task)),
         # Contract 1.6.0 (MED-809); contract 1.8.0 adds the
-        # source_options.py choices.
-        'settings': {**settings_for(source), **options_for(source)},
+        # source_options.py choices and 1.9.0 the media_options.py switches.
+        'settings': {
+            **settings_for(source), **options_for(source),
+            **media_options_for(source),
+        },
         # Contract 1.8.0 (MED-824).
         'sizeBytes': source_size_bytes(source),
     }

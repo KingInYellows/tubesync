@@ -31,7 +31,7 @@ from django.http import JsonResponse
 from common.logger import log
 from sync.models import Source
 
-from . import config, deletion, mapping, source_options
+from . import config, deletion, mapping, media_options, source_options
 from .errors import error_response
 from .request_schemas import validate_create_source_request, validate_validate_source_request
 from .source_forms import (
@@ -309,6 +309,8 @@ class CreateSourceView(SourceLookupView):
         # over the source defaults. A field left out keeps the default.
         overlay = dict(defaults_by_type[contract_source_type] or {})
         overlay.update(source_options.form_overrides(body))
+        # Contract 1.9.0 (MED-931): the subtitle and SponsorBlock switches.
+        overlay.update(media_options.form_overrides(body))
         include_shorts = body.get('includeShorts') is True
 
         def after_create(source):

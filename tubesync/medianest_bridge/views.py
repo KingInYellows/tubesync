@@ -423,5 +423,8 @@ class CapabilitiesView(BridgeView):
             'previewSource': True,
             'sourceOptions': True,
             'reapplySourceDefaults': True,
+            # Contract 1.9.0 (MED-931): the subtitle and SponsorBlock
+            # switches on create and PATCH (media_options.py).
+            'mediaOptions': True,
         }
         return JsonResponse(body)

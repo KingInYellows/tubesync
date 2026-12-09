@@ -55,6 +55,18 @@ _BUILTIN_SOURCE_DEFAULTS_PROFILE = {
         'Season {episode_yyyy}/'
         's{episode_yyyy}e{episode_mmddnn} - {title_full_bounded} [{key}].{ext}'
     ),
+    # MED-931, owner decision 2026-12-09: SponsorBlock cuts every category
+    # except "non-music" parts, so a music video keeps its talk and crowd
+    # (TubeSync's model default cuts all of them). Subtitles in English
+    # when a source turns them on. The switches themselves (SponsorBlock
+    # on, subtitles off) are TubeSync's model defaults, so they are not
+    # listed here: the backfill command and reapply-defaults then never
+    # touch a switch MediaNest set on a source (media_options.py).
+    'sponsorblock_categories': [
+        'sponsor', 'intro', 'outro', 'selfpromo', 'preview', 'filler',
+        'interaction', 'hook',
+    ],
+    'sub_langs': 'en',
 }
 
 

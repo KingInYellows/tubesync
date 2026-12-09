@@ -717,7 +717,13 @@ class BackfillFailureHandlingTestCase(TestCase):
             self.assertFalse(source.write_nfo)
 
     def test_multi_value_sponsorblock_categories_survive_the_overlay(self):
-        with temp_download_root():
+        # An overlay that does not name the field (the built-in profile
+        # names it since MED-931).
+        overlay = '{"*": {"write_nfo": true}}'
+        with (
+            temp_download_root(),
+            patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
+        ):
             source, media, old_path = self.make_downloaded(
                 sponsorblock_categories='sponsor,selfpromo',
             )
