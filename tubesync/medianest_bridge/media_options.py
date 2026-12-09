@@ -44,9 +44,14 @@ ALL_CATEGORIES = tuple(choice.value for choice in SponsorBlock_Category)
 
 
 def subtitle_languages(source):
-    '''`sub_langs` as a list ("en,fr" -> ["en", "fr"]).'''
+    '''
+        `sub_langs` as a list ("en,fr" -> ["en", "fr"]), token for token as
+        sync/youtube.py hands it to yt-dlp, so a stray space ("en, fr" ->
+        ["en", " fr"]) shows up instead of being hidden. Only blank tokens
+        are left out.
+    '''
     return [
-        lang.strip() for lang in str(source.sub_langs or '').split(',')
+        lang for lang in str(source.sub_langs or '').split(',')
         if lang.strip()
     ]
 

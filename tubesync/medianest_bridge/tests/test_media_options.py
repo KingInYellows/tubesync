@@ -225,7 +225,9 @@ class ReportingTestCase(BridgeTestCase):
 
     def test_languages(self):
         source = Source(sub_langs='en, fr,,de')
-        self.assertEqual(media_options.subtitle_languages(source), ['en', 'fr', 'de'])
+        # As yt-dlp gets them: the space stays, so a misconfigured list shows.
+        self.assertEqual(media_options.subtitle_languages(source), ['en', ' fr', 'de'])
+        self.assertEqual(media_options.subtitle_languages(Source(sub_langs='en,fr')), ['en', 'fr'])
 
     def test_built_in_profile_matches_the_owner_default(self):
         profile = config.source_defaults()['channel']
