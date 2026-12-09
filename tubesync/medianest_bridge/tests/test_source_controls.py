@@ -35,6 +35,19 @@ WEEKLY = Val(IndexSchedule.EVERY_7_DAYS)
 NEVER = Val(IndexSchedule.NEVER)
 
 
+# Contract 1.9.0 (MED-931): what Source.settings reports for a source
+# made with TubeSync's own model defaults (make_source() below).
+MODEL_DEFAULT_MEDIA_SETTINGS = {
+    'downloadSubtitles': False, 'includeAutoSubtitles': False,
+    'subtitleLanguages': ['en'],
+    'sponsorBlock': True,
+    'sponsorBlockCategories': [
+        'sponsor', 'intro', 'outro', 'selfpromo', 'preview', 'filler',
+        'interaction', 'music_offtopic', 'hook',
+    ],
+}
+
+
 def source_url(source_uuid):
     return f'{API}/sources/{source_uuid}'
 
@@ -119,6 +132,7 @@ class PauseResumeTestCase(ControlsTestMixin, BridgeTestCase):
             'paused': False, 'pausedAt': None,
             'indexSchedule': WEEKLY, 'downloadMedia': True,
             'includeShorts': False, 'includeLivestreams': False, 'downloadCapDays': None,
+            **MODEL_DEFAULT_MEDIA_SETTINGS,
         })
 
     def test_pause_twice_keeps_the_first_record(self):
@@ -190,6 +204,7 @@ class PauseResumeTestCase(ControlsTestMixin, BridgeTestCase):
             'paused': False, 'pausedAt': None,
             'indexSchedule': HOURLY, 'downloadMedia': True,
             'includeShorts': False, 'includeLivestreams': False, 'downloadCapDays': None,
+            **MODEL_DEFAULT_MEDIA_SETTINGS,
         })
         source.refresh_from_db()
         self.assertEqual(source.index_schedule, HOURLY)

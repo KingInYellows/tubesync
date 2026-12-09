@@ -2,7 +2,7 @@
   "_provenance": {
     "note": "Generated once from the vendored YAML via PyYAML (a transitive dependency of hat-syslog, not a new Pipfile dependency) and checked in so bridge tests can assert contract shape using only the stdlib json module. test_contract_conformance.py sha256-locks this file against the YAML above and, when PyYAML happens to be importable in the test environment, additionally cross-checks this fixture was derived correctly. Regenerate together with the sha256 whenever the vendored YAML is re-vendored. Includes each property's \"pattern\" (e.g. MediaItem.relativePath's anti-absolute-path regex) so conformance tests can enforce it, not just required/enum.",
     "source": "medianest_bridge/contract/bridge-openapi.v1.yaml",
-    "source_sha256": "ba581549b56dc91b051eb84ed75b9bd38c2eb511f30b7164dc361d94f489f792"
+    "source_sha256": "5ad11bd6d25f054ea92b3975cd8037ccda8fe1e8890613047cce8d3602f7b803"
   },
   "health_ready_component_names": [
     "application",
@@ -307,6 +307,11 @@
           "enum": null,
           "pattern": null
         },
+        "mediaOptions": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
         "enableMedia": {
           "type": "boolean",
           "enum": null,
@@ -328,6 +333,11 @@
           "pattern": null
         },
         "oneOffVideoDownload": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "verifyVideoFileRemoval": {
           "type": "boolean",
           "enum": null,
           "pattern": null
@@ -545,6 +555,21 @@
             365,
             null
           ],
+          "pattern": null
+        },
+        "downloadSubtitles": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "includeAutoSubtitles": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "sponsorBlock": {
+          "type": "boolean",
+          "enum": null,
           "pattern": null
         }
       }
@@ -1016,6 +1041,31 @@
           ],
           "enum": null,
           "pattern": null
+        },
+        "downloadSubtitles": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "includeAutoSubtitles": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "subtitleLanguages": {
+          "type": "array",
+          "enum": null,
+          "pattern": null
+        },
+        "sponsorBlock": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "sponsorBlockCategories": {
+          "type": "array",
+          "enum": null,
+          "pattern": null
         }
       }
     },
@@ -1064,6 +1114,21 @@
             365,
             null
           ],
+          "pattern": null
+        },
+        "downloadSubtitles": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "includeAutoSubtitles": {
+          "type": "boolean",
+          "enum": null,
+          "pattern": null
+        },
+        "sponsorBlock": {
+          "type": "boolean",
+          "enum": null,
           "pattern": null
         }
       }

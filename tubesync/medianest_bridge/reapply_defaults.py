@@ -7,7 +7,8 @@
     What it never does:
 
     - change a per-source choice (PER_SOURCE_FIELDS: pause and schedule,
-      the download cap, which tabs are indexed, title and length filters);
+      the download cap, which tabs are indexed, title and length filters,
+      the subtitle and SponsorBlock switches);
     - re-download a video: TubeSync's post-save handler re-checks only
       videos not downloaded yet, so those use the new settings and every
       downloaded video stays as it is;
@@ -43,6 +44,10 @@ PER_SOURCE_FIELDS = frozenset({
     'index_schedule', 'download_media', 'download_cap',
     'index_videos', 'index_streams',
     'filter_text', 'filter_text_invert', 'filter_seconds', 'filter_seconds_min',
+    # Contract 1.9.0 (MED-931): the switches MediaNest sets per source. The
+    # subtitle languages and SponsorBlock categories are defaults and do
+    # apply.
+    'write_subtitles', 'auto_subtitles', 'enable_sponsorblock',
 })
 
 OUTCOMES = ('updated', 'unchanged', 'needsRename', 'busy', 'failed')

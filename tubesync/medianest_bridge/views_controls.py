@@ -36,7 +36,7 @@ from sync.tasks import (
     schedule_manual_media_download,
 )
 
-from . import deletion, mapping, pause, source_options
+from . import deletion, mapping, media_options, pause, source_options
 from .errors import error_response
 from .request_schemas import validate_update_source_request
 from .sync_dedup import _REVOKED_VERBOSE_PREFIX, _revoke_pending_index_task
@@ -68,7 +68,8 @@ class SourceDetailControlView(SourceDetailDeleteView):
         GET and DELETE /sources/{sourceUuid} (inherited) + PATCH, the
         contract's updateSource. Changes only UpdateSourceRequest's fields;
         see pause.py for what pausing does to the TubeSync source, and
-        source_options.py for the contract 1.8.0 choices.
+        source_options.py for the contract 1.8.0 choices and
+        media_options.py for the contract 1.9.0 switches.
     '''
 
     def patch(self, request, source_uuid, *args, **kwargs):
@@ -157,6 +158,9 @@ class SourceDetailControlView(SourceDetailDeleteView):
                         set_cap='downloadCapDays' in body,
                         shorts_written=shorts_written,
                     )
+                # Contract 1.9.0 (MED-931).
+                if media_options.OPTION_FIELDS & set(body):
+                    updated = media_options.apply_update(source.pk, body)
             except Exception:
                 # Still under the source lock that apply_update() took, so
                 # no other request can see or set Shorts in between.

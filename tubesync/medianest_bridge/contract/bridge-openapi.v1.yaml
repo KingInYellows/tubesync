@@ -1,3 +1,8 @@
+# MED-931 contract 1.9.0 additions (mediaOptions: downloadSubtitles,
+# includeAutoSubtitles, sponsorBlock, subtitleLanguages,
+# sponsorBlockCategories) are vendored from MediaNest branch
+# claude/project-thread-obqwgt (lane C, 2026-12-09).
+#
 # MED-925 contract 1.9.0 is vendored from MediaNest PR #3757 at
 # 6171ab60d525ce583463ceee2a9ca15195ab2f7a.
 #
@@ -142,6 +147,12 @@ info:
     Source.settings, POST /sources/reapply-defaults, and the OPTIONAL
     Source.sizeBytes. Capability-gated (Capabilities.previewSource,
     sourceOptions, reapplySourceDefaults).
+    Contract 1.9.0 (MED-925) adds verified single-video file removal
+    (Capabilities.verifyVideoFileRemoval) and (MED-931) the OPTIONAL
+    subtitle and SponsorBlock switches downloadSubtitles,
+    includeAutoSubtitles and sponsorBlock on create and on PATCH, reported
+    with subtitleLanguages and sponsorBlockCategories in Source.settings
+    (Capabilities.mediaOptions).
 externalDocs:
   description: ADR-0006 and the reconciled technical specification
   url: ../../../docs/adr/ADR-0006-tubesync-as-youtube-acquisition-provider.md
@@ -752,6 +763,14 @@ paths:
         SOURCE_INVALID. `downloadCapDays` stops downloading videos older
         than that many days (null removes the limit); videos not downloaded
         yet are checked again, downloaded ones never change.
+
+
+        Contract 1.9.0 (`mediaOptions: true`, MED-931): `downloadSubtitles`,
+        `includeAutoSubtitles` and `sponsorBlock` turn a source's subtitle
+        download, YouTube's auto-generated subtitles and SponsorBlock cuts
+        on or off, for channels and playlists alike. They reach videos
+        downloaded after the change; a downloaded video is never downloaded
+        again for it.
 
 
         A video list (sourceType `videolist`) never indexes, so it can't be
@@ -1705,6 +1724,15 @@ components:
           description: >-
             Contract 1.8.0: POST /sources/reapply-defaults is available.
             Absent means false.
+        mediaOptions:
+          type: boolean
+          default: false
+          description: >-
+            Contract 1.9.0 (MED-931): POST /sources and PATCH
+            /sources/{sourceUuid} take downloadSubtitles,
+            includeAutoSubtitles and sponsorBlock, and Source.settings
+            reports them with subtitleLanguages and sponsorBlockCategories.
+            Absent means false.
         enableMedia:
           type: boolean
           default: false
@@ -1934,6 +1962,28 @@ components:
             OPTIONAL (contract 1.8.0). Do not download videos older than
             this many days; null for no limit. Left out: the bridge's source
             default.
+        downloadSubtitles:
+          type: boolean
+          description: >-
+            OPTIONAL (contract 1.9.0, Capabilities.mediaOptions). Download
+            each video's subtitles, in the languages of the bridge's source
+            default. Left out: the bridge's source default. Unlike
+            profile.subtitles, which bridges accept and ignore, this is
+            applied.
+        includeAutoSubtitles:
+          type: boolean
+          description: >-
+            OPTIONAL (contract 1.9.0). Also take YouTube's auto-generated
+            subtitles when a video has none of its own. Only matters while
+            downloadSubtitles is on. Left out: the bridge's source default.
+        sponsorBlock:
+          type: boolean
+          description: >-
+            OPTIONAL (contract 1.9.0). Cut the segments SponsorBlock users
+            marked (the categories of the bridge's source default) out of
+            each download. Left out: the bridge's source default. Unlike
+            profile.sponsorBlock, which bridges accept and ignore, this is
+            applied.
 
     Source:
       type: object
@@ -2099,6 +2149,33 @@ components:
             not downloaded; null for no limit. A limit set in TubeSync's
             own UI to a value the request enum does not offer (7 days, 2
             years) is reported in whole days all the same.
+        downloadSubtitles:
+          type: boolean
+          description: OPTIONAL (contract 1.9.0). Whether subtitles download.
+        includeAutoSubtitles:
+          type: boolean
+          description: >-
+            OPTIONAL (contract 1.9.0). Whether YouTube's auto-generated
+            subtitles are taken when a video has none of its own.
+        subtitleLanguages:
+          type: array
+          items:
+            type: string
+          description: >-
+            OPTIONAL (contract 1.9.0). The subtitle languages TubeSync asks
+            for, as it stores them (codes such as `en`, or yt-dlp patterns
+            such as `all` or `-live_chat`). Kept while subtitles are off.
+        sponsorBlock:
+          type: boolean
+          description: OPTIONAL (contract 1.9.0). Whether SponsorBlock cuts are on.
+        sponsorBlockCategories:
+          type: array
+          items:
+            type: string
+            enum: [sponsor, intro, outro, selfpromo, preview, filler, interaction, music_offtopic, hook]
+          description: >-
+            OPTIONAL (contract 1.9.0). The kinds of segment SponsorBlock
+            cuts while it is on, in this order. Kept while it is off.
 
     UpdateSourceRequest:
       type: object
@@ -2108,7 +2185,9 @@ components:
         Contract 1.6.0 (MED-809). Every field is optional; send only what
         changes. Later contract versions add fields here; a bridge refuses a
         field it doesn't know. Contract 1.8.0 adds includeShorts,
-        includeLivestreams and downloadCapDays (Capabilities.sourceOptions).
+        includeLivestreams and downloadCapDays (Capabilities.sourceOptions);
+        contract 1.9.0 adds downloadSubtitles, includeAutoSubtitles and
+        sponsorBlock (Capabilities.mediaOptions).
       properties:
         paused:
           type: boolean
@@ -2122,6 +2201,12 @@ components:
         downloadCapDays:
           type: [integer, "null"]
           enum: [30, 180, 365, null]
+        downloadSubtitles:
+          type: boolean
+        includeAutoSubtitles:
+          type: boolean
+        sponsorBlock:
+          type: boolean
 
     PreviewSourceRequest:
       type: object

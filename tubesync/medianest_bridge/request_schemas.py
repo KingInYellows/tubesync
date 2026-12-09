@@ -40,10 +40,15 @@ _CREATE_REQUIRED = ('sourceType', 'canonicalKey', 'canonicalUrl', 'name', 'direc
 # Contract 1.8.0 (MED-814, MED-815): per-source choices, on create and on
 # PATCH. See source_options.py.
 _OPTION_KEYS = frozenset({'includeShorts', 'includeLivestreams', 'downloadCapDays'})
+# Contract 1.9.0 (MED-931): the subtitle and SponsorBlock switches, on
+# create and on PATCH. See media_options.py.
+_MEDIA_OPTION_KEYS = frozenset({'downloadSubtitles', 'includeAutoSubtitles', 'sponsorBlock'})
 DOWNLOAD_CAP_DAY_CHOICES = (30, 180, 365)
 
 _ALLOWED_KEYS_VALIDATE = frozenset(_VALIDATE_REQUIRED) | {'profile'}
-_ALLOWED_KEYS_CREATE = frozenset(_CREATE_REQUIRED) | {'profile'} | _OPTION_KEYS
+_ALLOWED_KEYS_CREATE = (
+    frozenset(_CREATE_REQUIRED) | {'profile'} | _OPTION_KEYS | _MEDIA_OPTION_KEYS
+)
 
 
 def _errors_for_common_fields(body):
@@ -92,13 +97,14 @@ def _errors_for_profile(profile):
 
 def _errors_for_options(body):
     '''
-        includeShorts and includeLivestreams are booleans; downloadCapDays
+        includeShorts, includeLivestreams and (contract 1.9.0) the
+        media_options.py switches are booleans; downloadCapDays
         is one of DOWNLOAD_CAP_DAY_CHOICES, or null for no limit. A tab
         choice set to true for a playlist is refused: a playlist has no
         Shorts or livestream tab.
     '''
     errors = []
-    for field in ('includeShorts', 'includeLivestreams'):
+    for field in ('includeShorts', 'includeLivestreams', *sorted(_MEDIA_OPTION_KEYS)):
         if field in body and not isinstance(body[field], bool):
             errors.append(f'{field} must be a boolean.')
     if 'downloadCapDays' in body:
@@ -278,7 +284,9 @@ def validate_add_video_request(body):
     return errors
 
 
-_ALLOWED_KEYS_UPDATE_SOURCE = frozenset({'paused', 'indexSchedule'}) | _OPTION_KEYS
+_ALLOWED_KEYS_UPDATE_SOURCE = (
+    frozenset({'paused', 'indexSchedule'}) | _OPTION_KEYS | _MEDIA_OPTION_KEYS
+)
 
 
 def validate_update_source_request(body):
@@ -286,7 +294,8 @@ def validate_update_source_request(body):
         Contract 1.6.0 (MED-809): UpdateSourceRequest -- at least one of
         `paused` (boolean) and `indexSchedule` (one of the TubeSync
         schedules except "never"), plus (contract 1.8.0) the
-        source_options.py choices, nothing else. A field this bridge does
+        source_options.py choices and (contract 1.9.0) the
+        media_options.py switches, nothing else. A field this bridge does
         not know is refused, never ignored, so a caller sending a field
         from a newer contract learns this bridge can't apply it.
     '''
