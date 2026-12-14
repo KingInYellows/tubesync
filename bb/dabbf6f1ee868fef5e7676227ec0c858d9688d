@@ -1,0 +1,79 @@
+.github/workflows/ci.yaml
+  s_313f53bfe2d1a3::t_5eaa2dfda5169b 197-202,206-207
+tubesync/common/utils.py
+  s_e475ee18b575bd::t_9d3da1f014628e 189,191,222-223,229-230
+tubesync/healthcheck.py
+  s_e475ee18b575bd::t_12d4c4a5a42438 297
+tubesync/medianest_bridge/config.py
+  s_e475ee18b575bd::t_f9bb02a93336b3 464
+tubesync/medianest_bridge/readiness.py
+  s_e475ee18b575bd::t_504327ba8e9f96 262,292,304,544,727,753
+tubesync/medianest_bridge/reapply_defaults.py
+  s_e475ee18b575bd::t_afe845e5e632c3 97,195
+tubesync/medianest_bridge/source_forms.py
+  s_e475ee18b575bd::t_4123234609ba54 153-154
+tubesync/medianest_bridge/tests/test_delete_sources.py
+  s_e475ee18b575bd::t_4d0633ef461696 49-54
+tubesync/medianest_bridge/tests/test_endpoints.py
+  s_e475ee18b575bd::t_2ed598b8dc9a62 151
+tubesync/medianest_bridge/tests/test_listen_host_trust.py
+  s_e475ee18b575bd::t_745416d6952a0c 85-91,100-106,111-115
+tubesync/medianest_bridge/tests/test_readiness.py
+  s_e475ee18b575bd::t_15825d92f5b736 40,50,256
+tubesync/medianest_bridge/tests/test_signal_wiring.py
+  s_e475ee18b575bd::t_73f4103e9ab822 45
+tubesync/medianest_bridge/tests/test_source_controls.py
+  s_313f53bfe2d1a3::t_7c975254f24fdd 12,226-232,296,1006
+tubesync/medianest_bridge/tests/test_source_options.py
+  s_e475ee18b575bd::t_ce6582bd574ecf 601
+tubesync/medianest_bridge/tests/test_videolists.py
+  s_e475ee18b575bd::t_daf964dfc2a42a 536-541
+tubesync/medianest_bridge/tests/test_write_sources.py
+  s_e475ee18b575bd::t_af06825299c1f2 916,970,1011,1019,1054,1094
+tubesync/medianest_bridge/views.py
+  s_e475ee18b575bd::t_fdf32a2abb4c7a 79,93,162,255,260,324
+tubesync/sync/management/commands/medianest_backfill_plex_sidecars.py
+  s_e475ee18b575bd::t_b10bfdb9cf1c15 368,708,1007,1140,2312,2360-2381,2398-2399
+tubesync/sync/models/media__tasks.py
+  s_313f53bfe2d1a3::t_9f1960d3aa2084 203-214,322,431
+tubesync/sync/models/metadata.py
+  s_e475ee18b575bd::t_ed00df60fdf44f 180
+tubesync/sync/models/source.py
+  s_e475ee18b575bd::t_fe37f34dd5a917 764
+tubesync/sync/tests/test_backfill_plex_sidecars.py
+  s_e475ee18b575bd::t_1935da2d265f1f 61-66,383-387,440,454,466,656,669,680,705,725,738,754,774,784,798,814,835,856,944,958,976,987,998,1014,1133,1154,1192,1208,1256,1277,1302,1359,1381,1405,1424,1433,1452,1473,1481,1483,1501,1515,1527,1542,1552,1567,1582,1598,1617,1631,1646,1660,1723,1740,1847,1865,1887-1888,1916,1941,1974,1985,1996,2010,2045,2087,2137,2308,2462,2549,2561,2575,2611,2626,2665,2702,2734,2762,2811,2833,2867,2903,2967,2982,3017,3031,3082,3129-3130,3144,3169,3246,3276,3307,3332,3369,3402,3433,3607,3718,3740,3759-3760,3851,3893,4042
+tubesync/sync/tests/test_episode_numbering.py
+  s_e475ee18b575bd::t_0ee003ef855ceb 272,632-637,780,930
+tubesync/sync/tests/test_plex_naming.py
+  s_e475ee18b575bd::t_e5b59c2d717c88 53-58,231,300,317,328,334-335,353-358,438,448,459-463,476,514,517-521,535-540
+tubesync/sync/tests/test_thumb_key_symlink.py
+  s_313f53bfe2d1a3::t_f10516b915f7b3 62-75
+tubesync/sync/tests/test_tvshow_nfo.py
+  s_e475ee18b575bd::t_30b0778bba71da 61-66,751,753,1020-1024,1038,1040
+tubesync/sync/tvshow_nfo.py
+  s_313f53bfe2d1a3::t_e13c59b9c7fc9f 250-251
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "bbdabbf6f1ee868fef5e7676227ec0c858d9688d",
+  "prompts": {},
+  "sessions": {
+    "s_313f53bfe2d1a3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2766f-12e3-7231-8ccc-0115bc19fc67",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    },
+    "s_e475ee18b575bd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2766d-6e75-7a90-bdd8-77bbf99a855d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
