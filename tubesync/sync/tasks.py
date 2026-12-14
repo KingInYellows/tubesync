@@ -71,7 +71,7 @@ class HueyBackoff(BackoffAlgorithm):
 
 
 atomic = db.transaction.atomic
-cleanup_threads = register_huey_signals()
+create_cleanup_threads = register_huey_signals()
 
 
 def get_task_map():
@@ -623,16 +623,9 @@ def cleanup_huey_storage(context):
     days_to_keep = getattr(settings, 'COMPLETED_TASKS_DAYS_TO_KEEP', 14)
     now = timezone.now()
     delta = now - timedelta(days=days_to_keep)
-    workers = cleanup_threads
-    if not all(
-        (callable(getattr(workers, 'pop', None)),) +
-        tuple(callable(getattr(w, 'join', None)) for w in workers) +
-        tuple(callable(getattr(w, 'start', None)) for w in workers),
-    ):
-        return
+    workers = create_cleanup_threads()
     for worker in workers:
-        with contextlib.suppress(RuntimeError):
-            worker.start()
+        worker.start()
 
     log.info(f'Deleting completed tasks older than {days_to_keep} days '
              f'(end_at before {delta})')
@@ -653,8 +646,7 @@ def cleanup_huey_storage(context):
             HUEY.delete(key=key)
             HUEY.restore_by_id(id=key)
 
-    while workers:
-        worker = workers.pop()
+    for worker in workers:
         worker.join()
 
 
@@ -805,7 +797,6 @@ def save_db_batch(qs, objs, fields, /):
         func()
     elif (num_updated < num_objs) and callable(func := getattr(objs, 'pop', False)):
         # Fallback to saving each object one at a time.
-        failure_budget = initial_budget = max(2, (num_objs * 8) // 100)
         num_saved = 0
         while objs:
             obj = func()
@@ -814,20 +805,6 @@ def save_db_batch(qs, objs, fields, /):
                     obj.save(update_fields=fields)
             except getattr(obj, 'NotUpdated', tuple()):
                 continue
-            except db.DatabaseError as e:
-                if 0 >= failure_budget:
-                    log.exception(
-                        'Batch failure budget exceeded; initial_budget: %d',
-                        initial_budget,
-                    )
-                    raise db.Error('failure budget exhausted') from e
-
-                failure_budget -= 1
-                log.exception(
-                    'Save failed; remaining failure budget=%d: %r',
-                    failure_budget,
-                    getattr(obj, 'pk', None),
-                )
             else:
                 num_saved += 1
         return num_saved

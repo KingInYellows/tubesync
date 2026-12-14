@@ -783,7 +783,6 @@ def register_huey_signals():
 
     days_to_keep = getattr(settings, 'COMPLETED_TASKS_DAYS_TO_KEEP', 14)
     queues = { qn: get_queue(qn) for qn in DJANGO_HUEY.get('queues', dict()) }
-    threads = set()
     for qn, q in queues.items():
         # hooks to clean up database connections at task boundaries
         pre_execute(queue=qn, name='close_db')(partial(close_db, huey=q))
@@ -794,10 +793,10 @@ def register_huey_signals():
         signal(queue=qn)(historical_task)
         signal(signals.SIGNAL_EXECUTING, queue=qn)(on_executing_remove_duplicates)
 
-        # add the thread to prune the queue storage
-        threads.add(_create_cleanup_worker(qn, days_to_keep))
+    def create_cleanup_threads():
+        return {_create_cleanup_worker(qn, days_to_keep) for qn in queues}
 
-    return threads
+    return create_cleanup_threads
 
 
 class BackoffAlgorithm:

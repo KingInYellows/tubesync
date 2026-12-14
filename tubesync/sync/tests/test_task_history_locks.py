@@ -69,10 +69,25 @@ class HistoricalTaskLockTestCase(TransactionTestCase):
         with db.connection.cursor() as cursor:
             cursor.execute('PRAGMA main.schema_version')
             before = cursor.fetchone()
-            qs = TaskHistory.objects.from_huey_ids([str(uuid.uuid4())])
+            qs = TaskHistory.objects.from_huey_ids(iter([str(uuid.uuid4())]))
             self.assertFalse(qs.exists())
             cursor.execute('PRAGMA main.schema_version')
             self.assertEqual(cursor.fetchone(), before)
+
+    def test_index_batch_propagates_save_failure_for_task_retry(self):
+        qs = mock.Mock()
+        qs.bulk_update.side_effect = db.OperationalError('database is locked')
+        obj = mock.Mock(spec=['save'])
+        obj.save.side_effect = db.OperationalError('database is locked')
+        with self.assertRaises(db.OperationalError):
+            sync_tasks.save_db_batch(qs, [obj], ['title'])
+
+    def test_cleanup_creates_fresh_workers_each_time(self):
+        first = sync_tasks.create_cleanup_threads()
+        second = sync_tasks.create_cleanup_threads()
+        self.assertTrue(first)
+        self.assertEqual({w.queue_name for w in first}, {w.queue_name for w in second})
+        self.assertTrue(first.isdisjoint(second))
 
     def _signal(self, task_obj, signal_name=signals.SIGNAL_EXECUTING):
         historical_task(signal_name, task_obj, huey=FakeHuey())
