@@ -1,0 +1,23 @@
+tubesync/common/huey.py
+  s_e475ee18b575bd::t_e22ab4bf236397 796-797,799
+tubesync/sync/tasks.py
+  s_e475ee18b575bd::t_fee909b82161f9 74,626,628,649
+tubesync/sync/tests/test_task_history_locks.py
+  s_e475ee18b575bd::t_ef76d016fb8880 72,77-91
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b4e87ceb71bd0812e8bdefe63ca4a4c617de3975",
+  "prompts": {},
+  "sessions": {
+    "s_e475ee18b575bd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2766d-6e75-7a90-bdd8-77bbf99a855d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
