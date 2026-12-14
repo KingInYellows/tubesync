@@ -1,0 +1,21 @@
+tubesync/common/models/tasks.py
+  s_e475ee18b575bd::t_ddfd19bdf89dcd 113
+tubesync/sync/tests/test_task_history_locks.py
+  s_e475ee18b575bd::t_ff7d4248663910 67-76
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "95389ec8883a4f9a338e8307710da8781022efe2",
+  "prompts": {},
+  "sessions": {
+    "s_e475ee18b575bd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2766d-6e75-7a90-bdd8-77bbf99a855d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
