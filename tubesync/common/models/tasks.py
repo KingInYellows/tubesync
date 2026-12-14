@@ -110,7 +110,7 @@ def thqs_from_huey_ids(self, /, huey_task_ids):
         count = cursor.fetchone()[0]
 
         # Stage 2: Filter to a PK-only results table
-        cursor.execute(f'CREATE TABLE {results_tmp} (id BIGINT, {when_column} BIGINT NULL)')
+        cursor.execute(f'CREATE TEMPORARY TABLE {results_tmp} (id BIGINT, {when_column} BIGINT NULL)')
         cursor.execute(f"""
             INSERT INTO {results_tmp} (id)
             SELECT id FROM {task_history_table}

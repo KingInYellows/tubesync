@@ -64,6 +64,16 @@ class HistoricalTaskLockTestCase(TransactionTestCase):
     def tearDown(self):
         logging.disable(logging.NOTSET)
 
+    @skipUnless(db.connection.vendor == 'sqlite', 'SQLite schema version')
+    def test_dashboard_staging_does_not_write_main_schema(self):
+        with db.connection.cursor() as cursor:
+            cursor.execute('PRAGMA main.schema_version')
+            before = cursor.fetchone()
+            qs = TaskHistory.objects.from_huey_ids([str(uuid.uuid4())])
+            self.assertFalse(qs.exists())
+            cursor.execute('PRAGMA main.schema_version')
+            self.assertEqual(cursor.fetchone(), before)
+
     def _signal(self, task_obj, signal_name=signals.SIGNAL_EXECUTING):
         historical_task(signal_name, task_obj, huey=FakeHuey())
 
