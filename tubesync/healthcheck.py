@@ -47,6 +47,7 @@ def do_heatlhcheck(url):
     response = requests.get(url, headers=headers, auth=auth, timeout=TIMEOUT)
     return 200 == response.status_code
 
+
 def atomic_write(path, data):
     tmp = f'{path}.aw.tmp'
     try:
@@ -55,6 +56,7 @@ def atomic_write(path, data):
         os.replace(tmp, path)
     except:
         pass
+
 
 def bg_v(s, lock):
     u = 'https://github.com/yt-dlp/yt-dlp/releases/latest'
@@ -70,12 +72,14 @@ def bg_v(s, lock):
     except:
         pass
 
+
 def exists_read(p, default=None):
     if os.path.exists(p):
         with open(p) as f:
             return f.read()
     else:
         return default
+
 
 def get_container_id():
     try:
@@ -117,9 +121,11 @@ def get_container_id():
 
     return get_hostname_as_short_id()
 
+
 def get_down_file(service_name):
     path = os.path.join('/run/service', service_name)
     return os.path.join(path, 'down')
+
 
 def get_hostname_as_short_id():
     try:
@@ -129,6 +135,7 @@ def get_hostname_as_short_id():
     except:
         pass
     return None
+
 
 def get_root_start_time(curr=None):
     if curr is None or 0 >= curr:
@@ -146,6 +153,7 @@ def get_root_start_time(curr=None):
         curr = int(parts[1])
     return start_time
 
+
 def get_service_pid(service_name):
     try:
         path = os.path.join('/run/service', service_name)
@@ -153,6 +161,7 @@ def get_service_pid(service_name):
         return int(pid_str.strip())
     except:
         return None
+
 
 def get_unique_id(service_name=None):
     # Unique ID based on the OS boot + the top-level process start time
@@ -173,6 +182,7 @@ def get_unique_id(service_name=None):
     combined_seed = f'{boot_id}_{container_id}_{root_start}_{cgroup_data}'
     return hashlib.md5(combined_seed.encode()).hexdigest()[:8]
 
+
 def stale_ytdlp_action():
     # Fork change (MED-623): upstream stops the huey-net-limited consumer
     # as soon as the bundled yt-dlp is older than the newest release, which
@@ -181,11 +191,13 @@ def stale_ytdlp_action():
     value = (os.getenv('TUBESYNC_STALE_YTDLP_ACTION') or 'warn').strip().lower()
     return 'pause' if 'pause' == value else 'warn'
 
+
 def version_key(version):
     try:
         return tuple(int(part) for part in version.strip().split('.'))
     except (AttributeError, ValueError):
         return None
+
 
 def is_older(installed, latest):
     # yt-dlp versions are dotted dates (2026.11.03, nightly 2026.11.03.232).
@@ -199,6 +211,7 @@ def is_older(installed, latest):
     if installed_key is not None and latest_key is not None:
         return installed_key < latest_key
     return installed.strip() != latest.strip()
+
 
 def write_release_state(state_file, version_file, pause_marker, action):
     # `paused` means the guard asked stop-queue to pause the download
@@ -219,10 +232,12 @@ def write_release_state(state_file, version_file, pause_marker, action):
     os.makedirs(os.path.dirname(state_file), exist_ok=True)
     atomic_write(state_file, json.dumps(state, sort_keys=True))
 
+
 def is_hex(s, length):
     # Strict length and character validation
     hex_chars = '0123456789abcdef'
     return length == len(s) and all(c in hex_chars for c in s.lower())
+
 
 def is_old(s, lock, down_file):
     os.makedirs(os.path.dirname(s), exist_ok=True)
@@ -291,6 +306,7 @@ if '__main__' == __name__:
     except IndexError:
         try:
             from tubesync.gunicorn import get_bind
+
             host_port = get_bind()
         except:
             host = os.getenv('LISTEN_HOST', '127.0.0.1')

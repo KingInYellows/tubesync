@@ -3,6 +3,7 @@ name: CI
 env:
   IMAGE_NAME: tubesync
   REGISTRY: ghcr.io
+  BASE_DEBIAN_UNHOLD_PKGS: 'libssl3t64'
 
 on:
   workflow_dispatch:
@@ -12,10 +13,12 @@ on:
     branches:
       - 'main'
       - 'test-*'
+      - 'test/**'
   pull_request:
     branches:
       - 'main'
       - 'test-*'
+      - 'test/**'
     types:
       - opened
       - reopened
@@ -25,6 +28,7 @@ on:
 concurrency:
   group: ${{ github.repository }}-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
+  queue: single
 
 jobs:
   info:
@@ -32,6 +36,8 @@ jobs:
     runs-on: ubuntu-slim
     outputs:
       IMAGE_NAME: ${{ env.IMAGE_NAME }}
+      BASE_DEBIAN_SNAPSHOT_URI: ''
+      BASE_DEBIAN_UNHOLD_PKGS: ${{ env.BASE_DEBIAN_UNHOLD_PKGS }}
       REGISTRY: ${{ env.REGISTRY }}
       ejs-latest-release: ${{ steps.ejs.outputs.latest-release }}
       ffmpeg-date: ${{ steps.ffmpeg.outputs.date }}
@@ -42,31 +48,31 @@ jobs:
       ytdlp-latest-release: ${{ steps.yt-dlp.outputs.latest-release }}
       # ytdlp-releases: ${{ steps.yt-dlp.outputs.releases }}
     steps:
-      - uses: actions/checkout@v7
       - name: Lowercase github username
         id: github-actor
-        uses: ./.github/actions/string-case
+        uses: $/.github/actions/string-case
         with:
           string: ${{ github.actor }}
       - name: Lowercase github repository owner
         id: github-repository_owner
-        uses: ./.github/actions/string-case
+        uses: $/.github/actions/string-case
         with:
           string: ${{ github.repository_owner }}
       - name: Retrieve yt-dlp/FFmpeg-Builds releases with GitHub CLI
         id: ffmpeg
-        uses: ./.github/actions/FFmpeg
+        uses: $/.github/actions/FFmpeg
       - name: Retrieve yt-dlp/yt-dlp releases with GitHub CLI
         id: yt-dlp
-        uses: ./.github/actions/yt-dlp
+        uses: $/.github/actions/yt-dlp
       - name: Retrieve yt-dlp/ejs releases with GitHub CLI
         id: ejs
-        uses: ./.github/actions/yt-dlp
+        uses: $/.github/actions/yt-dlp
         with:
           repository_name: ejs
 
   scripts:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 20
     permissions:
       contents: read
     env:
@@ -80,6 +86,37 @@ jobs:
       - name: Make directories
         shell: bash
         run: sudo install -v -d -o "$(id -un)" /app/common
+      - name: Install `bun`
+        shell: bash
+        run: |
+          printf '%s\n' '' '++++++++ START: install_bun.sh + gpg' '' ;
+          ./tubesync/install_bun.sh
+          printf '%s\n' '' '-------- END: install_bun.sh + gpg' '' ;
+
+          sudo apt-get update &&
+            sudo apt-get install --no-install-recommends -y sq sqv
+          printf '%s\n' '' '' '====== SQV ======' ;
+          # sqv --help
+          sqv --version
+          printf '%s\n' '' '' '====== SQ ======' ;
+          # sq --help
+          # sq help verify
+          sq version
+          printf '%s\n' '' '' '====== BUN ======' ;
+          bun --revision
+
+          printf '%s\n' '' '++++++++ START: verify_bun.ts + sqv' '' ;
+          bun run ./tubesync/verify_bun.ts
+          printf '%s\n' '' '-------- END: verify_bun.ts + sqv' '' ;
+
+          sudo apt-get purge -y sqv
+
+          printf '%s\n' '' '++++++++ START: verify_bun.ts + sq' '' ;
+          bun run ./tubesync/verify_bun.ts --install-dir /usr/local/bin
+          printf '%s\n' '' '-------- END: verify_bun.ts + sq' '' ;
+
+          printf '%s\n' '' '' '====== BUN ======' ;
+          bun --revision
       - name: Install `deno`
         shell: bash
         run: ./tubesync/install_deno.sh
@@ -88,23 +125,42 @@ jobs:
         run: ./tubesync/install_tailwindcss.sh
 
   test:
-    if: ${{ !cancelled() && ( 'pull_request' != github.event_name || (! github.event.pull_request.draft) ) }}
-    runs-on: ubuntu-22.04
+    if: >-
+      ${{
+        !cancelled()
+        && (
+          'pull_request' != github.event_name
+          || !github.event.pull_request.draft
+        )
+      }}
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.12', '3.13', '3.14']
+        python-version: ['3.12', '3.13', '3.14', '3.15']
+        exclude: >-
+          ${{
+            fromJSON(
+              github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+              && '[{"python-version": "3.15"}]'
+              || '[]'
+            )
+          }}
     services:
       hat-syslog:
-        image: bozokopic/hat-syslog
+        # avoid hub.docker.com limits
+        # image: bozokopic/hat-syslog
+        image: ghcr.io/tcely/hat-syslog:dockerhub-bozokopic
         ports:
           - 127.0.0.1:6514:6514/tcp
           - 127.0.0.1:6514:6514/udp
     steps:
       - uses: actions/checkout@v7
       - name: Install Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7.0.0
         with:
+          cache: 'pip'
+          cache-dependency-path: 'Pipfile'
           python-version: ${{ matrix.python-version }}
       - name: Test shasum
         run: |
@@ -115,13 +171,60 @@ jobs:
         run: python3 -B -W default .cursor/test_install_safeguards.py
       - name: Install dependencies
         run: |
-          python -m pip install uv
+          python3 -m pip install uv
+          mkdir -v -p ./.wheels
+          wheels_dir="$(realpath ./.wheels)"
+          set -x
           uv --no-config --no-managed-python --no-progress \
             tool run pipenv requirements --dev --no-lock >| Pipfile-requirements.txt
+          if python3 -c 'import sys; sys.exit(0 if (3, 15) <= sys.version_info else 1)'
+          then
+            (
+              set -eu
+
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends \
+                build-essential npm pandoc
+
+              work_dir=$(mktemp -d)
+              trap 'rm -rf "${work_dir}"' EXIT
+              cd "${work_dir}"
+
+              uv --no-config --no-progress \
+                venv --python 3.14 .venv
+              { set +x ; . .venv/bin/activate ; set -x ; }
+
+              for hat_repo in aio util json juggler; do
+                git clone "https://github.com/hat-open/hat-${hat_repo}.git"
+                (
+                  cd "hat-${hat_repo}"
+                  latest_tag="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+                  git switch --detach "${latest_tag}"
+                  uv --no-config --no-progress \
+                    pip install --find-links "${wheels_dir}" --group dev -e .
+                  doit
+                  find build -name '*.whl' -exec \
+                    uv --no-config --no-managed-python --no-progress \
+                      tool run wheel tags --python-tag=py3 --remove '{}' +
+                  find build -name '*.whl' -exec \
+                    cp -v -t "${wheels_dir}/" '{}' +
+                )
+              done
+
+              git clone --branch v0.7.28 --depth 1 'https://github.com/hat-open/hat-syslog.git'
+              cd hat-syslog
+              uv --no-config --no-progress \
+                pip install --find-links "${wheels_dir}" --group dev -e .
+              doit
+              uv --no-config --no-managed-python --no-progress \
+                tool run wheel tags --python-tag=py3 --remove build/py/*.whl
+              cp -v -t "${wheels_dir}/" build/py/*.whl
+            )
+          fi
           uv --no-config --no-managed-python --no-progress \
-            pip compile --format requirements.txt --generate-hashes --output-file Pipfile-requirements-with-hashes.txt Pipfile-requirements.txt
+            pip compile --find-links "${wheels_dir}" --format requirements.txt --generate-hashes --output-file Pipfile-requirements-with-hashes.txt Pipfile-requirements.txt
           uv --no-config --no-managed-python --no-progress \
-            pip install --system --strict --requirements Pipfile-requirements-with-hashes.txt
+            pip install --system --strict --find-links "${wheels_dir}" --requirements Pipfile-requirements-with-hashes.txt
       - name: Set up Django environment
         run: |
           mkdir -v -p ~/.config/TubeSync/config
@@ -134,8 +237,6 @@ jobs:
       - name: Check with ruff
         continue-on-error: false
         run: |
-          target_version='py312'
-          ignore_csv_list='C408,C409,C410,E701,E722,E731,I001,UP017,UP018'
           cd tubesync
           # output formats:
           # "full" | "concise" | "grouped" |
@@ -154,12 +255,8 @@ jobs:
               echo '#### '"${fmt}"' output format'
               echo ''
               echo '```'
-              uvx --no-config --no-managed-python --no-progress --isolated \
-                  ruff check --exit-zero \
-                  --target-version "${target_version}" \
-                  --output-format "${fmt}" \
-                  --extend-select 'E4,E7,E9,F,RUF100' \
-                  --ignore "${ignore_csv_list}"
+              uv --no-config --no-managed-python --no-progress run \
+                  ruff check --exit-zero --output-format "${fmt}"
               echo ''
               echo '```'
               echo ''
@@ -167,12 +264,23 @@ jobs:
               echo ''
               done
           } >> "${GITHUB_STEP_SUMMARY}"
-          uvx --no-config --no-managed-python --no-progress --isolated \
-              ruff check \
-              --target-version "${target_version}" \
-              --output-format github \
-              --select 'C4,E4,E7,E9,F' \
-              --ignore "${ignore_csv_list}"
+          check_retcode=0
+          format_retcode=0
+          uv --no-config --no-managed-python --no-progress run \
+              ruff check --output-format github &&
+          { uv --no-config --no-managed-python --no-progress run \
+              ruff format --output-format github --check || format_retcode=$? ; true ; }
+          check_retcode=$?
+          uv --no-config --no-managed-python --no-progress run \
+              ruff format --output-format github --diff || true
+          case "${check_retcode:-0}" in
+              (0) true ;;
+              (*) exit "${check_retcode:-1}" ;; 
+          esac
+          case "${format_retcode:-0}" in
+              (0|1) exit 0 ;;
+              (*) exit "${format_retcode:-2}" ;;
+          esac
       - name: Run Django tests
         timeout-minutes: 5
         run: cd tubesync && TUBESYNC_DEBUG=True python3 -B -W default manage.py test --no-input --buffer --verbosity=2
@@ -180,11 +288,12 @@ jobs:
   containerise:
     if: ${{ !cancelled() && 'success' == needs.info.result }}
     needs: ['info']
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     concurrency:
       group: ${{ github.repository }}-${{ github.workflow }}
       cancel-in-progress: false
+      queue: max
     steps:
       - name: Set up Docker Buildx
         id: buildx
@@ -193,23 +302,25 @@ jobs:
         id: build-dive-image
         uses: docker/build-push-action@v7
         with:
+          # Authenticates the Dockerfile's GitHub API lookups (MED-668); see
+          # the `github_token` secret mounts in the Dockerfile.
+          secrets: |
+            github_token=${{ secrets.GITHUB_TOKEN }}
           build-args: |
             IMAGE_NAME=${{ env.IMAGE_NAME }}
+            BASE_DEBIAN_SNAPSHOT_URI=${{ needs.info.outputs.BASE_DEBIAN_SNAPSHOT_URI }}
+            BASE_DEBIAN_UNHOLD_PKGS=${{ needs.info.outputs.BASE_DEBIAN_UNHOLD_PKGS }}
             FFMPEG_DATE=${{ needs.info.outputs.ffmpeg-date }}
             FFMPEG_VERSION=${{ needs.info.outputs.ffmpeg-version }}
             YTDLP_DATE=${{ fromJSON(needs.info.outputs.ytdlp-latest-release).tag.name }}
             YTDLP_EJS_VERSION=${{ fromJSON(needs.info.outputs.ejs-latest-release).tag.name }}
           cache-from: type=gha,scope=buildkit-linux-amd64
-          # Authenticates the Dockerfile's GitHub API lookups (MED-668); see
-          # the `github_token` secret mounts in the Dockerfile.
-          secrets: |
-            github_token=${{ secrets.GITHUB_TOKEN }}
           load: true
           platforms: linux/amd64
           push: false
           tags: ghcr.io/${{ needs.info.outputs.lowercase-github-repository_owner }}/${{ env.IMAGE_NAME }}:dive
       - name: Analysis with `dive`
-        continue-on-error: false
+        continue-on-error: ${{ startsWith(github.head_ref || github.ref_name, 'test-') || startsWith(github.head_ref || github.ref_name, 'test/') }}
         run: |
           docker run --rm \
             -v /var/run/docker.sock:/var/run/docker.sock \
@@ -220,9 +331,9 @@ jobs:
             --highestWastedBytes '25M'
 
   docker-image:
-    if: ${{ !cancelled() && 'success' == needs.info.result && 'success' == needs.containerise.result }}
+    if: ${{ !cancelled() && 'success' == needs.info.result && 'success' == needs.test.result && 'success' == needs.containerise.result }}
     concurrency:
-      group: ${{ github.repository }}-${{ github.workflow }}
+      group: ${{ github.repository }}-${{ github.workflow }}-${{ github.ref_name }}
       cancel-in-progress: false
     needs: ['info', 'test', 'containerise']
     uses: docker/github-builder/.github/workflows/build.yml@v1
@@ -255,6 +366,8 @@ jobs:
         type=ref,event=pr
       build-args: |
         IMAGE_NAME=${{ needs.info.outputs.IMAGE_NAME }}
+        BASE_DEBIAN_SNAPSHOT_URI=${{ needs.info.outputs.BASE_DEBIAN_SNAPSHOT_URI }}
+        BASE_DEBIAN_UNHOLD_PKGS=${{ needs.info.outputs.BASE_DEBIAN_UNHOLD_PKGS }}
         FFMPEG_DATE=${{ needs.info.outputs.ffmpeg-date }}
         FFMPEG_VERSION=${{ needs.info.outputs.ffmpeg-version }}
         YTDLP_DATE=${{ fromJSON(needs.info.outputs.ytdlp-latest-release).tag.name }}

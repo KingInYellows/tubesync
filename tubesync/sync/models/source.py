@@ -1,18 +1,22 @@
 import os
 import re
 import uuid
+
 from collections import deque as queue
 from pathlib import Path
 from typing import ClassVar
+
 from django import db
 from django.conf import settings
 from django.core.validators import RegexValidator
 from django.utils import timezone
 from django.utils.text import slugify
 from django.utils.translation import gettext_lazy as _
+
 from yt_dlp import DownloadError
+
 from ..choices import (Val,
-    SponsorBlock_Category, YouTube_SourceType, IndexSchedule,
+    AudioTrack, SponsorBlock_Category, YouTube_SourceType, IndexSchedule,
     CapChoices, Fallback, FileExtension, FilterSeconds,
     SourceResolution, SourceResolutionInteger,
     YouTube_VideoCodec, YouTube_AudioCodec,
@@ -24,12 +28,10 @@ from ..youtube import (
     get_image_urls as get_youtube_image_urls,
     merge_image_thumbnails,
 )
+
 from ._migrations import media_file_storage
 from ._private import _srctype_dict
-
-
-def _has_index_metadata_value(value):
-    return bool(value) or value in (0, False,)
+from .source__tasks import get_feed
 
 
 def share_queue_room(room, tabs):
@@ -267,6 +269,21 @@ class Source(db.models.Model):
         _('prefer hdr'),
         default=False,
         help_text=_('Where possible, prefer HDR media for this source'),
+    )
+    audio_track = db.models.CharField(
+        _('audio track'),
+        max_length=1,
+        db_index=True,
+        choices=AudioTrack.choices,
+        default=AudioTrack.ORIGINAL,
+        help_text=_(
+            'Which audio track to download when the source publishes more than one. '
+            '"Original audio" is the track in the language the video was actually '
+            'recorded in. "Publisher\'s default audio" is whichever track the uploader '
+            'set as the default for viewers, which for many channels is an automatic '
+            'dubbed translation. This setting has no effect when a video only offers a '
+            'single audio track.'
+        ),
     )
     fallback = db.models.CharField(
         _('fallback'),
@@ -518,7 +535,8 @@ class Source(db.models.Model):
         ac = self.source_acodec
         f = ' 60FPS' if self.is_video and self.prefer_60fps else ''
         h = ' HDR' if self.is_video and self.prefer_hdr else ''
-        return f'{self.source_resolution} (video:{vc}, audio:{ac}){f}{h}'.strip()
+        a = '' if self.audio_track == Val(AudioTrack.ORIGINAL) else ' DEFAULT-AUDIO'
+        return f'{self.source_resolution} (video:{vc}, audio:{ac}){f}{h}{a}'.strip()
 
     @property
     def directory_path(self):
@@ -563,7 +581,6 @@ class Source(db.models.Model):
             if avatar_url and banner_url and thumbnail_url:
                 break
         return avatar_url, banner_url, thumbnail_url
-
 
     def directory_exists(self):
         return (os.path.isdir(self.directory_path) and
@@ -642,6 +659,9 @@ class Source(db.models.Model):
             return True
         return bool(re.search(self.filter_text, media_item_title))
 
+    def get_feed(self, /):
+        return get_feed(self.key, self.url, self.is_playlist)
+
     def get_index(self, url_type, /):
         indexer = self.INDEXERS.get(self.source_type, None)
         if not callable(indexer):
@@ -662,6 +682,10 @@ class Source(db.models.Model):
             if not isinstance(response, dict):
                 return entries
             entries = response.pop('entries', list())
+
+            def _has_index_metadata_value(value):
+                return bool(value) or value in (0, False,)
+
             default_site = self.videos.model._meta.get_field('site').get_default()
             site = response.get('extractor_key') or default_site
             metadata, _ = self.videos.filter(
@@ -676,13 +700,15 @@ class Source(db.models.Model):
                 previous.get('thumbnails'),
                 response.get('thumbnails'),
             )
+    
             for key, value in previous.items():
                 if 'thumbnails' == key:
                     continue
-                if (
+                write_to_key = (
                     _has_index_metadata_value(value) and
                     not _has_index_metadata_value(response.get(key))
-                ):
+                )
+                if write_to_key:
                     response[key] = value
             update_fields = {'retrieved', 'value'}
             if site and site not in (metadata.site, default_site):
@@ -694,28 +720,38 @@ class Source(db.models.Model):
         return entries
 
     def index_media(self):
-        '''
-            Index the media source returning a queue of media metadata as dicts.
-        '''
-        entries = queue(list(), getattr(settings, 'MAX_ENTRIES_PROCESSING', 0) or None)
+        """
+        Index the media source returning a queue of media metadata as dicts and a set of media keys.
+        """
+        entries = queue(maxlen=getattr(settings, 'MAX_ENTRIES_PROCESSING', 0) or None)
+        seen_keys = set()
+        def register_key(item):
+            key = item.get(self.key_field, None)
+            if key is not None:
+                seen_keys.add(key)
+            return item
+
+        videos = None
         if self.index_videos:
             videos = self.get_index('videos')
-            entries.extend(reversed(videos))
+            entries.extend(map(register_key, reversed(videos)))
 
         # Playlists do something different that I have yet to figure out
-        # ruff: ignore[SIM102]
         if not self.is_playlist:
+            streams = None
             if self.index_streams:
                 streams = self.get_index('streams')
                 if entries.maxlen is None or 0 == len(entries):
-                    entries.extend(reversed(streams))
+                    entries.extend(map(register_key, reversed(streams)))
                 else:
                     # share the queue between streams and videos
                     allowed_streams = max(
                         entries.maxlen // 2,
                         entries.maxlen - len(entries),
                     )
-                    entries.extend(reversed(streams[: allowed_streams]))
+                    streams_seen = tuple(map(register_key, streams))[: allowed_streams]
+                    entries.extend(reversed(streams_seen))
+
             # Fork change (MED-815): the shorts tab. With a bounded queue,
             # the room is shared out across every enabled tab together
             # (share_queue_room), so adding Shorts never pushes a tab's
@@ -723,17 +759,18 @@ class Source(db.models.Model):
             if self.indexes_shorts():
                 shorts = self.get_index('shorts')
                 if entries.maxlen is None:
-                    entries.extend(reversed(shorts))
+                    entries.extend(map(register_key, reversed(shorts)))
                 else:
+                    for _ in map(register_key, shorts):
+                        pass
                     tabs = []
-                    if self.index_videos:
+                    if videos is not None:
                         tabs.append(videos)
-                    if self.index_streams:
+                    if streams is not None:
                         tabs.append(streams)
                     tabs.append(shorts)
                     entries.clear()
                     for tab, room in zip(tabs, share_queue_room(entries.maxlen, tabs)):
                         entries.extend(reversed(tab[: room]))
 
-        return entries
-
+        return entries, seen_keys

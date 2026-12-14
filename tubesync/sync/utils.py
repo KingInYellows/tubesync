@@ -166,7 +166,7 @@ def _url_keys(arg_dict, filter_func):
 
 # ruff: disable[SIM118]
 # expects a dictionary where the value at key is a:
-# list of dictionaries 
+# list of dictionaries
 def _drop_url_keys(arg_dict, key, filter_func):
     def _del_url_keys(_arg_dict):
         for url_key, remove in _url_keys(_arg_dict, filter_func).items():
@@ -282,7 +282,7 @@ def filter_response(arg_dict, copy_arg=False):
                     _drop_url_keys(lang_codes, lang_code, drop_subtitles_url)
                     condense_exts(lang_codes, lang_code)
     # end of subtitles cleanup }}}
- 
+
     # beginning of heatmap cleanup {{{
     for key in ('heatmap',):
         if key in response_dict.keys():
@@ -290,6 +290,8 @@ def filter_response(arg_dict, copy_arg=False):
     # end of heatmap cleanup }}}
 
     return response_dict
+
+
 # ruff: enable[SIM118]
 
 
@@ -347,6 +349,10 @@ def parse_media_format(format_dict):
         'asr': format_dict.get('asr', 0),
         'is_60fps': fps > 50,
         'is_hdr': 'HDR' in format_dict.get('format', '').upper(),
+        # yt-dlp appends "(original)" / "(default)" to format_note for videos
+        # that publish more than one audio track
+        'is_original': '(original)' in format_dict.get('format_note', ''),
+        'is_default': '(default)' in format_dict.get('format_note', ''),
         'is_hls': is_hls,
         'is_dash': is_dash,
     }

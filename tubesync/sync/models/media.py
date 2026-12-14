@@ -44,10 +44,12 @@ from ..choices import (
 from ._migrations import (
     media_file_storage, get_media_thumb_path, get_media_file_path,
 )
+from ..thumb_key import MediaThumbFieldFile
 from ._private import _srctype_dict, _nfo_element
 from .media__tasks import (
     copy_thumbnail, download_checklist, download_finished,
-    failed_format, refresh_formats, wait_for_premiere, write_nfo_file,
+    download_thumbnails, failed_format, refresh_formats,
+    wait_for_premiere, write_nfo_file,
 )
 from .source import Source
 
@@ -771,7 +773,6 @@ class Media(models.Model):
             'uploader': self.uploader,
         }
 
-
     @property
     def has_metadata(self):
         result = self.metadata is not None
@@ -780,13 +781,11 @@ class Media(models.Model):
         value = self.get_metadata_first_value(('id', 'display_id', 'channel_id', 'uploader_id',))
         return value is not None
 
-
     def metadata_clear(self, /, *, save=False):
         self.metadata = None
         setattr(self, '_cached_metadata_dict', None)
         if save:
             self.save()
-
 
     def metadata_dumps(self, arg_dict=None):
         fallback = dict()
@@ -800,11 +799,9 @@ class Media(models.Model):
             cls=JSONEncoder,
         )
 
-
     def metadata_loads(self, arg_str='{}'):
         data = json.loads(arg_str) or self.loaded_metadata
         return data
-
 
     @atomic(durable=False)
     def ingest_metadata(self, data):
@@ -824,7 +821,6 @@ class Media(models.Model):
         )
         setattr(self, '_cached_metadata_dict', None)
         return md.ingest_metadata(data)
-
 
     def save_to_metadata(self, key, value, /):
         self.save_dict_to_metadata({key: value})
@@ -856,7 +852,6 @@ class Media(models.Model):
             self.metadata = self.metadata_dumps(arg_dict=migrated)
             self.save()
         log.debug(f'Saved to metadata: {self.key} / {self.uuid}: keys={sorted(updates)}')
-
 
     @property
     def reduce_data(self):
@@ -906,7 +901,6 @@ class Media(models.Model):
                     return filtered_data
             return data
 
-
     @property
     def loaded_metadata(self):
         cached = getattr(self, '_cached_metadata_dict', None)
@@ -930,7 +924,6 @@ class Media(models.Model):
         # ruff: ignore[BLE001]
         except Exception:
             return {}
-
 
     @property
     def url(self):
@@ -1368,10 +1361,12 @@ class Media(models.Model):
         if task:
             # Avoid the circular import `ImportError` from using this at the top of the file.
             from ..tasks import get_media_download_task
+
             def running(arg_task, /):
                 if hasattr(arg_task, 'locked_by_pid_running'):
                     return arg_task.locked_by_pid_running()
                 return get_media_download_task(str(self.pk))
+
             if running(task):
                 return Val(MediaState.DOWNLOADING)
             elif task.has_error():
@@ -1854,8 +1849,9 @@ class Media(models.Model):
 Media.copy_thumbnail = copy_thumbnail
 Media.download_checklist = download_checklist
 Media.download_finished = download_finished
+Media.download_thumbnails = download_thumbnails
 Media.failed_format = failed_format
 Media.refresh_formats = refresh_formats
 Media.wait_for_premiere = wait_for_premiere
 Media.write_nfo_file = write_nfo_file
-
+Media._meta.get_field('thumb').attr_class = MediaThumbFieldFile

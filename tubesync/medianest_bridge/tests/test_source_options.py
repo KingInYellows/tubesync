@@ -473,25 +473,30 @@ class IndexShortsTestCase(ConfigDirMixin, BridgeTestCase):
             return [{'id': f'{url_type}-1'}]
 
         with patch.object(Source, 'get_index', fake_get_index):
-            entries = list(source.index_media())
+            entries, seen_keys = source.index_media()
+            entries = list(entries)
             self.assertEqual(calls, ['videos'])
             self.assertEqual(len(entries), 1)
+            self.assertEqual(seen_keys, {'videos-1'})
             calls.clear()
             source_options.set_include_shorts(source.pk, True)
-            entries = list(source.index_media())
+            entries, seen_keys = source.index_media()
+            entries = list(entries)
             self.assertEqual(calls, ['videos', 'shorts'])
             self.assertEqual(len(entries), 2)
+            self.assertEqual(seen_keys, {'videos-1', 'shorts-1'})
 
     @override_settings(MAX_ENTRIES_PROCESSING=100)
     def test_a_bounded_queue_keeps_a_share_of_every_tab(self):
         source = make_source(index_streams=True)
         source_options.set_include_shorts(source.pk, True)
 
-        def fake_get_index(self, url_type):
+        def fake_get_index_bounded(self, url_type):
             return [{'id': f'{url_type}-{n}'} for n in range(200)]
 
-        with patch.object(Source, 'get_index', fake_get_index):
-            entries = list(source.index_media())
+        with patch.object(Source, 'get_index', fake_get_index_bounded):
+            entries, _ = source.index_media()
+            entries = list(entries)
         tabs = [entry['id'].split('-')[0] for entry in entries]
         self.assertEqual(len(entries), 100)
         self.assertEqual(

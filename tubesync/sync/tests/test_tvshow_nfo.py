@@ -982,7 +982,7 @@ class TasksWriteTvshowNfoTestCase(TestCase):
             'timestamp': int(timezone.now().timestamp()),
         }
         with (
-            patch.object(Source, 'index_media', return_value=deque([fake_video])),
+            patch.object(Source, 'index_media', return_value=(deque([fake_video]), {'newvid1'})),
             patch('sync.tasks.write_tvshow_nfo') as mock_write,
         ):
             index_source.call_local(str(self.source.pk))

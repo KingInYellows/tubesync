@@ -1,18 +1,25 @@
 from __future__ import annotations
 
 import datetime
+import itertools
 import subprocess
+import threading
 import time
 import uuid
+
 from functools import partial
+from pathlib import Path
+
 from huey import (
-    CancelExecution, Huey as huey_Huey,
-    signals, utils,
+    Huey as huey_Huey,
+    signals,
+    utils,
 )
 from huey.api import Task, TaskLock
 from huey.exceptions import TaskLockedException
 from huey.storage import SqliteStorage as huey_SqliteStorage
-from pathlib import Path
+
+from .batched import batched
 from .timestamp import datetime_to_timestamp, timestamp_to_datetime
 from .utils import get_usable_cpu_count
 
@@ -26,7 +33,9 @@ def _set_acquired(self, value=True):
         return False
     else:
         return True
-#TaskLock._set_acquired = _set_acquired
+
+
+# TaskLock._set_acquired = _set_acquired
 TaskLock.acquired = property(
     TaskLock.is_locked,
     _set_acquired,
@@ -46,7 +55,6 @@ class SqliteStorage(huey_SqliteStorage):
         conn.execute(f'PRAGMA auto_vacuum = {self.auto_vacuum}')
         conn.execute('PRAGMA foreign_keys = ON')
         conn.execute(f'PRAGMA journal_size_limit = {self.journal_size_limit}')
-        conn.execute('PRAGMA user_version = 1')
         conn.execute(f'PRAGMA wal_autocheckpoint={self.wal_autocheckpoint}')
         # copied from huey_SqliteHuey to use EXTRA or NORMAL
         # instead of FULL or OFF
@@ -55,36 +63,146 @@ class SqliteStorage(huey_SqliteStorage):
         conn.execute(f'PRAGMA incremental_vacuum({self.vacuum_pages})')
         return conn
 
+    def _table_exists(self, curs, name):
+        curs.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (name,),
+        )
+        return curs.fetchone() is not None
+
     def initialize_schema(self):
+        table_kv = """
+            CREATE TABLE IF NOT EXISTS kv (
+                queue TEXT NOT NULL,
+                key TEXT NOT NULL,
+                value BLOB NOT NULL,
+                result_bool INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (queue, key),
+                CHECK (updated_at >= created_at)
+            )
+        """
+
+        trigger_kv_updated_at = """
+            CREATE TRIGGER IF NOT EXISTS trg_kv_updated_at
+            AFTER UPDATE OF value ON kv
+            FOR EACH ROW
+            BEGIN
+                UPDATE kv
+                SET updated_at = MAX(CURRENT_TIMESTAMP, NEW.created_at)
+                WHERE queue = OLD.queue AND key = OLD.key;
+            END
+        """
+
+        with self.db(commit=True, close=True) as curs:
+            version = curs.execute('PRAGMA user_version').fetchone()[0]
+            if (
+                2 > version
+                and self._table_exists(curs, 'kv')
+                and not self._table_exists(curs, 'kv_v1')
+            ):
+                curs.execute('ALTER TABLE kv RENAME TO kv_v1')
+
+        ddl = list(self.ddl)
+        ddl[0] = table_kv
+        self.ddl = ddl
         super().initialize_schema()
+
+        with self.db(commit=True, close=True) as curs:
+            kv_info_rows = curs.execute('PRAGMA table_info(kv)').fetchall()
+            table_columns = { row[1] for row in kv_info_rows }
+            version = curs.execute('PRAGMA user_version').fetchone()[0]
+            if 2 > version:
+                if self._table_exists(curs, 'kv_v1'):
+                    curs.execute(
+                        'INSERT OR IGNORE INTO kv (queue, key, value) '
+                        'SELECT queue, key, value FROM kv_v1'
+                    )
+                    curs.execute('DROP TABLE kv_v1')
+                curs.execute('PRAGMA user_version = 2')
+                version = 2
+            elif 2 == version and 'result_bool' not in table_columns:
+                # Retry the migration
+                curs.execute('PRAGMA user_version = 1')
+                version = 1
+                curs.execute('DROP TRIGGER IF EXISTS trg_kv_updated_at')
+            if 2 == version and 'result_bool' in table_columns:
+                curs.execute(trigger_kv_updated_at)
+
+        with self.db(close=True) as curs:
+            curs.execute('PRAGMA auto_vacuum')
+            current_auto_vacuum = curs.fetchone()
         auto_vacuum_dict = {'NONE': 0, 'FULL': 1, 'INCREMENTAL': 2}
         valid = set(auto_vacuum_dict.values()) | set(auto_vacuum_dict.keys())
         assert self.auto_vacuum in valid, 'auto_vacuum was invalid'
-        current = self.sql('PRAGMA auto_vacuum', results=True)
-        expected = auto_vacuum_dict.get(self.auto_vacuum) or self.auto_vacuum
         vacuum_db = True
         try:
-            current = int(current[0][0])
-            expected = int(expected)
-        except (TypeError, ValueError,):
+            actual = int(current_auto_vacuum[0])
+            expected = int(auto_vacuum_dict.get(self.auto_vacuum) or self.auto_vacuum)
+        except (TypeError, ValueError):
             pass
         else:
-            vacuum_db = (current != expected)
+            vacuum_db = (expected != actual) or (0 == self.auto_vacuum)  # fmt: skip
         with self.db(close=True) as curs:
             curs.execute('PRAGMA wal_checkpoint(TRUNCATE)')
             if vacuum_db:
                 curs.execute(f'PRAGMA auto_vacuum = {self.auto_vacuum}')
                 curs.execute('VACUUM')
 
+    def put_data(self, key, value, is_result=False):
+        version = self.sql(query='PRAGMA user_version', results=True)[0][0]
+        if 2 > version:
+            return super().put_data(key, value, is_result)
+
+        q_str = (
+            'INSERT OR REPLACE INTO kv '
+            '(queue, result_bool, key, value) '
+            'VALUES (?, ?, ?, ?)'
+        )
+        p_tuple = (
+            self.name, int(is_result is True), key, self.to_blob(value),
+        )  # fmt: skip
+        self.sql(query=q_str, params=p_tuple, commit=True)
+
+    def expire_results(self, dt, /, *, chunk_size=100):
+        version = self.sql(query='PRAGMA user_version', results=True)[0][0]
+        if 2 > version:
+            return
+
+        utc_dt = dt.astimezone(datetime.timezone.utc)
+        sqlite_ts_str = utc_dt.strftime('%Y-%m-%d %H:%M:%S')
+        select_rows_q_str = (
+            'SELECT key FROM kv '
+            'WHERE result_bool = 1 AND queue = ? '
+            'AND updated_at < datetime(?)'
+        )
+        delete_rows_q_fmt = 'DELETE FROM kv WHERE queue = ? AND key IN ({})'
+        if not callable(batched):
+            return
+        batches = batched(
+            self.sql(
+                query=select_rows_q_str,
+                params=(self.name, sqlite_ts_str),
+                results=True,
+            ),
+            min(800, max(1, chunk_size)),
+        )
+        for batch in batches:
+            time.sleep(0.1)
+            with self.db(commit=True) as curs:
+                keys = {row[0] for row in batch}
+                curs.execute(
+                    delete_rows_q_fmt.format(', '.join('?' * len(keys))),
+                    (self.name, *keys),
+                )
+
 
 class Huey(huey_Huey):
-
-    # do not use __len__ (pending_count) for bool
-    def __bool__(self):
-        return (self._registry._registry or self._registry._periodic_tasks)
-
     def _emit(self, signal, task, *args, **kwargs):
-        kwargs['huey'] = self
+        from huey.contrib.djhuey import HUEY
+        if self is not HUEY:
+            kwargs['huey'] = self
         super()._emit(signal, task, *args, **kwargs)
 
     def create_consumer(self, **options):
@@ -93,25 +211,27 @@ class Huey(huey_Huey):
         consumer._logger = consumer._logger.getChild(suffix)
         return consumer
 
-    def reschedule(self, task_id, eta):
+    def prune_results(self, older_than_dt, /):
+        expire_func = getattr(self.storage, 'expire_results', None)
+        if callable(expire_func):
+            expire_func(older_than_dt)
+
+    @staticmethod
+    def _find(needle, haystack):
+        haystack = tuple(haystack)
+        found = [t for t in haystack if needle == t.id]
+        if found:
+            return found
+        return False
+
+    def reschedule(self, /, task_id, eta):
         pc = self.pending_count()
-        found = [
-            t
-            for t in self.pending(100)
-            if t.id == task_id
-        ]
+
+        found = self._find(task_id, self.pending(100))
         if not found and pc > 100:
-            found = [
-                t
-                for t in self.pending()
-                if t.id == task_id
-            ]
+            found = self._find(task_id, self.pending())
         if not found:
-            found = [
-                t
-                for t in self.scheduled()
-                if t.id == task_id
-            ]
+            found = self._find(task_id, self.scheduled())
         if not found:
             return False
         for t in found:
@@ -124,6 +244,7 @@ class Huey(huey_Huey):
             t.revoke_id = f'r:{t.id}'
             try:
                 from common.models import TaskHistory
+
                 th = TaskHistory.objects.get(task_id=previous_id)
             # ruff: ignore[S110]
             except:
@@ -143,7 +264,7 @@ class Huey(huey_Huey):
             return None
         if self.utc:
             scheduled_at = task_obj.eta.replace(tzinfo=datetime.timezone.utc)
-        else: # this path is unlikely
+        else:  # this path is unlikely
             scheduled_at = timestamp_to_datetime(
                 datetime_to_timestamp(task_obj.eta, integer=False),
             ).astimezone(tz=datetime.timezone.utc)
@@ -154,33 +275,29 @@ class SqliteHuey(Huey):
     storage_class = SqliteStorage
 
 
-def CancelExecution_init(self, *args, retry=None, **kwargs):
-    self.retry = retry
-    super(CancelExecution, self).__init__(*args, **kwargs)
-CancelExecution.__init__ = CancelExecution_init
-
-
 def delay_to_eta(delay, /):
     return utils.normalize_time(delay=delay)
 
 
 def h_q_dict(q, /):
     return dict(
-        scheduled=(q.scheduled_count(), q.scheduled(),),
-        pending=(q.pending_count(), q.pending(),),
-        results=(q.result_count(), list(q.all_results().keys()),),
+        scheduled=(q.scheduled_count(), q.scheduled()),
+        pending=(q.pending_count(), q.pending()),
+        results=(q.result_count(), list(q.all_results().keys())),
     )
 
 
 def h_q_tuple(q, /):
     if isinstance(q, str):
         from django_huey import get_queue
+
         q = get_queue(q)
     return (
         q.name,
         list(q._registry._registry.keys()),
         h_q_dict(q),
     )
+
 
 def start_consumer(queue_name):
     assert isinstance(queue_name, str), type(queue_name)
@@ -192,35 +309,98 @@ def start_consumer(queue_name):
             svc_dir.is_dir(),
             (svc_dir / 'supervise').is_dir(),
             (svc_dir / 'supervise' / 'control').is_fifo(),
-        )):
+        )):  # fmt: skip
             return
     except PermissionError:
         pass
     else:
         subprocess.Popen(
-            [ '/command/s6-svc', '-U', str(svc_dir) ],
+            ['/command/s6-svc', '-U', str(svc_dir)],
             stdout=-1, stderr=-1, start_new_session=True,
+        )  # fmt: skip
+
+
+def requeue_ready_tasks() -> set[str]:
+    """Re-schedules unstarted READY django.tasks shims, filtering result keys before deserializing."""
+    from django.tasks.base import TaskResultStatus
+    from huey.contrib.djhuey import tasks_backend
+
+    HUEY = tasks_backend.HUEY
+    prefix = tasks_backend.KEY % ''
+    shim = tasks_backend._shim
+    in_flight_ids = {t.id for t in itertools.chain(HUEY.pending(), HUEY.scheduled())}
+    candidate_keys = {
+        key
+        for key in HUEY.all_results()
+        if key.startswith(prefix) and key.removeprefix(prefix) not in in_flight_ids
+    }
+
+    requeued: set[str] = set()
+
+    for result_key in candidate_keys:
+        data = HUEY.get(key=result_key, peek=True)
+        if not isinstance(data, dict) or TaskResultStatus.READY != data.get('status'):
+            continue
+
+        task_id = data.get('id')
+        task_path = data.get('task_path')
+        if not task_id or not task_path:
+            continue
+
+        run_after = data.get('run_after', None)
+        if isinstance(run_after, str):
+            run_after = datetime.datetime.fromisoformat(run_after)
+
+        kwargs = dict()
+        kwargs['id'] = task_id
+        kwargs['eta'] = run_after
+        if kwargs['eta'] is None:
+            kwargs['delay'] = 1
+        else:
+            kwargs['delay'] = None
+
+        kwargs['retries'] = data.get('retries', None)
+        kwargs['retry_delay'] = data.get('retry_delay', None)
+        kwargs['retry_backoff'] = data.get('retry_backoff', None)
+        kwargs['priority'] = data.get('priority', None)
+        kwargs['expires'] = data.get('expires', None)
+        kwargs['timeout'] = data.get('timeout', None)
+
+        msg = shim.s(
+            task_path,
+            tuple(data.get('args', ())),
+            dict(data.get('kwargs', {})),
+            **kwargs,
         )
 
+        HUEY.add_schedule(msg)
+        requeued.add(task_id)
+
+    return requeued
+
+
 def h_q_reset_maint_func(queue, /, exception=None, status=None):
-        if status is None:
-            return
-        elif 'started' == status:
-            start_consumer(queue.name)
-        elif 'exception' == status and exception is not None:
-            # log, but do not raise an exception
-            from huey.api import logger
-            logger.error(
-                f'{queue.name}: maintenance function exception: {exception}'
-            )
-            return
-        return True
+    if status is None:
+        return
+    elif 'started' == status:
+        start_consumer(queue.name)
+    elif 'exception' == status and exception is not None:
+        # log, but do not raise an exception
+        from huey.api import logger
+        logger.error(
+            f'{queue.name}: maintenance function exception: {exception}'
+        )
+        return
+    return True
+
 
 # Configuration convenience helpers
+
 
 def h_q_reset_tasks(q, /, *, maint_func=None):
     if isinstance(q, str):
         from django_huey import get_queue
+
         q = get_queue(q)
     # revoke to prevent pending tasks from executing
     for t in q._registry._registry.values():
@@ -229,6 +409,7 @@ def h_q_reset_tasks(q, /, *, maint_func=None):
     q.storage.flush_schedule()
     # clear pending tasks
     q.storage.flush_queue()
+
     # run the maintenance function
     def default_maint_func(queue, /, exception=None, status=None):
         if status is None:
@@ -241,6 +422,7 @@ def h_q_reset_tasks(q, /, *, maint_func=None):
             )
             return
         return True
+
     maint_result = None
     if maint_func is None:
         maint_func = default_maint_func
@@ -260,10 +442,8 @@ def h_q_reset_tasks(q, /, *, maint_func=None):
 
 
 def sqlite_tasks(key, /, prefix=None, thread=None, workers=None, *, tasks_dir=None):
-    name_fmt = 'huey_{}'
-    if prefix:
-        name_fmt = f'huey_{prefix}_' + '{}'
-    name = name_fmt.format(key)
+    name = f"huey{('_' + prefix) if prefix else ''}_{key}"
+    tasks_dir = tasks_dir or '/config/tasks'
     thread = thread is True
     try:
         workers = int(workers)
@@ -283,16 +463,16 @@ def sqlite_tasks(key, /, prefix=None, thread=None, workers=None, *, tasks_dir=No
         utc=True,
         compression=True,
         connection=dict(
-            filename=str(Path(tasks_dir or '/config/tasks') / f'{name}.db'),
+            filename=str(Path(tasks_dir) / f'{name}.db'),
             fsync=True,
-            isolation_level='IMMEDIATE', # _create_connection sets this to None
+            isolation_level='IMMEDIATE',  # _create_connection sets this to None
             strict_fifo=True,
             timeout=60,
         ),
         consumer=dict(
             workers=workers if thread else 1,
             worker_type='thread' if thread else 'process',
-            max_delay=20.0,
+            max_delay=29.0,
             max_tasks=10_000,
             check_worker_health=True,
             health_check_interval=30.0,
@@ -307,6 +487,7 @@ def sqlite_tasks(key, /, prefix=None, thread=None, workers=None, *, tasks_dir=No
         ),
     )
 
+
 # Signal handlers shared between queues
 
 def on_executing_remove_duplicates(signal_name, task_obj, exception_obj=None, /, *, huey=None):
@@ -314,12 +495,13 @@ def on_executing_remove_duplicates(signal_name, task_obj, exception_obj=None, /,
         return
     assert exception_obj is None
     assert huey is not None
-    assert hasattr(huey, 'pending') and callable(huey.pending)
-    assert hasattr(huey, 'revoke_by_id') and callable(huey.revoke_by_id)
-    assert hasattr(huey, 'scheduled') and callable(huey.scheduled)
+    assert callable(getattr(huey, 'pending', None))
+    assert callable(getattr(huey, 'revoke_by_id', None))
+    assert callable(getattr(huey, 'scheduled', None))
     assert signals.SIGNAL_EXECUTING == signal_name
 
     from common.models import TaskHistory
+
     try:
         th = TaskHistory.objects.get(task_id=str(task_obj.id))
     except TaskHistory.DoesNotExist:
@@ -352,13 +534,15 @@ def on_executing_remove_duplicates(signal_name, task_obj, exception_obj=None, /,
     for task_id in waiting_id_generator(queue=huey, task_obj=task_obj):
         huey.revoke_by_id(task_id, revoke_once=True)
 
+
 def on_interrupted(signal_name, task_obj, exception_obj=None, /, *, huey=None):
     if signals.SIGNAL_INTERRUPTED != signal_name:
         return
     assert exception_obj is None
     assert huey is not None
-    assert hasattr(huey, 'enqueue') and callable(huey.enqueue)
+    assert callable(getattr(huey, 'enqueue', None))
     huey.enqueue(task_obj)
+
 
 storage_key_prefix = 'task_history:'
 
@@ -375,8 +559,9 @@ def historical_task(signal_name, task_obj, exception_obj=None, /, *, huey=None):
     signal_time = time.monotonic()
     signal_dt = datetime.datetime.now(datetime.timezone.utc)
     assert huey is not None
-    assert hasattr(huey, 'get') and callable(huey.get)
-    assert hasattr(huey, 'put') and callable(huey.put)
+    assert callable(getattr(huey, 'delete', None))
+    assert callable(getattr(huey, 'get', None))
+    assert callable(getattr(huey, 'put_result', None))
 
     from django import db
     from common.logger import log
@@ -387,7 +572,7 @@ def historical_task(signal_name, task_obj, exception_obj=None, /, *, huey=None):
         signals.SIGNAL_ERROR,
         signals.SIGNAL_CANCELED,
         signals.SIGNAL_COMPLETE,
-    ))
+    ))  # fmt: skip
     recorded_signals = frozenset((
         signals.SIGNAL_REVOKED,
         signals.SIGNAL_EXPIRED,
@@ -395,7 +580,7 @@ def historical_task(signal_name, task_obj, exception_obj=None, /, *, huey=None):
         signals.SIGNAL_EXECUTING,
         signals.SIGNAL_RETRYING,
         signals.SIGNAL_RATE_LIMITED,
-    )) | add_to_elapsed_signals
+    )) | add_to_elapsed_signals  # fmt: skip
     storage_key = f'{storage_key_prefix}{task_obj.id}'
     task_obj_attr = '_signals_history'
 
@@ -407,7 +592,7 @@ def historical_task(signal_name, task_obj, exception_obj=None, /, *, huey=None):
             peek=True,
         ) or dict(
             created=signal_dt,
-            data=(task_obj.args, repr(task_obj.kwargs),),
+            data=(task_obj.args, repr(task_obj.kwargs)),
             elapsed=0,
             module=task_obj.__module__,
             name=task_obj.name,
@@ -420,10 +605,15 @@ def historical_task(signal_name, task_obj, exception_obj=None, /, *, huey=None):
         history[signal_name] = signal_time
     if signal_name in add_to_elapsed_signals and signals.SIGNAL_EXECUTING in history:
         history['elapsed'] += signal_time - history[signals.SIGNAL_EXECUTING]
-    if signals.SIGNAL_COMPLETE in history:
-        huey.get(key=storage_key)
+    remove_from_storage = (
+        signals.SIGNAL_COMPLETE in history or
+        signals.SIGNAL_REVOKED in history or
+        signals.SIGNAL_EXPIRED in history
+    )  # fmt: skip
+    if remove_from_storage:
+        huey.delete(key=storage_key)
     else:
-        huey.put(key=storage_key, data=history)
+        huey.put_result(key=storage_key, data=history)
     # The TaskHistory row is bookkeeping for the dashboard and the bridge.
     # A busy SQLite database must not turn it into an error on the task: a
     # signal is sent on the worker's own thread, and huey logs anything
@@ -437,7 +627,7 @@ def historical_task(signal_name, task_obj, exception_obj=None, /, *, huey=None):
         # ruff: ignore[RUF059]
         th, created = TaskHistory.objects.get_or_create(
             task_id=str(task_obj.id),
-            name=f"{task_obj.__module__}.{task_obj.name}",
+            name=f'{task_obj.__module__}.{task_obj.name}',
             queue=huey.name,
         )
         th.priority = task_obj.priority
@@ -474,10 +664,10 @@ def historical_task(signal_name, task_obj, exception_obj=None, /, *, huey=None):
                     except ValueError:
                         instance_uuid = None
                     else:
-                        for model in (Source, Media,):
+                        for model in (Source, Media):
                             try:
                                 model_instance = model.objects.get(pk=instance_uuid)
-                            except (model.DoesNotExist, ValidationError,):
+                            except (model.DoesNotExist, ValidationError):
                                 pass
                             else:
                                 if hasattr(model_instance, 'key'):
@@ -489,6 +679,8 @@ def historical_task(signal_name, task_obj, exception_obj=None, /, *, huey=None):
             scheduled_at = huey.scheduled_at_from_task(task_obj)
             if scheduled_at:
                 th.scheduled_at = scheduled_at
+        elif signal_name in (signals.SIGNAL_EXPIRED, signals.SIGNAL_REVOKED):
+            th.verbose_name = f'[{signal_name}] {th.verbose_name or th.name}'
         th.end_at = signal_dt
         th.elapsed = history['elapsed']
         # TaskHistory.save retries a locked database (upstream's
@@ -516,9 +708,12 @@ def historical_task(signal_name, task_obj, exception_obj=None, /, *, huey=None):
 
 # Registration of shared signal handlers
 
+
 def register_huey_signals():
     from django import db
+    from django.conf import settings
     from django_huey import DJANGO_HUEY, get_queue, pre_execute, post_execute, signal
+
     def close_db(task, task_value=None, exception=None, /, *, huey=None):
         assert huey is not None
         assert hasattr(huey, 'immediate')
@@ -530,23 +725,21 @@ def register_huey_signals():
             return
         db.close_old_connections()
 
-    for qn in DJANGO_HUEY.get('queues', dict()):
+    def prune_queue_storage(qn, days):
+        # clean up old history and results from storage
         q = get_queue(qn)
 
-        # hooks to clean up database connections at task boundaries
-        pre_execute(queue=qn, name='close_db')(partial(close_db, huey=q))
-        post_execute(queue=qn, name='close_db')(partial(close_db, huey=q))
-
-        # signals for tracking / maintenance of tasks
-        signal(signals.SIGNAL_INTERRUPTED, queue=qn)(on_interrupted)
-        signal(queue=qn)(historical_task)
-        signal(signals.SIGNAL_EXECUTING, queue=qn)(on_executing_remove_duplicates)
-
-        # clean up old history and results from storage
         now_time = time.monotonic()
         now_dt = datetime.datetime.now(datetime.timezone.utc)
-        # ruff: ignore[SIM118]
-        for key in q.all_results().keys():
+
+        # use the new batched deletion and results expiration support first
+        prune_func = getattr(q, 'prune_results', None)
+        if callable(prune_func):
+            delta = now_dt - datetime.timedelta(days=days)
+            prune_func(delta)
+
+        # still try the old routine (it should have little work left)
+        for key in q.all_results():
             if not key.startswith(storage_key_prefix):
                 continue
             history = q.get(peek=True, key=key)
@@ -555,7 +748,7 @@ def register_huey_signals():
             if 'created' not in history:
                 # Set an incorrect created time to ensure eventual removal.
                 history['created'] = now_dt
-                q.put(key=key, data=history)
+                q.put_result(key=key, data=history)
                 # Attempt to calculate an accurate age.
                 # This doesn't work all the time,
                 # so the created datetime is the fail-safe case.
@@ -565,10 +758,46 @@ def register_huey_signals():
                 )
             else:
                 age = now_dt - history['created']
-            if age > datetime.timedelta(days=7):
-                result_key = key[len(storage_key_prefix) :]
-                q.get(peek=False, key=result_key)
-                q.get(peek=False, key=key)
+            if age > datetime.timedelta(days=days):
+                result_key = key.removeprefix(storage_key_prefix)
+                # remove task results from storage
+                q.delete(key=result_key)
+                # remove revoked flag from storage
+                q.restore_by_id(id=result_key)
+                # remove task history metadata from storage
+                q.delete(key=key)
+
+    def _create_cleanup_worker(qn, days):
+        def _target():
+            try:
+                prune_queue_storage(qn, days)
+            # ruff: ignore[BLE001]
+            except Exception:
+                from common.logger import log
+                log.exception(f'Cleanup of {qn=} failed.')
+        # The pruning is happening in a huey consumer worker;
+        # short running tasks won't start these threads.
+        worker = threading.Thread(target=_target, daemon=True)
+        worker.queue_name = qn
+        return worker
+
+    days_to_keep = getattr(settings, 'COMPLETED_TASKS_DAYS_TO_KEEP', 14)
+    queues = { qn: get_queue(qn) for qn in DJANGO_HUEY.get('queues', dict()) }
+    threads = set()
+    for qn, q in queues.items():
+        # hooks to clean up database connections at task boundaries
+        pre_execute(queue=qn, name='close_db')(partial(close_db, huey=q))
+        post_execute(queue=qn, name='close_db')(partial(close_db, huey=q))
+
+        # signals for tracking / maintenance of tasks
+        signal(signals.SIGNAL_INTERRUPTED, queue=qn)(on_interrupted)
+        signal(queue=qn)(historical_task)
+        signal(signals.SIGNAL_EXECUTING, queue=qn)(on_executing_remove_duplicates)
+
+        # add the thread to prune the queue storage
+        threads.add(_create_cleanup_worker(qn, days_to_keep))
+
+    return threads
 
 
 class BackoffAlgorithm:
@@ -589,9 +818,11 @@ class BackoffAlgorithm:
         """
         Merges a BackoffAlgorithm subclass into the base class registry.
         """
-        algorithm_key = issubclass(algorithm, cls) and getattr(algorithm, 'key', cls.key)
+        algorithm_key = (
+            issubclass(algorithm, cls) and getattr(algorithm, 'key', cls.key)
+        )
         if algorithm_key:
-            cls._registry.update({ algorithm_key: algorithm })
+            cls._registry.update({algorithm_key: algorithm})
             return algorithm_key
 
 
@@ -601,7 +832,7 @@ class DjangoBackgroundTasksBackoff(BackoffAlgorithm):
     @staticmethod
     def calculate(attempt: int) -> int:
         # The exact formula used by django-background-tasks
-        return 5 + (attempt ** 4)
+        return 5 + (attempt ** 4)  # fmt: skip
 
 
 class AttemptsTask(Task):
@@ -609,33 +840,53 @@ class AttemptsTask(Task):
     A Task base class that relies entirely on Task for defaults.
     Resolves algorithms using string keys mapped onto the BackoffAlgorithm base class.
     """
+
     backoff_base_class = BackoffAlgorithm
 
     def __init__(self, *args, backoff_class=None, **kwargs):
+        attr_backoff_class = getattr(self, 'backoff_class', None)
+        default_retry_backoff = getattr(self, 'default_retry_backoff', 0)
+        self_retry_backoff = getattr(self, 'retry_backoff', default_retry_backoff)
         super().__init__(*args, **kwargs)
 
-        self.backoff_class = backoff_class or self.backoff_class
+        # Used type to set backoff_class already?
+        # Otherwise, use the argument.
+        self.backoff_class = backoff_class or attr_backoff_class
         if self.backoff_class:
             # Register directly onto the algorithm base class
             self._backoff_key = self.backoff_base_class.register(self.backoff_class)
 
         algo_key = getattr(self, '_backoff_key', None)
         retry_backoff = kwargs.get('retry_backoff', None)
-        if retry_backoff is None and not self.default_retry_backoff and algo_key:
-            self.retry_backoff = 1
+        # We had a backoff_class and registered it.
+        # No retry_backoff was specified.
+        # The default retry backoff (zero) was assigned.
+        set_retry_backoff = (
+            algo_key and
+            retry_backoff is None and
+            self_retry_backoff == default_retry_backoff and
+            self.retry_backoff == self.default_retry_backoff
+        )  # fmt: skip
+        if set_retry_backoff:
+            self.retry_backoff = 1.15
 
     @property
     def retry_delay(self) -> int:
         attempt = getattr(self, '_custom_attempt_counter', 1)
         initial_delay = getattr(self, '_initial_retry_delay', 0)
+        retry_backoff = getattr(self, 'retry_backoff', None)
 
         algo_key = getattr(self, '_backoff_key', None)
         algo_class = self.backoff_base_class.lookup(algo_key)
 
-        if self.retry_backoff is None or 0 == self.retry_backoff:
+        if retry_backoff is None or 0 == retry_backoff:
             current_delay = getattr(self, '_retry_delay', initial_delay)
             return current_delay
-        elif algo_class and issubclass(algo_class, self.backoff_base_class):
+        elif algo_class and callable(getattr(algo_class, 'calculate', None)):
+            # Always exceed the initial delay value
+            while algo_class.calculate(attempt) <= initial_delay:
+                attempt += 1
+            self._custom_attempt_counter = attempt
             return algo_class.calculate(attempt)
 
         # Fallback Mode: Exponential math using Task-resolved defaults
@@ -651,4 +902,3 @@ class AttemptsTask(Task):
         else:
             self._custom_attempt_counter = 1 + current_state
         self._retry_delay = value
-

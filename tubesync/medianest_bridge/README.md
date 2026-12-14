@@ -60,7 +60,7 @@ signal-driven task scheduling.
 
 ## Fork delta
 
-Twenty-two upstream files are touched at twenty points (`settings.py` twice; point 13 spans two files, point 16 three), fifteen of the twenty minimal; the fork also owns `.github/workflows/medianest-bridge-release.yaml`, `.github/workflows/medianest-bridge-refresh.yaml`, `.github/workflows/medianest-bridge-github-release.yaml` and a job-level `bridge-v*` guard in the inherited `.github/workflows/release.yaml`:
+Twenty-three upstream files are touched at twenty-two points (`settings.py` three times; point 13 spans two files, point 14 two, point 16 three), sixteen of the twenty-two minimal; the fork also owns `.github/workflows/medianest-bridge-release.yaml`, `.github/workflows/medianest-bridge-refresh.yaml`, `.github/workflows/medianest-bridge-github-release.yaml` and a job-level `bridge-v*` guard in the inherited `.github/workflows/release.yml`:
 
 1. `tubesync/tubesync/settings.py` -- `INSTALLED_APPS += 'medianest_bridge'`.
 2. `tubesync/tubesync/urls.py` -- one `include('medianest_bridge.urls')` at
@@ -186,7 +186,9 @@ Twenty-two upstream files are touched at twenty points (`settings.py` twice; poi
    `published` timezone-aware only when it is set (it is nullable), and
    `migrate_to_metadata()` cancels and retries, instead of migrating and
    deleting, an index row whose batch `index_source()` has not written
-   yet.
+   yet. Since upstream `v0.19.4` (ADR-0004), `schedule_indexing()` also
+   gates `scan_feed` behind `settings.ENABLE_FEED_SCAN`
+   (`TUBESYNC_ENABLE_FEED_SCAN`, default `false`).
 11. `healthcheck.py` (MED-623, see `docs/adr-0001-stale-ytdlp-guard.md`)
    -- upstream's Docker HEALTHCHECK stops the `huey-net-limited`
    (download) consumer as soon as the bundled yt-dlp is older than the
@@ -225,13 +227,14 @@ Twenty-two upstream files are touched at twenty points (`settings.py` twice; poi
    worker instead of two, because SQLite takes one writer at a time and
    that queue's tasks (such as `migrate_to_metadata` after an index)
    nearly all write.
-14. `config/root/etc/s6-overlay/s6-rc.d/hat-syslog-server/run` (MED-655)
+14. `config/root/etc/s6-overlay/s6-rc.d/hat-syslog-server/run` and `finish` (MED-655)
    -- the log viewer's database (`/config/state/hat/syslog.db`) is capped
-   at `TUBESYNC_SYSLOG_DB_HIGH_SIZE` rows (default 1,000,000), trimmed back
-   to the newest `TUBESYNC_SYSLOG_DB_LOW_SIZE` (default 250,000), and no
-   longer writes archive files unless `TUBESYNC_SYSLOG_DB_ARCHIVE=true`.
-   Upstream ran with the library defaults (10M / 1M) and archiving on,
-   which let the file pass 1.7 GB in two months.
+   at `TUBESYNC_SYSLOG_DB_HIGH_SIZE` rows (default 500,000), trimmed back
+   to the newest `TUBESYNC_SYSLOG_DB_LOW_SIZE` (default 100,000), and no
+   longer writes archive files (either during run or in `finish` on stop)
+   unless `TUBESYNC_SYSLOG_DB_ARCHIVE=true`.
+   Upstream enabled `--db-enable-archive` unconditionally, which let
+   archive files accumulate on disk.
 15. `sync/views/sources.py` (MED-657) -- `DeleteSourceView.post`'s body
    moved, unchanged, into the new `sync/source_delete.py`
    (`prepare_source_for_deletion()`); the view now calls it, so the
@@ -275,6 +278,12 @@ Twenty-two upstream files are touched at twenty points (`settings.py` twice; poi
    query has already marked the transaction for rollback, so a retry
    only raises `TransactionManagementError`), and also retries
    "database table is locked".
+21. `config/root/etc/s6-overlay/s6-rc.d/django-tasks-default/run` (`v0.19.4` sync)
+   -- defaults `WORKERS` to `1` when `TUBESYNC_DJANGO_TASKS_WORKERS` and
+   `DATABASE_CONNECTION` are both unset (SQLite 1-writer discipline,
+   MED-636); upstream's core-count scaling remains active when
+   `DATABASE_CONNECTION` is set or `TUBESYNC_DJANGO_TASKS_WORKERS` is
+   provided.
 
 `sync/tvshow_nfo.py` (Plex T2) is a new, wholly fork-owned module (like
 `medianest_bridge/` itself), not an upstream touch point -- it is not
@@ -480,9 +489,11 @@ text never contains the bearer token.
 | `MEDIANEST_BRIDGE_SOURCE_DEFAULTS` | unset (built-in profile) | JSON object of `POST /sources` field overrides, keyed by contract source type (`channel`, `playlist`) plus an optional shared `"*"` block merged under both before the per-type block wins on conflict. Read fresh per call, like every other variable here. **Unset**: both types get the built-in profile -- `write_nfo`, `copy_thumbnails`, `copy_channel_images` all `true`, `index_streams` `false`, `source_resolution` `"4320p"` (TubeSync has no "best" choice, so this caps at 8K and each video downloads at the highest resolution it offers), `fallback` `"n"` (next best resolution in any codec, so a video with no HD or no VP9 format still downloads), `sponsorblock_categories` every category except `music_offtopic` and `sub_langs` `"en"` (MED-931), and `media_format` set to `"Season {episode_yyyy}/s{episode_yyyy}e{episode_mmddnn} - {title_full_bounded} [{key}].{ext}"` (T1's date-based Plex-TV-Shows keys; a playlist is treated as its own show using the same scheme). **`{}`** (an explicitly empty top-level JSON object): the escape hatch back to plain `Source` model defaults for both types -- distinct from "unset". Any other JSON value: only `SourceForm` fields are allowed, EXCLUDING `source_type`/`key`/`name`/`directory` (the create contract itself owns those) and `target_schedule` (one fixed timestamp is meaningless as a default for every source). Boolean fields must be JSON `true`/`false`; a `media_format` whose rendered path has a `..` segment and a `filter_text` that is not a valid regular expression (both checked on the value the source form would store, so `.{ext:.0}.` or a list-typed `filter_text` cannot slip past) are rejected. Error details name the field and error code, never the configured value. Every source type must be COVERED -- either its own key is present (any value, including an explicit `{}`, which is a per-type opt-out that deliberately ignores `"*"` too) or `"*"` is present (covering both types). A type covered by neither is a configuration error, not a silent "no overrides": an operator who configures only `channel` must not get `playlist` sources created with plain defaults and no signal anything differs for that type. An unknown field, a forbidden field, an uncovered type, or a value that fails the same field-level/`run_edit_source_checks()` validation a real create applies is a configuration error -- see the `sourceDefaults` readiness component below and `POST /sources`' own 503 in that state. Never silently falls back to model defaults on an invalid value. |
 | `TUBESYNC_SQLITE_JOURNAL_MODE` | `TRUNCATE` | **Not a `medianest_bridge` setting** -- read once at start-up by `local_settings.py.container` (fork point 13, MED-636). `TRUNCATE`, `DELETE` or `WAL`, case-insensitive; anything else logs a warning and keeps `TRUNCATE`. `WAL` lets the bridge's reads continue while TubeSync writes, which stops the "database is locked" timeouts during index crawls. Convert an existing database with TubeSync stopped; see "Switching the SQLite journal mode" under Operator commands. Ignored when `DATABASE_CONNECTION` is set. |
 | `TUBESYNC_SQLITE_TIMEOUT` | `30` | **Not a `medianest_bridge` setting** -- read once at start-up by `local_settings.py.container` (fork point 13). Seconds a connection waits for SQLite's write lock before raising "database is locked"; whole numbers, clamped to 5-80 (below the 89 s nginx and 90 s gunicorn request timeouts). Anything that is not a whole number logs a warning and keeps 30. Ignored when `DATABASE_CONNECTION` is set. |
-| `TUBESYNC_SYSLOG_DB_HIGH_SIZE` | `1000000` | **Not a `medianest_bridge` setting** -- read by the `hat-syslog-server` s6 service at start-up (fork point 14, MED-655). Row count at which the log viewer's `syslog.db` deletes its oldest rows (about 360 bytes a row, so the default caps the file near 360 MB). An integer from 2 to 999999999999; anything else logs a warning and uses the default. |
-| `TUBESYNC_SYSLOG_DB_LOW_SIZE` | `250000` | **Not a `medianest_bridge` setting** -- rows kept after a trim (fork point 14). An integer from 1 to 999999999999 and below the high size; otherwise a warning and the default (or a quarter of the high size when it is not below it). |
-| `TUBESYNC_SYSLOG_DB_ARCHIVE` | `false` | **Not a `medianest_bridge` setting** -- `true` (or `1`, `yes`) writes trimmed rows to archive files next to `syslog.db`, as upstream did (fork point 14). `false`, `0`, `no` or unset keeps it off; any other value logs a warning and keeps it off. |
+| `TUBESYNC_SYSLOG_DB_HIGH_SIZE` | `500000` | **Not a `medianest_bridge` setting** -- read by `hat-syslog-server` (`run` and `finish`, fork point 14, MED-655). Row count at which the log viewer's `syslog.db` deletes its oldest rows. An integer from 2 to 999999999999; anything else logs a warning and uses the default. |
+| `TUBESYNC_SYSLOG_DB_LOW_SIZE` | `100000` | **Not a `medianest_bridge` setting** -- rows kept after a trim (fork point 14). An integer from 1 to 999999999999 and below the high size; otherwise a warning and the default (or a quarter of the high size when it is not below it). |
+| `TUBESYNC_SYSLOG_DB_ARCHIVE` | `false` | **Not a `medianest_bridge` setting** -- `true` (or `1`, `yes`) writes trimmed rows to archive files next to `syslog.db` during run and on stop (`finish`), as upstream did (fork point 14). `false`, `0`, `no` or unset keeps it off; any other value logs a warning and keeps it off. |
+| `TUBESYNC_ENABLE_FEED_SCAN` | `false` | **Not a `medianest_bridge` setting** -- read by `settings.py` (ADR-0004). `true` enables upstream's hourly YouTube Atom feed polling (`scan_feed`); `false` (default) skips it so MediaNest's `includeShorts`, `includeLivestreams`, `indexSchedule`, and `TUBESYNC_INDEX_ONLY_SKIP_METADATA` remain authoritative. |
+| `TUBESYNC_DJANGO_TASKS_WORKERS` | `1` on SQLite (`determine_cores 2` with `DATABASE_CONNECTION`) | **Not a `medianest_bridge` setting** -- read by `django-tasks-default/run` (fork point 21). Defaults to `1` worker on SQLite (MED-636) to avoid `django_tasks_db` write-lock contention; set explicitly to override. |
 | `LISTEN_HOST` | `127.0.0.1` | **Not a `medianest_bridge` setting** -- read by `gunicorn.py` to choose gunicorn's bind address. Must stay loopback (the default) for the CIDR gate's `X-Real-IP` trust to hold; see the warning behavior described just above. |
 
 None of these are registered as Django settings in `settings.py` -- the app
@@ -567,8 +578,11 @@ reads are `GET`; T3 writes are `POST`; MED-657's are `DELETE`.
   `latestVersion` when the healthcheck has seen a newer yt-dlp release;
   `queues` reports `reason: "queue_paused"` for a paused consumer
   (`"stale_ytdlp"` when the opt-in pause mode of the stale guard did
-  it); `workers` reports `reason: "worker_down"` and treats s6's `-1`
-  PID (a stopped service) as down.
+  it); `workers` monitors both the four legacy `huey-*` services and
+  the three `django-tasks-*` services (`django-tasks-default` instances,
+  `django-tasks-net-limited`, `django-tasks-huey`), treats s6's `-1` PID
+  (a stopped service) as down (`reason: "worker_down"`), and `queues`
+  checks all of them for administrative pauses.
 - `GET /meta` -- bridge version, upstream `VERSION` string (known stale
   relative to the actual checked-out commit -- see the upstream audit), and
   `upstreamCommit`.

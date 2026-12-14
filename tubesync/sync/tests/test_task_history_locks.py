@@ -43,6 +43,12 @@ class FakeHuey:
     def put(self, key, data):
         self.storage[key] = data
 
+    def put_result(self, key, data):
+        self.storage[key] = data
+
+    def delete(self, key):
+        return self.storage.pop(key, None) is not None
+
     def scheduled_at_from_task(self, task_obj):
         return None
 
@@ -173,20 +179,15 @@ class FsTasksHoldNoOuterTransactionTestCase(TransactionTestCase):
 
         self.assertEqual(renamed, [keys[0], keys[2]])
 
-    @skipUnless('sqlite' == db.connection.vendor, 'the back-off sleep is SQLite only')
-    def test_save_media_sleeps_outside_a_transaction(self):
+    @skipUnless('sqlite' == db.connection.vendor, 'the back-off sleep was SQLite only')
+    def test_save_media_does_not_sleep_inside_a_transaction(self):
         source = make_source(key='UC_save', directory='save')
         media = make_media(source, key='save1')
 
-        states = list()
+        with mock.patch.object(sync_tasks.time, 'sleep') as mock_sleep:
+            sync_tasks.save_media.call(None, str(media.pk))
 
-        def recording_sleep(seconds):
-            states.append(db.connection.in_atomic_block)
-
-        with mock.patch.object(sync_tasks.time, 'sleep', recording_sleep):
-            sync_tasks.save_media.call_local(str(media.pk))
-
-        self.assertEqual(states, [False])
+        mock_sleep.assert_not_called()
 
     def test_save_media_looks_up_and_saves_in_one_transaction(self):
         '''
@@ -211,6 +212,6 @@ class FsTasksHoldNoOuterTransactionTestCase(TransactionTestCase):
             mock.patch('sync.models.Media.save', recording_save),
             mock.patch.object(sync_tasks.time, 'sleep'),
         ):
-            sync_tasks.save_media.call_local(str(media.pk))
+            sync_tasks.save_media.call(None, str(media.pk))
 
         self.assertEqual(seen, [('get', True), ('save', True)])

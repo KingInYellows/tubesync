@@ -223,12 +223,17 @@ def _call_with_timeout(fn, *, timeout=_BLOCKING_CALL_TIMEOUT_SECONDS, executor):
         future.cancel()
         raise
 
-# The four huey consumer services this fork ships
-# (config/root/etc/s6-overlay/s6-rc.d/), matching sync/choices.py's
-# TaskQueue values via their queue-name suffix.
+# The four legacy huey consumer services plus the three django-tasks
+# consumer services introduced in upstream v0.19.4
+# (config/root/etc/s6-overlay/s6-rc.d/).
 HUEY_SERVICE_NAMES = (
     'huey-database', 'huey-filesystem', 'huey-net-limited', 'huey-network',
 )
+DJANGO_TASKS_SERVICE_NAMES = (
+    'django-tasks-default', 'django-tasks-net-limited', 'django-tasks-huey',
+)
+WORKER_SERVICE_NAMES = HUEY_SERVICE_NAMES + DJANGO_TASKS_SERVICE_NAMES
+DJANGO_TASKS_DEFAULT_INSTANCES_DIR = '/run/s6-rc/servicedirs/django-tasks-default-workers/instances'
 
 
 def _status(status, *, version=None, detail=None, reason=None, latest_version=None):
@@ -289,6 +294,29 @@ def check_database():
     return _status('healthy')
 
 
+def _svstat_field(service_path, field):
+    try:
+        return subprocess.check_output(
+            ['/command/s6-svstat', '-o', field, service_path],
+            timeout=_SUBPROCESS_TIMEOUT_SECONDS,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        return None
+
+
+def _s6_path_pid(service_path):
+    if not os.path.isdir(service_path):
+        return None
+    output = _svstat_field(service_path, 'pid')
+    if output is None:
+        return None
+    try:
+        return int(output.strip())
+    except ValueError:
+        return None
+
+
 def _s6_service_pid(service_name):
     '''
         Reproduces healthcheck.py::get_service_pid()'s exact approach
@@ -298,18 +326,16 @@ def _s6_service_pid(service_name):
         Returns an int PID, or None if the service directory doesn't
         exist, s6-svstat isn't available, or the call fails/times out.
     '''
-    path = os.path.join('/run/service', service_name)
-    if not os.path.isdir(path):
+    return _s6_path_pid(os.path.join('/run/service', service_name))
+
+
+def _s6_path_wanted_up(service_path):
+    if not os.path.isdir(service_path):
         return None
-    try:
-        output = subprocess.check_output(
-            ['/command/s6-svstat', '-o', 'pid', path],
-            timeout=_SUBPROCESS_TIMEOUT_SECONDS,
-            stderr=subprocess.DEVNULL,
-        )
-        return int(output.strip())
-    except Exception:
+    output = _svstat_field(service_path, 'wantedup')
+    if output is None:
         return None
+    return output.strip() == b'true'
 
 
 def _s6_service_wanted_up(service_name):
@@ -319,22 +345,38 @@ def _s6_service_wanted_up(service_name):
         sync/views/services.py::S6OverlayReporter's is_wanted_up field
         without importing that view-layer module into readiness.
     '''
-    path = os.path.join('/run/service', service_name)
-    if not os.path.isdir(path):
-        return None
-    try:
-        output = subprocess.check_output(
-            ['/command/s6-svstat', '-o', 'wantedup', path],
-            timeout=_SUBPROCESS_TIMEOUT_SECONDS,
-            stderr=subprocess.DEVNULL,
-        )
-        return output.strip() == b'true'
-    except Exception:
-        return None
+    return _s6_path_wanted_up(os.path.join('/run/service', service_name))
 
 
 def _s6_root_present():
     return os.path.isdir('/run/service')
+
+
+def _django_tasks_default_instance_targets():
+    if not os.path.isdir(DJANGO_TASKS_DEFAULT_INSTANCES_DIR):
+        return []
+    try:
+        entries = sorted(os.listdir(DJANGO_TASKS_DEFAULT_INSTANCES_DIR))
+    except OSError:
+        return []
+    targets = []
+    for entry in entries:
+        path = os.path.join(DJANGO_TASKS_DEFAULT_INSTANCES_DIR, entry)
+        if os.path.isdir(path):
+            targets.append((f'django-tasks-default#{entry}', path))
+    return targets
+
+
+def _worker_targets():
+    targets = []
+    for name in WORKER_SERVICE_NAMES:
+        if name == 'django-tasks-default':
+            instance_targets = _django_tasks_default_instance_targets()
+            if instance_targets:
+                targets.extend(instance_targets)
+                continue
+        targets.append((name, os.path.join('/run/service', name)))
+    return targets
 
 
 def check_workers():
@@ -344,27 +386,28 @@ def check_workers():
             detail='not running under s6-overlay (/run/service absent) -- '
                    'expected outside the container image',
         )
+    targets = _worker_targets()
     up = []
     down = []
-    for name in HUEY_SERVICE_NAMES:
-        pid = _s6_service_pid(name)
+    for label, path in targets:
+        pid = _s6_path_pid(path)
         # MED-624: only a positive PID is a running process. s6-svstat
         # prints -1 for a stopped service (e.g. after `s6-svc -D`, which is
         # how stop-queue pauses a consumer) -- and -1 is truthy, so the old
         # `if pid` test counted a stopped huey-net-limited as up. 0 and a
         # failed/timed-out call (None) are down too.
-        (up if pid is not None and pid > 0 else down).append(name)
+        (up if pid is not None and pid > 0 else down).append(label)
     if not down:
-        return _status('healthy', detail=f'{len(up)}/{len(HUEY_SERVICE_NAMES)} huey consumers running')
+        return _status('healthy', detail=f'{len(up)}/{len(targets)} task consumers running')
     if not up:
         return _status(
             'unavailable',
-            detail=f'no huey consumers running: {", ".join(down)}',
+            detail=f'no task consumers running: {", ".join(down)}',
             reason=REASON_WORKER_DOWN,
         )
     return _status(
         'degraded',
-        detail=f'{len(up)}/{len(HUEY_SERVICE_NAMES)} huey consumers running; down: {", ".join(down)}',
+        detail=f'{len(up)}/{len(targets)} task consumers running; down: {", ".join(down)}',
         reason=REASON_WORKER_DOWN,
     )
 
@@ -376,18 +419,22 @@ def check_queues():
             detail='not running under s6-overlay (/run/service absent) -- '
                    'expected outside the container image',
         )
+    targets = _worker_targets()
+    expanded_default = any(label.startswith('django-tasks-default#') for label, _ in targets)
+    if expanded_default:
+        targets = [('django-tasks-default', '/run/service/django-tasks-default'), *targets]
     paused = []
     indeterminate = []
-    for name in HUEY_SERVICE_NAMES:
-        wanted_up = _s6_service_wanted_up(name)
+    for label, path in targets:
+        wanted_up = _s6_path_wanted_up(path) if path != f'/run/service/{label}' else _s6_service_wanted_up(label)
         if wanted_up is False:
-            paused.append(name)
+            paused.append(label)
             continue
         if wanted_up is None:
-            indeterminate.append(name)
+            indeterminate.append(label)
             continue
-        if os.path.exists(os.path.join('/run/service', name, 'down')):
-            paused.append(name)
+        if os.path.exists(os.path.join(path, 'down')):
+            paused.append(label)
     if indeterminate:
         return _status(
             'unknown',

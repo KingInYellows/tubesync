@@ -8,7 +8,8 @@ from django.test import TestCase, Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from sync.choices import (
-    CapChoices, Fallback, SourceResolution, Val, YouTube_AudioCodec, YouTube_SourceType, YouTube_VideoCodec,
+    CapChoices, Fallback, IndexSchedule, SourceResolution, Val,
+    YouTube_AudioCodec, YouTube_SourceType, YouTube_VideoCodec,
 )
 from sync.models import Source, Media
 from sync.tasks import (
@@ -18,6 +19,7 @@ from sync.tasks import (
     get_model_tasks,
     index_source,
     refresh_formats,
+    schedule_indexing,
 )
 from .fixtures import all_test_metadata
 
@@ -603,7 +605,9 @@ class IndexSourceSkipsIndexOnlyFetchTestCase(TestCase):
             'ie_key': 'Youtube',
             'timestamp': int(timezone.now().timestamp()),
         }
-        with patch.object(Source, 'index_media', return_value=deque([fake_video])):
+        with patch.object(
+            Source, 'index_media', return_value=(deque([fake_video]), {'newvid1'}),
+        ):
             index_source.call_local(str(source.pk))
         return Media.objects.get(source=source, key='newvid1')
 
@@ -615,7 +619,7 @@ class IndexSourceSkipsIndexOnlyFetchTestCase(TestCase):
         )
         media = self._run_index_with_one_fake_video(source)
         self.assertFalse(get_model_tasks(str(media.pk), name='download_media_metadata').exists())
-        self.assertFalse(get_model_tasks(str(media.pk), name='download_media_image').exists())
+        self.assertFalse(get_model_tasks(str(media.pk), name='download_media_thumbnails').exists())
         # Title/duration/published still come through from the index
         # listing itself, independent of any per-item metadata fetch.
         self.assertEqual(media.title, 'New Video')
@@ -630,7 +634,7 @@ class IndexSourceSkipsIndexOnlyFetchTestCase(TestCase):
         )
         media = self._run_index_with_one_fake_video(source)
         self.assertTrue(get_model_tasks(str(media.pk), name='download_media_metadata').exists())
-        self.assertTrue(get_model_tasks(str(media.pk), name='download_media_image').exists())
+        self.assertTrue(get_model_tasks(str(media.pk), name='download_media_thumbnails').exists())
 
     @override_settings(INDEX_ONLY_SKIP_METADATA=False)
     def test_setting_disabled_restores_upstream_index_scheduling(self):
@@ -641,7 +645,48 @@ class IndexSourceSkipsIndexOnlyFetchTestCase(TestCase):
         )
         media = self._run_index_with_one_fake_video(source)
         self.assertTrue(get_model_tasks(str(media.pk), name='download_media_metadata').exists())
-        self.assertTrue(get_model_tasks(str(media.pk), name='download_media_image').exists())
+        self.assertTrue(get_model_tasks(str(media.pk), name='download_media_thumbnails').exists())
+
+
+class ScheduleIndexingFeedScanTestCase(TestCase):
+    '''
+        ADR-0004: schedule_indexing() only enqueues upstream's hourly
+        scan_feed task when settings.ENABLE_FEED_SCAN is True (default False).
+    '''
+
+    def setUp(self):
+        logging.disable(logging.CRITICAL)
+
+    def tearDown(self):
+        logging.disable(logging.NOTSET)
+
+    def _create_source(self):
+        return Source.objects.create(
+            source_type=Val(YouTube_SourceType.CHANNEL),
+            key='UC_feed_scan_test',
+            name='Feed Scan Test',
+            directory='feed_scan_test',
+            index_schedule=Val(IndexSchedule.EVERY_24_HOURS),
+            target_schedule=timezone.now() + timedelta(days=2),
+        )
+
+    def test_feed_scan_is_skipped_by_default(self):
+        self._create_source()
+        with patch('sync.tasks.scan_feed') as mock_scan_feed:
+            schedule_indexing.call_local()
+        mock_scan_feed.using.assert_not_called()
+
+    @override_settings(ENABLE_FEED_SCAN=True)
+    def test_feed_scan_enqueued_when_enabled(self):
+        source = self._create_source()
+        with patch('sync.tasks.scan_feed') as mock_scan_feed:
+            schedule_indexing.call_local()
+        mock_scan_feed.using.assert_called_once()
+        mock_scan_feed.using.return_value.enqueue.assert_called_once()
+        self.assertEqual(
+            mock_scan_feed.using.return_value.enqueue.call_args.args[0],
+            str(source.pk),
+        )
 
 
 class ManualDownloadSchedulingParityTestCase(TestCase):

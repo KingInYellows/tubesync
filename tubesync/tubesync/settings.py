@@ -11,7 +11,7 @@ CONFIG_BASE_DIR = BASE_DIR
 DOWNLOADS_BASE_DIR = BASE_DIR
 
 
-VERSION = '0.18.4'
+VERSION = '0.19.4'
 DEBUG = 'true' == getenv('TUBESYNC_DEBUG').strip().lower()
 ALLOWED_HOSTS = []
 # This is not ever meant to be a public web interface so this isn't too critical
@@ -28,6 +28,9 @@ INSTALLED_APPS = [
     'django.contrib.humanize',
     'sass_processor',
     'django_huey',
+    'django_tasks_db',
+    'huey.contrib.djhuey',
+    'huey.contrib.djhuey.stats',
     'common',
     'sync',
     'medianest_bridge',
@@ -51,6 +54,23 @@ MIDDLEWARE = [
 ROOT_URLCONF = 'tubesync.urls'
 FORCE_SCRIPT_NAME = None
 
+
+TASKS = {
+    'default': {
+        'BACKEND': 'django_tasks_db.DatabaseBackend',
+        'QUEUES': TaskQueue.values + ['default'],
+    },
+    'huey': {
+        'BACKEND': 'huey.contrib.djhuey.tasks_backend.HueyBackend',
+        'OPTIONS': {
+            'enqueue_on_commit': True,
+        },
+    },
+}
+
+# Used by TASKS 'huey' backend
+HUEY = sqlite_tasks('tasks', thread=True, workers=0)
+HUEY['consumer']['verbose'] = True if DEBUG else None
 
 DJANGO_HUEY = {
     'default': TaskQueue.LIMIT.value,
@@ -369,6 +389,13 @@ INDEX_ONLY_SKIP_METADATA = 'false' != getenv(
     'TUBESYNC_INDEX_ONLY_SKIP_METADATA', 'true',
 ).strip().lower()
 
+# Fork default (ADR-0004): disable upstream's hourly YouTube RSS feed scan
+# because channel feeds mix Shorts and livestreams and bypass MediaNest's
+# includeShorts / includeLivestreams / indexSchedule / index-only settings.
+ENABLE_FEED_SCAN = 'true' == getenv(
+    'TUBESYNC_ENABLE_FEED_SCAN', 'false',
+).strip().lower()
+
 
 VIDEO_HEIGHT_CUTOFF = 240                   # Smallest resolution in pixels permitted to download
 VIDEO_HEIGHT_IS_HD = 500                    # Height in pixels to count as 'HD'
@@ -406,17 +433,22 @@ YOUTUBE_DEFAULTS = {
         'youtubepot-bgutilhttp': {
             'base_url': ['http://127.0.0.1:4416'],
         },
+        'youtubepot-bgutilscript': {
+            'server_home': ['/app/bgutil-ytdlp-pot-provider/server'],
+        },
     },
     'postprocessor_args': {
         'videoremuxer+ffmpeg': ['-bsf:v', 'setts=pts=DTS'],
-        'merger+ffmpeg': ['-fflags', '+genpts'],
+        'merger+ffmpeg': ['-bsf', 'setts=ts=TS-STARTPTS'],
     },
     'js_runtimes': {
         'deno': {'path': None,},
+        'node': {'path': '/usr/bin',},
         'quickjs': {'path': None,},
     },
 }
 COOKIES_FILE = CONFIG_BASE_DIR / 'cookies.txt'
+AGE_RESTRICTED_COOKIES_FILE = CONFIG_BASE_DIR / 'cookies-age-restricted.txt'
 YOUTUBE_INFO_SLEEP_REQUESTS = 1
 
 
@@ -448,9 +480,10 @@ SAVE_MEDIA_AFTER_BULK_ACTION = False
 # You have been warned!
 
 try:
-    from .local_settings import * # noqa
+    from .local_settings import *
 except ImportError as e:
     import sys
+
     sys.stderr.write(f'Unable to import local_settings: {e}\n')
     sys.exit(1)
 
@@ -464,6 +497,28 @@ except:
 
 # Tasks scheduled with `background_task` need a chance to finish
 MAX_RUN_TIME = max(600, MAX_RUN_TIME)
+
+_using_djhuey_stats = (
+    'huey.contrib.djhuey.stats' in INSTALLED_APPS and
+    'HUEY' in locals() and
+    'connection' in HUEY and
+    HUEY['connection'].get('filename')
+)  # fmt: skip
+if _using_djhuey_stats:
+    # Coordination the SQLite settings with stats
+    HUEY['connection']['fsync'] = False
+    HUEY['connection']['journal_mode'] = 'WAL'
+    HUEY['connection']['timeout'] = 5
+    HUEY_STATS = {
+        'filename': HUEY['connection']['filename'],
+        'retention_hours': (24) * COMPLETED_TASKS_DAYS_TO_KEEP,  # default: 48
+        'max_events': 100_000,  # default: 2000
+        'inflight_hours': max(1, MAX_RUN_TIME // (60*60)),  # default: 6
+        'capture_args': True,  # default: False
+        'create_tables': True,  # default: True
+        'flush_interval': 1,  # default: 0.5
+        'flush_max': 1000,  # default: 200
+    }
 
 DOWNLOAD_MEDIA_DELAY = 1 + round(MAX_RUN_TIME / 100)
 
@@ -513,6 +568,5 @@ DEFAULT_ENGLISH_LCO = (
     'eng',      # 39. Standard 3-letter fallback (ISO 639-2)
 )
 
-
-from .dbutils import patch_ensure_connection # noqa
-patch_ensure_connection()
+if 'patch_ensure_connection' in locals() and callable(patch_ensure_connection):
+    patch_ensure_connection()

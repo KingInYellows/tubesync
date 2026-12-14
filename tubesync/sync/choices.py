@@ -32,6 +32,11 @@ class CapChoices(models.IntegerChoices):
     CAP_10YEARS = 315360000, _('10 years (3650 days)')
 
 
+class AudioTrack(models.TextChoices):
+    ORIGINAL = 'o', _('Original audio (recorded language)')
+    DEFAULT = 'd', _("Publisher's default audio (often an auto-dub)")
+
+
 class Fallback(models.TextChoices):
     FAIL = 'f', _('Fail, do not download any media')
     REQUIRE_CODEC = 'c', _('Get next best resolution, only the preferred codec')
@@ -258,4 +263,3 @@ class YouTube_VideoCodec(models.TextChoices):
 SourceResolutionInteger = SourceResolution._integer_mapping()
 youtube_long_source_types = YouTube_SourceType._long_type_mapping()
 youtube_validation_urls = YouTube_SourceType._validation_urls()
-

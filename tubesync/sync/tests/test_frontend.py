@@ -3,7 +3,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 from django.conf import settings
-from django.test import TestCase, Client
+from django.template.defaultfilters import date
+from django.test import TestCase, Client, override_settings
 from django.utils import timezone
 from django_huey import DJANGO_HUEY, get_queue
 from common.models import TaskHistory
@@ -12,12 +13,14 @@ from .fixtures import all_test_metadata
 from sync.tasks import (
     check_source_directory_exists,
     get_media_download_task, get_media_thumbnail_task,
+    make_source_directory,
 )
 from sync.choices import (
     Val, Fallback, FilterSeconds, IndexSchedule, SourceResolution,
     TaskQueue, YouTube_AudioCodec, YouTube_VideoCodec,
     YouTube_SourceType,
 )
+
 
 class FrontEndTestCase(TestCase):
     maxDiff = None
@@ -136,7 +139,7 @@ class FrontEndTestCase(TestCase):
         c = Client()
         response = c.get('/source-validate')
         self.assertEqual(response.status_code, 200)
-        for (source_type, tests) in test_sources.items():
+        for tests in test_sources.values():
             for test, urls in tests.items():
                 for url in urls:
                     data = {'source_url': url}
@@ -181,6 +184,59 @@ class FrontEndTestCase(TestCase):
         self.assertEqual(form.initial['source_resolution'], '4320p')
         self.assertEqual(form.initial['fallback'], 'n')
 
+    def test_source_never_updated(self):
+        c = Client()
+        source = Source.objects.create(
+            source_type=Val(YouTube_SourceType.CHANNEL),
+            key='testkey',
+            name='testname',
+            directory='testdirectory',
+            index_schedule=Val(IndexSchedule.NEVER),
+            source_resolution=Val(SourceResolution.VIDEO_1080P),
+            source_vcodec=Val(YouTube_VideoCodec.VP9),
+            source_acodec=Val(YouTube_AudioCodec.OPUS),
+            fallback=Val(Fallback.FAIL)
+        )
+        # A source that is never indexed has no next update
+        response = c.get('/sources')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('Next update target: <strong>Never</strong>', response.content.decode())
+        response = c.get(f'/source/{source.pk}')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('Target schedule<br></span><strong>Never</strong>', response.content.decode())
+        # Once it is indexed again, the target is shown
+        source.index_schedule = Val(IndexSchedule.EVERY_HOUR)
+        source.save()
+        response = c.get('/sources')
+        self.assertNotIn('Next update target: <strong>Never</strong>', response.content.decode())
+
+    @override_settings(TIME_ZONE='UTC')
+    def test_source_schedule_display(self):
+        target = timezone.make_aware(datetime(2026, 11, 8, 9))
+        source = Source.objects.create(
+            key='schedule-test', name='Schedule test', directory='schedule-test',
+            target_schedule=target,
+        )
+        c = Client()
+        for schedule, active, label in (
+            (IndexSchedule.NEVER, True, 'Never'),
+            (IndexSchedule.EVERY_24_HOURS, True, None),
+            (IndexSchedule.EVERY_24_HOURS, False, 'Never'),
+        ):
+            Source.objects.filter(pk=source.pk).update(
+                index_schedule=schedule, download_media=active,
+                index_videos=active, index_streams=active,
+            )
+            for url, markup, date_format in (
+                ('/sources', 'Next update target: <strong>{}</strong>', 'l, H:00'),
+                (f'/source/{source.pk}',
+                 ('<td><span class="hide-on-med-and-up">Target schedule<br></span>'
+                  '<strong>{}</strong></td>'), 'l, h:00 A (c)'),
+            ):
+                with self.subTest(schedule=schedule, active=active, url=url):
+                    response = c.get(url)
+                    expected = label or date(target, date_format)
+                    self.assertContains(response, markup.format(expected))
     def test_source(self):
         #logging.disable(logging.NOTSET)
         # Sources overview page
@@ -212,6 +268,7 @@ class FrontEndTestCase(TestCase):
             'source_acodec': 'OPUS',
             'prefer_60fps': False,
             'prefer_hdr': False,
+            'audio_track': 'o',
             'fallback': 'f',
             'sponsorblock_categories': data_categories,
             'sub_langs': 'en',
@@ -220,8 +277,7 @@ class FrontEndTestCase(TestCase):
         self.assertEqual(response.status_code, 302)
         url_parts = urlsplit(response.url)
         url_path = str(url_parts.path).strip()
-        if url_path.startswith('/'):
-            url_path = url_path[1:]
+        url_path = url_path.removeprefix('/')
         path_parts = url_path.split('/')
         self.assertEqual(path_parts[0], 'source')
         source_uuid = path_parts[1]
@@ -232,6 +288,8 @@ class FrontEndTestCase(TestCase):
                          expected_categories)
         # Run the check_source_directory_exists task
         check_source_directory_exists.call_local(source_uuid)
+        # Run the make_source_directory task
+        make_source_directory.call(source_uuid)
         # Check the source is now on the source overview page
         response = c.get('/sources')
         self.assertEqual(response.status_code, 200)
@@ -273,6 +331,7 @@ class FrontEndTestCase(TestCase):
             'source_acodec': Val(YouTube_AudioCodec.OPUS),
             'prefer_60fps': False,
             'prefer_hdr': False,
+            'audio_track': 'o',
             'fallback': Val(Fallback.FAIL),
             'sponsorblock_categories': data_categories,
             'sub_langs': 'en',
@@ -281,8 +340,7 @@ class FrontEndTestCase(TestCase):
         self.assertEqual(response.status_code, 302)
         url_parts = urlsplit(response.url)
         url_path = str(url_parts.path).strip()
-        if url_path.startswith('/'):
-            url_path = url_path[1:]
+        url_path = url_path.removeprefix('/')
         path_parts = url_path.split('/')
         self.assertEqual(path_parts[0], 'source')
         source_uuid = path_parts[1]
@@ -310,6 +368,7 @@ class FrontEndTestCase(TestCase):
             'source_acodec': Val(YouTube_AudioCodec.OPUS),
             'prefer_60fps': False,
             'prefer_hdr': False,
+            'audio_track': 'o',
             'fallback': Val(Fallback.FAIL),
             'sponsorblock_categories': data_categories,
             'sub_langs': 'en',
@@ -318,8 +377,7 @@ class FrontEndTestCase(TestCase):
         self.assertEqual(response.status_code, 302)
         url_parts = urlsplit(response.url)
         url_path = str(url_parts.path).strip()
-        if url_path.startswith('/'):
-            url_path = url_path[1:]
+        url_path = url_path.removeprefix('/')
         path_parts = url_path.split('/')
         self.assertEqual(path_parts[0], 'source')
         source_uuid = path_parts[1]
@@ -477,5 +535,3 @@ class FrontEndTestCase(TestCase):
         c = Client()
         response = c.get('/mediaservers')
         self.assertEqual(response.status_code, 200)
-
-
