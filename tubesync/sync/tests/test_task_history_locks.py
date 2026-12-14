@@ -89,6 +89,18 @@ class HistoricalTaskLockTestCase(TransactionTestCase):
         self.assertEqual({w.queue_name for w in first}, {w.queue_name for w in second})
         self.assertTrue(first.isdisjoint(second))
 
+    def test_deletion_task_bounds_source_fields(self):
+        source = sync_tasks.Source(name='n' * 100, key='k' * 100)
+        with (
+            mock.patch.object(sync_tasks.Source.objects, 'get', return_value=source),
+            mock.patch.object(sync_tasks, 'huey_lock_task', return_value=mock.Mock(acquired=False)),
+            mock.patch.object(sync_tasks, 'update_model', side_effect=RuntimeError('stop')) as update,
+            self.assertRaisesRegex(RuntimeError, 'stop'),
+        ):
+            sync_tasks.delete_all_media_for_source.call_local(str(source.pk), source.name, '/unused')
+        self.assertEqual(update.call_args.kwargs['name'], '[Deleting] ' + 'n' * 89)
+        self.assertEqual(update.call_args.kwargs['key'], 'k' * 92 + '/deleted')
+
     def _signal(self, task_obj, signal_name=signals.SIGNAL_EXECUTING):
         historical_task(signal_name, task_obj, huey=FakeHuey())
 

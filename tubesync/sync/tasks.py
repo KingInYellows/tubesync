@@ -2127,10 +2127,11 @@ def delete_all_media_for_source(source_id, source_name, source_directory):
         if source_lock.acquired:
             raise CancelExecution(_('already locked'), retry=True)
         source_lock.acquired = True
+        from .source_delete import _with_affix
         update_model(
             source,
-            key = source.key + '/deleted',
-            name = f'[Deleting] {source.name}',
+            key=_with_affix(source.key, suffix='/deleted'),
+            name=_with_affix(source.name, prefix='[Deleting] '),
         )
     directory_path = Path(source_directory)
     remove = (
