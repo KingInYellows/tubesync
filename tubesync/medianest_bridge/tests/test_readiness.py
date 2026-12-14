@@ -37,10 +37,7 @@ def _isdir_side_effect(present_dirs):
         if path in present_dirs:
             return True
         if (
-            path == '/run/service'
-            or path.startswith('/run/service/')
-            or path == readiness.DJANGO_TASKS_DEFAULT_INSTANCES_DIR
-            or path.startswith(readiness.DJANGO_TASKS_DEFAULT_INSTANCES_DIR + '/')
+            path == '/run/service' or path.startswith(('/run/service/', readiness.DJANGO_TASKS_DEFAULT_INSTANCES_DIR + '/')) or path == readiness.DJANGO_TASKS_DEFAULT_INSTANCES_DIR
         ):
             return path in present_dirs
         return REAL_ISDIR(path)
@@ -50,8 +47,7 @@ def _isdir_side_effect(present_dirs):
 def _exists_side_effect(present_paths):
     def _exists(path):
         if (
-            path.startswith('/run/service/')
-            or path.startswith(readiness.DJANGO_TASKS_DEFAULT_INSTANCES_DIR + '/')
+            path.startswith(('/run/service/', readiness.DJANGO_TASKS_DEFAULT_INSTANCES_DIR + '/'))
         ):
             return path in present_paths
         return REAL_EXISTS(path)
@@ -257,7 +253,7 @@ class QueuesCheckTestCase(ReadinessCacheResetMixin, SimpleTestCase):
         present_dirs = {'/run/service'} | {f'/run/service/{n}' for n in readiness.WORKER_SERVICE_NAMES}
 
         def wanted_up(name):
-            return False if name == 'huey-net-limited' else True
+            return name != 'huey-net-limited'
 
         with (
             patch.object(readiness.os.path, 'isdir', _isdir_side_effect(present_dirs)),

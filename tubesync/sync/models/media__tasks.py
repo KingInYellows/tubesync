@@ -200,6 +200,18 @@ def make_youtube_thumbnail_urls(video_id: str, output_format: str = 'string') ->
     return FORMATTER_MAP[fmt](urls, headers, rows)
 
 
+def _save_thumbnail(media, data):
+    # The fetch can outlive a skip, metadata update or completed download.
+    from sync.tasks import save_keeping_committed_skip
+
+    media.thumb.save(
+        'thumb', SimpleUploadedFile('thumb', data, 'image/jpeg'), save=False,
+    )
+    retry_django_db(5)(save_keeping_committed_skip)(
+        media, update_fields={'thumb', 'thumb_width', 'thumb_height'},
+    )
+
+
 def download_thumbnails_pycurl(self) -> Path | None:
     import pycurl
 
@@ -307,15 +319,7 @@ def download_thumbnails_pycurl(self) -> Path | None:
         if self.thumb_file_exists:
             self.thumb.delete(save=False)
 
-        retry_django_db(5)(self.thumb.save)(
-            'thumb',
-            SimpleUploadedFile(
-                'thumb',
-                thumbnail_bytes,
-                'image/jpeg',
-            ),
-            save=True,
-        )
+        _save_thumbnail(self, thumbnail_bytes)
 
         thumbnail_bytes = None
         thumb_path = filename_path
@@ -424,15 +428,7 @@ def download_thumbnails(self) -> Path | None:
             if self.thumb_file_exists:
                 self.thumb.delete(save=False)
 
-            retry_django_db(5)(self.thumb.save)(
-                'thumb',
-                SimpleUploadedFile(
-                    'thumb',
-                    thumbnail_bytes,
-                    'image/jpeg',
-                ),
-                save=True,
-            )
+            _save_thumbnail(self, thumbnail_bytes)
 
             thumbnail_bytes = None
             thumb_path = e_path

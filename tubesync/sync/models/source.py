@@ -761,7 +761,7 @@ class Source(db.models.Model):
                 if entries.maxlen is None:
                     entries.extend(map(register_key, reversed(shorts)))
                 else:
-                    for _ in map(register_key, shorts):
+                    for _short in map(register_key, shorts):
                         pass
                     tabs = []
                     if videos is not None:

@@ -294,7 +294,7 @@ if '__main__' == __name__:
                 )
     try:
         write_release_state(STALE_YTDLP_STATE_FILE, vf, lf, action)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pass
     # if gunicorn is marked as intentionally down, nothing else matters
     df = get_down_file('gunicorn')

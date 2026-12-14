@@ -186,9 +186,9 @@ def sqlite_journal_mode(value, /):
         return (requested, None)
     return (
         SQLITE_DEFAULT_JOURNAL_MODE,
-        f'Ignoring unsupported SQLite journal mode {requested!r}; '
+        (f'Ignoring unsupported SQLite journal mode {requested!r}; '
         f'using {SQLITE_DEFAULT_JOURNAL_MODE}. '
-        f'Supported: {", ".join(SQLITE_JOURNAL_MODES)}',
+        f'Supported: {", ".join(SQLITE_JOURNAL_MODES)}'),
     )
 
 
@@ -219,15 +219,15 @@ def sqlite_timeout(value, /):
     except ValueError:
         return (
             SQLITE_DEFAULT_TIMEOUT,
-            f'Ignoring SQLite timeout {requested!r}, which is not a whole '
-            f'number of seconds; using {SQLITE_DEFAULT_TIMEOUT}.',
+            (f'Ignoring SQLite timeout {requested!r}, which is not a whole '
+            f'number of seconds; using {SQLITE_DEFAULT_TIMEOUT}.'),
         )
     clamped = min(SQLITE_MAX_TIMEOUT, max(SQLITE_MIN_TIMEOUT, seconds))
     if clamped != seconds:
         return (
             clamped,
-            f'SQLite timeout {seconds} is outside '
-            f'{SQLITE_MIN_TIMEOUT}-{SQLITE_MAX_TIMEOUT} seconds; using {clamped}.',
+            (f'SQLite timeout {seconds} is outside '
+            f'{SQLITE_MIN_TIMEOUT}-{SQLITE_MAX_TIMEOUT} seconds; using {clamped}.'),
         )
     return (seconds, None)
 

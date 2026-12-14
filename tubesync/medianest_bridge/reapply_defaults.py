@@ -94,7 +94,7 @@ def _file_would_move(source, working_source):
         try:
             target = media.filepath
             current = media.media_file.path
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             log.warning(
                 'medianest_bridge: reapply-defaults could not render a path for media %s: %s',
                 media.pk, type(e).__name__,
@@ -192,7 +192,7 @@ def reapply_all():
             continue
         try:
             outcome = reapply_to_source(source, overlay, command)
-        except Exception:
+        except Exception:  # noqa: BLE001
             log.exception('medianest_bridge: reapply-defaults failed for source %s', source.pk)
             outcome = 'failed'
         counts[outcome] += 1

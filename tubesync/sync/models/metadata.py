@@ -177,7 +177,7 @@ class Metadata(db.models.Model):
             format_model.objects.bulk_create(to_create)
         if to_update:
             format_model.objects.bulk_update(to_update, ['value'])
-        stale = [ n for n in existing.keys() if n > len(formats) ]
+        stale = [ n for n in existing if n > len(formats) ]
         if stale:
             # delete any numbers we did not overwrite or create
             self.format.filter(site=self.site, key=self.key, number__in=stale).delete()

@@ -365,7 +365,7 @@ class Command(BaseCommand):
                 self._process_source(
                     source, defaults_by_type, apply_changes, summary,
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001
                 # One source's failure (a DB error saving it, a broker
                 # error enqueueing its images) must not abort the rest
                 # of an --all-bridge-sources run.
@@ -705,7 +705,7 @@ class Command(BaseCommand):
             media.source = working_source
             try:
                 Path(media.filepath)
-            except Exception:
+            except Exception:  # noqa: BLE001, S112
                 continue  # not renderable yet (no metadata); no path
             problems.extend(
                 f'{media} (not downloaded yet): {problem}' for problem in
@@ -1004,7 +1004,7 @@ class Command(BaseCommand):
                     renamed_ok = self._rename_media(
                         media, scratch_summary, False, scratch_media_files,
                     )
-                except Exception:
+                except Exception:  # noqa: BLE001
                     renamed_ok = False
                     log.exception(
                         'medianest_backfill_plex_sidecars: cascade-gate '
@@ -1137,7 +1137,7 @@ class Command(BaseCommand):
                 f'  LOCKED: {media} is locked by another task ({exc}); will '
                 'be retried next run.'
             ))
-        except Exception:
+        except Exception:  # noqa: BLE001
             summary['errors'] += 1
             log.exception(
                 f'medianest_backfill_plex_sidecars: error processing {media}'
@@ -2309,7 +2309,7 @@ class Command(BaseCommand):
             try:
                 if write_tvshow_nfo(source, raise_errors=True):
                     summary['tvshow_written'] += 1
-            except Exception:
+            except Exception:  # noqa: BLE001
                 summary['errors'] += 1
                 message = f'{source}: failed to write tvshow.nfo, see the log'
                 log.exception(f'medianest_backfill_plex_sidecars: {message}')
@@ -2357,29 +2357,28 @@ class Command(BaseCommand):
         if source.copy_channel_images and (
             images_already_queued or (not poster_exists and not unsafe)
         ):
-            if apply_changes:
-                if not images_already_queued:
-                    # TaskHistory.schedule(..., remove_duplicates=True) --
-                    # same mechanism sync/signals.py's own
-                    # save_all_media_for_source/index_source scheduling
-                    # uses -- rather than calling download_source_images()
-                    # directly, so a job already pending for this source
-                    # (from a previous --apply re-run against a still-
-                    # missing poster.jpg, or from source_pre_save's own
-                    # enqueue) is revoked instead of piling up a duplicate
-                    # (common/huey.py::on_executing_remove_duplicates()).
-                    # Deliberately NOT .call_local(), which would run the
-                    # real network image fetch synchronously inside this
-                    # command. Skipped entirely when source_pre_save's own
-                    # copy_channel_images-turned-on check already enqueued
-                    # it this save -- but still counted below either way.
-                    TaskHistory.schedule(
-                        download_source_images,
-                        str(source.pk),
-                        remove_duplicates=True,
-                        vn_fmt=_('Downloading images for source "{}"'),
-                        vn_args=(source.name,),
-                    )
+            if apply_changes and not images_already_queued:
+                # TaskHistory.schedule(..., remove_duplicates=True) --
+                # same mechanism sync/signals.py's own
+                # save_all_media_for_source/index_source scheduling
+                # uses -- rather than calling download_source_images()
+                # directly, so a job already pending for this source
+                # (from a previous --apply re-run against a still-
+                # missing poster.jpg, or from source_pre_save's own
+                # enqueue) is revoked instead of piling up a duplicate
+                # (common/huey.py::on_executing_remove_duplicates()).
+                # Deliberately NOT .call_local(), which would run the
+                # real network image fetch synchronously inside this
+                # command. Skipped entirely when source_pre_save's own
+                # copy_channel_images-turned-on check already enqueued
+                # it this save -- but still counted below either way.
+                TaskHistory.schedule(
+                    download_source_images,
+                    str(source.pk),
+                    remove_duplicates=True,
+                    vn_fmt=_('Downloading images for source "{}"'),
+                    vn_args=(source.name,),
+                )
             summary['images_enqueued'] += 1
 
     def _image_write_problems(self, source, assume_directory_exists=False):
@@ -2396,8 +2395,8 @@ class Command(BaseCommand):
         directory = Path(source.directory_path)
         if not directory.is_dir() and not assume_directory_exists:
             return [
-                f'{directory} does not exist and nothing in this run '
-                'creates it'
+                (f'{directory} does not exist and nothing in this run '
+                'creates it')
             ]
         problems = []
         for name in _SOURCE_IMAGE_NAMES:

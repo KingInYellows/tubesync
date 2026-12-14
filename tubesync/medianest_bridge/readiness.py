@@ -259,7 +259,7 @@ REASON_WORKER_DOWN = 'worker_down'
 def _run_check(check_fn):
     try:
         return check_fn()
-    except Exception:
+    except Exception:  # noqa: BLE001
         return _status('unknown', detail='check raised an unexpected exception')
 
 
@@ -289,7 +289,7 @@ def check_database():
         _call_with_timeout(_select_1, executor=_database_executor)
     except FutureTimeoutError:
         return _status('unavailable', detail='database query timed out')
-    except Exception:
+    except Exception:  # noqa: BLE001
         return _status('unavailable', detail='database query failed')
     return _status('healthy')
 
@@ -301,7 +301,7 @@ def _svstat_field(service_path, field):
             timeout=_SUBPROCESS_TIMEOUT_SECONDS,
             stderr=subprocess.DEVNULL,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -541,7 +541,7 @@ def check_ffmpeg():
             timeout=_SUBPROCESS_TIMEOUT_SECONDS,
             check=False,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001
         return _status('unavailable', detail='ffmpeg version probe failed')
     if result.returncode != 0:
         return _status('unavailable', detail='ffmpeg version probe exited nonzero')
@@ -724,7 +724,7 @@ def check_source_defaults():
     try:
         errors = config.validate_source_defaults()
         opt_outs = config.source_defaults_star_opt_outs()
-    except Exception:
+    except Exception:  # noqa: BLE001
         # Every expected configuration problem is already an entry in
         # `errors`; this is a bug in the check itself. Say so in the log
         # rather than letting _run_check() turn it into a silent unknown.
@@ -750,7 +750,7 @@ def check_plex():
         configured = MediaServer.objects.filter(
             server_type=Val(MediaServerType.PLEX),
         ).exists()
-    except Exception:
+    except Exception:  # noqa: BLE001
         return _status('unknown', detail='plex configuration could not be queried')
     if not configured:
         return _status('not_configured', detail='no Plex media server configured')

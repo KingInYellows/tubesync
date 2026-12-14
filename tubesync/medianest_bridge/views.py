@@ -76,7 +76,7 @@ def _read_body_is_oversized(request, limit):
         return False
     try:
         chunk = request.read(limit + 1)
-    except Exception:
+    except Exception:  # noqa: BLE001
         chunk = b''
     request._body = chunk
     request._stream = BytesIO(chunk)
@@ -90,7 +90,7 @@ def _response_json_field(response, field_name):
     '''
     try:
         return json.loads(response.content).get(field_name)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -159,7 +159,7 @@ def _swallow_logging_failure(request_id, path):
             'medianest_bridge: outcome/audit logging failed request_id=%s path=%s',
             request_id, path,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
 
 
@@ -252,12 +252,12 @@ class BridgeView(View):
         duration_ms = round((time.monotonic() - start) * 1000, 2)
         try:
             _log_outcome(request, response, request_id, duration_ms)
-        except Exception:
+        except Exception:  # noqa: BLE001
             _swallow_logging_failure(request_id, request.path)
         if request.method not in SAFE_METHODS:
             try:
                 _log_mutation_audit(request, response, request_id, kwargs)
-            except Exception:
+            except Exception:  # noqa: BLE001
                 _swallow_logging_failure(request_id, request.path)
         return response
 
@@ -321,7 +321,7 @@ class BridgeView(View):
                     retryable=False,
                 )
             response = super().dispatch(request, *args, **kwargs)
-        except Exception:
+        except Exception:  # noqa: BLE001
             # No raw stack trace, no exception message, ever reaches the
             # caller. Full detail goes to the server-side log only.
             log.exception(

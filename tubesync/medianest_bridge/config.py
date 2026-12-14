@@ -461,7 +461,7 @@ def load_validated_source_defaults(source_types=None):
             continue
         try:
             errors.extend(_source_type_errors(source_type, overlay))
-        except Exception:
+        except Exception:  # noqa: BLE001
             log.exception(
                 'medianest_bridge: unexpected error validating '
                 'MEDIANEST_BRIDGE_SOURCE_DEFAULTS for %r',

@@ -58,12 +58,12 @@ metadata = all_test_metadata['boring']
 
 @contextmanager
 def temp_download_root():
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        with (
-            override_settings(DOWNLOAD_ROOT=tmp_dir),
-            patch.object(media_file_storage, 'location', tmp_dir),
-        ):
-            yield tmp_dir
+    with (
+        tempfile.TemporaryDirectory() as tmp_dir,
+        override_settings(DOWNLOAD_ROOT=tmp_dir),
+        patch.object(media_file_storage, 'location', tmp_dir),
+    ):
+        yield tmp_dir
 
 
 def make_bridge_source(**overrides):
@@ -380,13 +380,11 @@ class BackfillPlexSidecarsTestCase(TestCase):
             download_dummy_file(media)
             old_format = source.media_format
 
-            with override_settings():
-                with patch.dict(
-                    'os.environ',
-                    {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': '{not valid json'},
-                ):
-                    with self.assertRaises(CommandError):
-                        run_backfill('--source', str(source.uuid), '--apply')
+            with override_settings(), patch.dict(
+                'os.environ',
+                {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': '{not valid json'},
+            ), self.assertRaises(CommandError):
+                run_backfill('--source', str(source.uuid), '--apply')
 
             source.refresh_from_db()
             self.assertEqual(source.media_format, old_format)
@@ -439,7 +437,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_occupied_target_is_an_error_and_nothing_moves(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             target = source.directory_path / 'Season 2017' / (
                 's2017e091101 - no fancy stuff title [vid1].mkv'
             )
@@ -453,7 +451,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_dry_run_reports_the_occupied_target_too(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             target = source.directory_path / 'Season 2017' / (
                 's2017e091101 - no fancy stuff title [vid1].mkv'
             )
@@ -465,7 +463,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_occupied_sidecar_target_is_an_error_and_nothing_moves(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             old_nfo = old_path.with_suffix('.nfo')
             old_nfo.write_text('<episodedetails/>', encoding='utf-8')
             target_nfo = source.directory_path / 'Season 2017' / (
@@ -655,7 +653,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_tvshow_nfo_write_failure_is_counted(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             with (
                 patch(
                     'sync.tvshow_nfo.write_text_file',
@@ -668,7 +666,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_locked_media_fail_the_run_so_it_is_repeated(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             with (
                 locked_on_entry('busy'),
                 self.assertRaises(CommandError) as ctx,
@@ -679,7 +677,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_one_failing_source_does_not_stop_the_others(self):
         with temp_download_root():
-            first, _, _ = self.make_downloaded()
+            _first, _, _ = self.make_downloaded()
             second = make_bridge_source(
                 key='UCzyxwvutsrqponmlkjihgfe',
                 name='acq-src-UCzyxwvutsrqponmlkjihgfe',
@@ -704,7 +702,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_apply_refuses_to_run_as_a_different_user(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             real_uid = os.geteuid()
             with (
                 patch(f'{self.COMMAND}.os.geteuid', return_value=real_uid + 1),
@@ -724,7 +722,7 @@ class BackfillFailureHandlingTestCase(TestCase):
             temp_download_root(),
             patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
         ):
-            source, media, old_path = self.make_downloaded(
+            source, _media, _old_path = self.make_downloaded(
                 sponsorblock_categories='sponsor,selfpromo',
             )
             run_backfill('--source', str(source.uuid), '--apply')
@@ -737,7 +735,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_second_apply_does_not_save_the_source_again(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             run_backfill('--source', str(source.uuid), '--apply')
             with patch.object(Source, 'save') as mock_save:
                 run_backfill('--source', str(source.uuid), '--apply')
@@ -753,7 +751,7 @@ class BackfillFailureHandlingTestCase(TestCase):
             temp_download_root(),
             patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             run_backfill('--source', str(source.uuid), '--apply')
             source.refresh_from_db()
             self.assertEqual(
@@ -773,7 +771,7 @@ class BackfillFailureHandlingTestCase(TestCase):
             temp_download_root(),
             patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             run_backfill('--source', str(source.uuid), '--apply')
             source.refresh_from_db()
             self.assertEqual(source.media_format, '{key}.{ext}')
@@ -783,7 +781,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_existing_local_thumbnail_is_copied(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             with (
                 patch.object(
                     Media, 'thumb_file_exists',
@@ -797,7 +795,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_images_enqueued_counts_the_signal_triggered_job_without_a_duplicate(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             # copy_channel_images starts False; the built-in profile turns
             # it on, so source_pre_save's own check enqueues the image job
             # itself once apply saves the source -- this command must not
@@ -813,7 +811,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_dry_run_predicts_the_apply_counts(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             dry = run_backfill('--source', str(source.uuid))
             applied = run_backfill('--source', str(source.uuid), '--apply')
             # nfo_written is left out: in apply, rename_files() rewrites the
@@ -834,7 +832,7 @@ class BackfillFailureHandlingTestCase(TestCase):
             right after the video moves. Must be refused up front instead.
         '''
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             target = source.directory_path / 'Season 2017' / (
                 's2017e091101 - no fancy stuff title [vid1].mkv'
             )
@@ -855,7 +853,7 @@ class BackfillFailureHandlingTestCase(TestCase):
             foreign one at the target name does not block the rename.
         '''
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             target = source.directory_path / 'Season 2017' / (
                 's2017e091101 - no fancy stuff title [vid1].mkv'
             )
@@ -943,7 +941,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_image_enqueue_uses_task_history_schedule_with_remove_duplicates(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded(
+            source, _media, _old_path = self.make_downloaded(
                 copy_channel_images=True,
             )
             with patch(f'{self.COMMAND}.TaskHistory') as mock_th:
@@ -957,7 +955,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_re_run_reschedules_via_task_history_not_a_raw_duplicate_call(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded(
+            source, _media, _old_path = self.make_downloaded(
                 copy_channel_images=True,
             )
             with patch(f'{self.COMMAND}.TaskHistory') as mock_th:
@@ -975,7 +973,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_image_enqueue_skipped_when_poster_already_exists(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded(
+            source, _media, _old_path = self.make_downloaded(
                 copy_channel_images=True,
             )
             (source.directory_path / 'poster.jpg').write_bytes(b'existing poster')
@@ -986,7 +984,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_locked_media_prints_a_stdout_line(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, media, _old_path = self.make_downloaded()
             with locked_on_entry('busy'):
                 output, exc = run_backfill_capture(
                     '--source', str(source.uuid), '--apply',
@@ -997,7 +995,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_rename_problem_prints_a_stdout_line(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, media, _old_path = self.make_downloaded()
             target = source.directory_path / 'Season 2017' / (
                 's2017e091101 - no fancy stuff title [vid1].mkv'
             )
@@ -1013,7 +1011,7 @@ class BackfillFailureHandlingTestCase(TestCase):
 
     def test_apply_tvshow_write_failure_prints_a_stdout_line(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             with patch(
                 'sync.tvshow_nfo.write_text_file',
                 side_effect=OSError('read-only'),
@@ -1132,7 +1130,7 @@ class CascadeGateTestCase(TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=True, RENAME_SOURCES=[]),
         ):
-            source, media, old_path, target = self.make_conflicted_source()
+            source, _media, old_path, target = self.make_conflicted_source()
             output, exc = run_backfill_capture(
                 '--source', str(source.uuid), '--apply',
             )
@@ -1153,7 +1151,7 @@ class CascadeGateTestCase(TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, media, old_path, target = self.make_conflicted_source()
+            source, _media, _old_path, _target = self.make_conflicted_source()
             output, exc = run_backfill_capture(
                 '--source', str(source.uuid), '--apply',
             )
@@ -1191,7 +1189,7 @@ class CascadeGateTestCase(TestCase):
                 RENAME_SOURCES=['acq-src-UCabcdefghijklmnopqrstuv'],
             ),
         ):
-            source, media, old_path, target = self.make_conflicted_source()
+            source, _media, _old_path, _target = self.make_conflicted_source()
             output, exc = run_backfill_capture(
                 '--source', str(source.uuid), '--apply',
             )
@@ -1207,7 +1205,7 @@ class CascadeGateTestCase(TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=True, RENAME_SOURCES=[]),
         ):
-            source, media, old_path, target = self.make_conflicted_source()
+            source, _media, _old_path, _target = self.make_conflicted_source()
             output, exc = run_backfill_capture('--source', str(source.uuid))
             # Dry-run stops the source where --apply would, so its summary
             # matches the apply run's.
@@ -1255,7 +1253,7 @@ class BackfillReviewFollowUpTestCase(BackfillFollowUpMixin, TestCase):
 
     def test_an_orphan_with_the_key_is_listed_and_then_moved(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             orphan = source.directory_path / 'leftovers' / 'old name [vid1].en.srt'
             orphan.parent.mkdir()
             orphan.write_bytes(b'subtitle')
@@ -1276,7 +1274,7 @@ class BackfillReviewFollowUpTestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             _, other, other_path = self.make_downloaded(key='other', source=source)
             other_sidecar = other_path.with_name(other_path.stem + '.vid1.txt')
             other_sidecar.write_bytes(b'notes')
@@ -1301,7 +1299,7 @@ class BackfillReviewFollowUpTestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             (source.directory_path / 'vid1 extras').mkdir()
             with self.assertRaises(CommandError):
                 run_backfill('--source', str(source.uuid), '--apply')
@@ -1358,7 +1356,7 @@ class BackfillReviewFollowUpTestCase(BackfillFollowUpMixin, TestCase):
 
     def test_the_overlay_save_keeps_concurrent_edits(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             Source.objects.filter(pk=source.pk).update(filter_text='  spaced  ')
             schedule = source.target_schedule
             real_describe = BackfillCommand._describe_overlay_diff
@@ -1380,7 +1378,7 @@ class BackfillReviewFollowUpTestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_download_finishing_during_the_run_is_processed(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             late = Media.objects.create(key='late1', source=source, metadata=metadata)
             real_preflight = BackfillCommand._count_refused_media
 
@@ -1404,7 +1402,7 @@ class BackfillReviewFollowUpTestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             busy = Media.objects.create(key='busy1', source=source, metadata=metadata)
             Media.objects.filter(pk=busy.pk).update(skip=False, manual_skip=False)
             lock = huey_lock_task(f'media:{busy.uuid}', queue=Val(TaskQueue.DB))
@@ -1423,7 +1421,7 @@ class BackfillReviewFollowUpTestCase(BackfillFollowUpMixin, TestCase):
     @override_settings(SHRINK_OLD_MEDIA_METADATA=True)
     def test_dry_run_does_not_shrink_metadata(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, media, _old_path = self.make_downloaded()
             before = Media.objects.get(pk=media.pk).metadata
             with patch.object(Media, 'ingest_metadata') as ingest:
                 run_backfill('--source', str(source.uuid))
@@ -1432,7 +1430,7 @@ class BackfillReviewFollowUpTestCase(BackfillFollowUpMixin, TestCase):
 
     def test_apply_counts_the_nfo_rename_files_wrote(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             dry = run_backfill('--source', str(source.uuid))
             applied = run_backfill('--source', str(source.uuid), '--apply')
             for output in (dry, applied):
@@ -1451,7 +1449,7 @@ class BackfillReviewFollowUpTestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_rename_that_did_not_move_the_file_is_an_error(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             with patch.object(Media, 'rename_files'):
                 output, exc = run_backfill_capture(
                     '--source', str(source.uuid), '--apply',
@@ -1472,7 +1470,7 @@ class BackfillReviewFollowUpTestCase(BackfillFollowUpMixin, TestCase):
             ),
             patch.object(Media, 'copy_thumbnail', autospec=True, side_effect=fake_copy),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             first = run_backfill('--source', str(source.uuid), '--apply')
             second = run_backfill('--source', str(source.uuid), '--apply')
         self.assertIn('thumbs_copied: 1', first)
@@ -1480,9 +1478,9 @@ class BackfillReviewFollowUpTestCase(BackfillFollowUpMixin, TestCase):
 
     def test_the_lock_error_is_shown(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             with locked_on_entry('unable to acquire lock media:x'):
-                output, exc = run_backfill_capture(
+                output, _exc = run_backfill_capture(
                     '--source', str(source.uuid), '--apply',
                 )
             self.assertIn('unable to acquire lock media:x', output)
@@ -1500,7 +1498,7 @@ class BackfillReviewFollowUp3TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_foreign_nfo_is_kept_for_an_in_place_media(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             run_backfill('--source', str(source.uuid), '--apply')
             nfo = self.target_nfo(source)
             foreign = '<episodedetails><title>Mine</title></episodedetails>'
@@ -1514,7 +1512,7 @@ class BackfillReviewFollowUp3TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_this_medias_own_stale_nfo_is_rewritten_in_place(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             run_backfill('--source', str(source.uuid), '--apply')
             nfo = self.target_nfo(source)
             nfo.write_text(
@@ -1526,7 +1524,7 @@ class BackfillReviewFollowUp3TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_foreign_nfo_is_kept_when_adopting(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             target = self.target_dir(source) / f'{self.TARGET_NAME}.mkv'
             target.parent.mkdir(parents=True)
             old_path.rename(target)
@@ -1541,7 +1539,7 @@ class BackfillReviewFollowUp3TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_this_medias_own_nfo_does_not_block_a_rename(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             nfo = self.target_nfo(source)
             nfo.parent.mkdir(parents=True)
             nfo.write_text('<episodedetails><uniqueid>vid1</uniqueid></episodedetails>')
@@ -1551,7 +1549,7 @@ class BackfillReviewFollowUp3TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_symlinked_current_file_is_refused(self):
         with temp_download_root(), tempfile.TemporaryDirectory() as outside:
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             real = Path(outside) / 'real.mkv'
             real.write_bytes(b'outside')
             old_path.unlink()
@@ -1566,7 +1564,7 @@ class BackfillReviewFollowUp3TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_target_directory_outside_the_root_is_refused(self):
         with temp_download_root(), tempfile.TemporaryDirectory() as outside:
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             self.target_dir(source).symlink_to(outside)
             output, exc = run_backfill_capture(
                 '--source', str(source.uuid), '--apply',
@@ -1581,7 +1579,7 @@ class BackfillReviewFollowUp3TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             extras = old_path.with_name(old_path.stem + '.extras')
             extras.mkdir()
             output, exc = run_backfill_capture(
@@ -1597,7 +1595,7 @@ class BackfillReviewFollowUp3TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             # The stem pass moves this one to the target .nfo name ...
             old_path.with_suffix('.nfo').write_text('<episodedetails><id>vid1</id></episodedetails>')
             # ... so this key match, which maps to the same name, would
@@ -1616,7 +1614,7 @@ class BackfillReviewFollowUp3TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             busy = Media.objects.create(key='busy1', source=source, metadata=metadata)
             Media.objects.filter(pk=busy.pk).update(skip=False, manual_skip=False)
             lock = huey_lock_task(f'media:{busy.uuid}', queue=Val(TaskQueue.DB))
@@ -1630,7 +1628,7 @@ class BackfillReviewFollowUp3TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_turning_channel_images_on_with_a_poster_counts_the_job(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             (source.directory_path / 'poster.jpg').write_bytes(b'poster')
             for args in ((), ('--apply',)):
                 with self.subTest(args=args):
@@ -1645,7 +1643,7 @@ class BackfillReviewFollowUp3TestCase(BackfillFollowUpMixin, TestCase):
     def test_dry_run_restores_the_shrink_setting(self):
         from django.conf import settings as live_settings
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             run_backfill('--source', str(source.uuid))
         self.assertTrue(live_settings.SHRINK_OLD_MEDIA_METADATA)
 
@@ -1659,7 +1657,7 @@ class BackfillReviewFollowUp3TestCase(BackfillFollowUpMixin, TestCase):
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
             patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             extras = old_path.with_name(old_path.stem + '.extras')
             extras.mkdir()
             output, exc = run_backfill_capture(
@@ -1722,7 +1720,7 @@ class BackfillReviewFollowUp4TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             target = self.target_dir(source) / f'{self.TARGET_NAME}.mkv'
             target.parent.mkdir(parents=True)
             target.symlink_to(source.directory_path / 'missing.mkv')
@@ -1739,7 +1737,7 @@ class BackfillReviewFollowUp4TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             old_path.with_suffix('.info.json').write_text('{}')
             destination = self.target_dir(source) / f'{self.TARGET_NAME}.info.json'
             destination.parent.mkdir(parents=True)
@@ -1846,7 +1844,7 @@ class BackfillReviewFollowUp5TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_directory_at_an_in_place_target_is_refused(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             self.place(source)
             target = self.target_dir(source) / f'{self.TARGET_NAME}.mkv'
             nfo = self.target_dir(source) / f'{self.TARGET_NAME}.nfo'
@@ -1864,7 +1862,7 @@ class BackfillReviewFollowUp5TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_an_in_place_media_reached_through_an_outside_symlink_is_refused(self):
         with temp_download_root(), tempfile.TemporaryDirectory() as outside:
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             self.place(source)
             moved = Path(outside) / 'Season 2017'
             self.target_dir(source).rename(moved)
@@ -1886,8 +1884,8 @@ class BackfillReviewFollowUp5TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, first, _ = self.make_downloaded(key='aaa')
-            _, second, second_path = self.make_downloaded(key='bbb', source=source)
+            source, _first, _ = self.make_downloaded(key='aaa')
+            _, _second, second_path = self.make_downloaded(key='bbb', source=source)
             # bbb's old .en.mkv sidecar would move to foo.en.mkv, aaa's target.
             sidecar = second_path.with_name(second_path.stem + '.en.mkv')
             sidecar.write_bytes(b'subtitle track')
@@ -1915,7 +1913,7 @@ class BackfillReviewFollowUp5TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, first, first_path = self.make_downloaded(key='aaa')
+            source, _first, first_path = self.make_downloaded(key='aaa')
             self.make_downloaded(key='bbb', source=source)
             # aaa's old .en.mkv sidecar moves to foo.en.mkv, bbb's target.
             sidecar = first_path.with_name(first_path.stem + '.en.mkv')
@@ -1940,7 +1938,7 @@ class BackfillReviewFollowUp5TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_dangling_tvshow_nfo_symlink_survives_apply(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             tvshow = source.directory_path / 'tvshow.nfo'
             tvshow.symlink_to(source.directory_path / 'missing.nfo')
             dry = run_backfill_refused('--source', str(source.uuid))
@@ -1973,7 +1971,7 @@ class BackfillReviewFollowUp6TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_foreign_nfo_beside_the_old_video_is_not_moved(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             old_nfo = old_path.with_suffix('.nfo')
             old_nfo.write_text(self.FOREIGN, encoding='utf-8')
             self.assert_refused_in_both_modes(
@@ -1984,7 +1982,7 @@ class BackfillReviewFollowUp6TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_foreign_key_matched_nfo_is_not_moved(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             orphan = source.directory_path / 'leftovers' / 'old name [vid1].nfo'
             orphan.parent.mkdir()
             orphan.write_text(self.FOREIGN, encoding='utf-8')
@@ -1995,7 +1993,7 @@ class BackfillReviewFollowUp6TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_an_nfo_in_an_unreadable_encoding_is_not_moved(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             old_nfo = old_path.with_suffix('.nfo')
             raw = (
                 b'<?xml version="1.0" encoding="ANSI"?>'
@@ -2009,7 +2007,7 @@ class BackfillReviewFollowUp6TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_the_medias_own_old_nfo_still_moves(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             old_nfo = old_path.with_suffix('.nfo')
             old_nfo.write_text(
                 '<episodedetails><uniqueid type="youtube">vid1</uniqueid>'
@@ -2044,7 +2042,7 @@ class BackfillReviewFollowUp6TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_leftover_starting_with_the_new_stem_is_found(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             run_backfill('--source', str(source.uuid), '--apply')
             target_dir = self.target_dir(source)
             own = target_dir / f'{self.TARGET_NAME}.en.srt'
@@ -2086,7 +2084,7 @@ class BackfillReviewFollowUp7TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, first, first_path = self.make_downloaded(key='aaa')
+            source, _first, first_path = self.make_downloaded(key='aaa')
             _, second, second_path = self.make_downloaded(key='bbb', source=source)
             # aaa's old .en.mkv sidecar moves to foo.en.mkv, bbb's target,
             # and bbb's own video is gone (a half-finished earlier run).
@@ -2136,7 +2134,7 @@ class BackfillReviewFollowUp7TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, first, first_path = self.make_downloaded(key='aaa')
+            source, _first, first_path = self.make_downloaded(key='aaa')
             # bbb's recorded video is "<aaa's stem>.bar.mkv" and is gone,
             # but its subtitle remains; aaa's stem glob matches it.
             second = Media.objects.create(key='bbb', source=source, metadata=metadata)
@@ -2307,7 +2305,7 @@ class BackfillReviewFollowUp10TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_symlinked_image_destination_refuses_the_overlay(self):
         with temp_download_root(), tempfile.TemporaryDirectory() as outside:
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             link = source.directory_path / 'banner.jpg'
             link.symlink_to(Path(outside) / 'banner.jpg')
             with (
@@ -2461,7 +2459,7 @@ class BackfillReviewFollowUp12TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_non_file_image_destination_refuses_the_overlay(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             (source.directory_path / 'banner.jpg').mkdir()
             with (
                 patch(f'{self.COMMAND}.TaskHistory') as mock_th,
@@ -2548,7 +2546,7 @@ class BackfillReviewFollowUp13TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_fifo_at_the_target_episode_nfo_is_foreign(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             run_backfill('--source', str(source.uuid), '--apply')
             nfo = self.target_dir(source) / f'{self.TARGET_NAME}.nfo'
             nfo.unlink()
@@ -2560,7 +2558,7 @@ class BackfillReviewFollowUp13TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_fifo_nfo_beside_the_old_video_is_not_moved(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             old_nfo = old_path.with_suffix('.nfo')
             os.mkfifo(old_nfo)
             for output, error in self.run_both(source):
@@ -2574,7 +2572,7 @@ class BackfillReviewFollowUp13TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_fifo_tvshow_nfo_is_never_read(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             tvshow = source.directory_path / 'tvshow.nfo'
             os.mkfifo(tvshow)
             (dry, _), (applied, _) = self.run_both(source)
@@ -2610,7 +2608,7 @@ class BackfillReviewFollowUp14TestCase(BackfillFollowUpMixin, TestCase):
             source, media, old_path = self.make_downloaded()
             for args in ((), ('--apply',)):
                 with self.subTest(args=args):
-                    output, error = run_backfill_capture(
+                    _output, error = run_backfill_capture(
                         '--source', str(source.uuid), *args,
                     )
                     self.assertIsNotNone(error)
@@ -2625,7 +2623,7 @@ class BackfillReviewFollowUp14TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, first, first_path = self.make_downloaded(key='aaa')
+            source, _first, first_path = self.make_downloaded(key='aaa')
             real = source.directory_path / 'real-dir'
             real.mkdir()
             alias = source.directory_path / 'alias'
@@ -2664,7 +2662,7 @@ class BackfillReviewFollowUp15TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             nested_source = make_bridge_source(
                 key='UCnestedabcdefghijklmnop',
                 name='acq-src-nested',
@@ -2701,7 +2699,7 @@ class BackfillReviewFollowUp15TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, _old_path = self.make_downloaded()
             make_bridge_source(
                 key='UCsiblingabcdefghijklmno',
                 name='acq-src-sibling',
@@ -2733,7 +2731,7 @@ class BackfillReviewFollowUp16TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_dangling_symlink_sidecar_refuses_the_source(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             sidecar = old_path.with_suffix('.en.srt')
             sidecar.symlink_to(source.directory_path / 'missing.srt')
             self.assert_refused(source, 'holds symlinks or special files')
@@ -2761,7 +2759,7 @@ class BackfillReviewFollowUp16TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, first, first_path = self.make_downloaded(key='aaa')
+            source, _first, first_path = self.make_downloaded(key='aaa')
             elsewhere = source.directory_path.parent / 'elsewhere'
             elsewhere.mkdir()
             alias = source.directory_path.parent / 'elsewhere-alias'
@@ -2810,7 +2808,7 @@ class BackfillReviewFollowUp17TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             alias_source = make_bridge_source(
                 key='UCaliasabcdefghijklmnopq',
                 name='acq-src-alias',
@@ -2832,7 +2830,7 @@ class BackfillReviewFollowUp17TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_projected_jpg_counts_as_an_existing_thumbnail(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             old_path.with_suffix('.jpg').write_bytes(b'old thumbnail')
             with (
                 patch.object(
@@ -2866,7 +2864,7 @@ class BackfillReviewFollowUp18TestCase(BackfillFollowUpMixin, TestCase):
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
             patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             alias_source = make_bridge_source(
                 key='UCaliasabcdefghijklmnopq',
                 name='acq-src-alias',
@@ -2902,7 +2900,7 @@ class BackfillReviewFollowUp19TestCase(BackfillFollowUpMixin, TestCase):
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
             patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             nested_source = make_bridge_source(
                 key='UCnestedabcdefghijklmnop',
                 name='acq-src-nested',
@@ -2966,7 +2964,7 @@ class BackfillReviewFollowUp20TestCase(BackfillFollowUpMixin, TestCase):
             parent.make_directory()
             child = make_bridge_source(directory='acq-src-parent/child')
             child.make_directory()
-            child, media, old_path = self.make_downloaded(source=child)[0:3]
+            child, _media, old_path = self.make_downloaded(source=child)[0:3]
             # The parent's video beside the child's, sharing its old stem.
             parent_file = old_path.with_name(old_path.stem + '.extra.mkv')
             parent_file.write_bytes(b'parent video')
@@ -2981,7 +2979,7 @@ class BackfillReviewFollowUp20TestCase(BackfillFollowUpMixin, TestCase):
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
             patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             self.assert_refused(source, "its episode NFO would be the show's")
             self.assertTrue(old_path.exists())
             self.assertFalse((source.directory_path / 'tvshow.nfo').exists())
@@ -3016,7 +3014,7 @@ class BackfillReviewFollowUp21TestCase(BackfillFollowUpMixin, TestCase):
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
             patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             dry, dry_exc = run_backfill_capture('--source', str(source.uuid))
             applied, exc = run_backfill_capture(
                 '--source', str(source.uuid), '--apply',
@@ -3030,7 +3028,7 @@ class BackfillReviewFollowUp21TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_non_regular_cached_thumbnail_is_not_copied(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, media, _old_path = self.make_downloaded()
             for kind, make, undo in (
                 ('directory', lambda path: path.mkdir(), lambda path: path.rmdir()),
                 ('fifo', os.mkfifo, lambda path: path.unlink()),
@@ -3081,7 +3079,7 @@ class BackfillReviewFollowUp22TestCase(BackfillFollowUpMixin, TestCase):
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
             patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             with (
                 patch(f'{self.COMMAND}.TaskHistory') as mock_th,
                 patch('sync.signals.download_source_images') as mock_signal,
@@ -3128,8 +3126,8 @@ class BackfillReviewFollowUp23TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, first, first_path = self.make_downloaded(key='aaa')
-            _, second, second_path = self.make_downloaded(key='bbb', source=source)
+            source, _first, first_path = self.make_downloaded(key='aaa')
+            _, _second, second_path = self.make_downloaded(key='bbb', source=source)
             self.assert_refused(
                 source, {'aaa': 'shared.mp4', 'bbb': 'shared.webm'},
                 'is also used by',
@@ -3143,7 +3141,7 @@ class BackfillReviewFollowUp23TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             with (
                 patch(f'{self.COMMAND}.TaskHistory') as mock_th,
                 patch('sync.signals.download_source_images') as mock_signal,
@@ -3168,7 +3166,7 @@ class BackfillReviewFollowUp23TestCase(BackfillFollowUpMixin, TestCase):
                 Media, 'filename', property(lambda media: names[media.key]),
             ),
         ):
-            source, first, first_path = self.make_downloaded(key='aaa')
+            source, _first, _first_path = self.make_downloaded(key='aaa')
             real_preflight = BackfillCommand._count_refused_media
             late_path = []
 
@@ -3245,7 +3243,7 @@ class BackfillReviewFollowUp24TestCase(BackfillFollowUpMixin, TestCase):
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
             patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             old_jpg = old_path.with_suffix('.jpg')
             old_jpg.write_bytes(b'episode thumbnail')
             with (
@@ -3275,7 +3273,7 @@ class BackfillReviewFollowUp25TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=True, RENAME_SOURCES=[]),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             real_preflight = BackfillCommand._count_refused_media
 
             def edit_during_the_run(command, downloaded, media_files):
@@ -3306,7 +3304,7 @@ class BackfillReviewFollowUp25TestCase(BackfillFollowUpMixin, TestCase):
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
             patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             sibling = make_bridge_source(
                 key='UCsiblingabcdefghijklmno',
                 name='acq-src-sibling',
@@ -3331,7 +3329,7 @@ class BackfillReviewFollowUp25TestCase(BackfillFollowUpMixin, TestCase):
 
     def test_a_symlinked_cached_thumbnail_is_not_copied(self):
         with temp_download_root():
-            source, media, old_path = self.make_downloaded()
+            source, media, _old_path = self.make_downloaded()
             suffix = os.urandom(4).hex()
             real_name = f'thumbs/backfill-real-{suffix}.jpg'
             link_name = f'thumbs/backfill-link-{suffix}.jpg'
@@ -3368,7 +3366,7 @@ class BackfillReviewFollowUp26TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             sibling = make_bridge_source(
                 key='UCsiblingabcdefghijklmno',
                 name='acq-src-sibling',
@@ -3401,7 +3399,7 @@ class BackfillReviewFollowUp26TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=True, RENAME_SOURCES=[]),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             real_preflight = BackfillCommand._count_refused_media
 
             def rename_during_the_run(command, downloaded, media_files):
@@ -3432,7 +3430,7 @@ class BackfillReviewFollowUp27TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             sibling = make_bridge_source(
                 key='UCsiblingabcdefghijklmno',
                 name='acq-src-sibling',
@@ -3606,7 +3604,7 @@ class BackfillReviewFollowUp30TestCase(BackfillFollowUpMixin, TestCase):
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
             patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             (source.directory_path / 'sub').mkdir()
             Source.objects.filter(pk=source.pk).update(
                 media_format='sub/../{key}.{ext}',
@@ -3717,7 +3715,7 @@ class BackfillReviewFollowUp32TestCase(BackfillFollowUpMixin, TestCase):
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
             patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             (source.directory_path / 'occupied').write_bytes(b'a regular file')
             self.assert_refused(source, 'cannot be created')
             self.assertTrue(old_path.exists())
@@ -3739,7 +3737,7 @@ class BackfillReviewFollowUp33TestCase(BackfillFollowUpMixin, TestCase):
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
             patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             old_nfo = old_path.with_suffix('.nfo')
             old_nfo.write_text('<episodedetails><id>vid1</id></episodedetails>')
             dry, dry_exc = run_backfill_capture('--source', str(source.uuid))
@@ -3758,8 +3756,8 @@ class BackfillReviewFollowUp33TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, first, first_path = self.make_downloaded(key='aaa')
-            _, second, second_path = self.make_downloaded(key='bbb', source=source)
+            source, _first, first_path = self.make_downloaded(key='aaa')
+            _, second, _second_path = self.make_downloaded(key='bbb', source=source)
             names = {'aaa': 'moved-away.mkv', 'bbb': first_path.name}
             with patch.object(
                 Media, 'filename', property(lambda media: names[media.key]),
@@ -3850,7 +3848,7 @@ class BackfillReviewFollowUp35TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, first, first_path = self.make_downloaded(key='aaa')
+            source, first, _first_path = self.make_downloaded(key='aaa')
             _, second, second_path = self.make_downloaded(key='bbb', source=source)
             # bbb already sits at foo.mkv; aaa's rename puts its video at
             # foo.webm, which bbb's old-stem glob then takes.
@@ -3892,7 +3890,7 @@ class BackfillReviewFollowUp36TestCase(BackfillFollowUpMixin, TestCase):
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
             patch.dict('os.environ', {'MEDIANEST_BRIDGE_SOURCE_DEFAULTS': overlay}),
         ):
-            source, first, first_path = self.make_downloaded(key='aaa')
+            source, _first, first_path = self.make_downloaded(key='aaa')
             self.make_downloaded(key='bbb', source=source)
             # aaa's old.bar.nfo moves to foo.bar.nfo, the NFO bbb's
             # foo.bar.webm target would generate.
@@ -4041,7 +4039,7 @@ class BackfillReviewFollowUp39TestCase(BackfillFollowUpMixin, TestCase):
             temp_download_root(),
             override_settings(RENAME_ALL_SOURCES=False, RENAME_SOURCES=[]),
         ):
-            source, media, old_path = self.make_downloaded()
+            source, _media, old_path = self.make_downloaded()
             with patch.object(
                 Media, 'filename', property(lambda media: names[media.key]),
             ):

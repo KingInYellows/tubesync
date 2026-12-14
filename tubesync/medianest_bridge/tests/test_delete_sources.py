@@ -46,12 +46,12 @@ def folder_url(key):
 
 @contextmanager
 def temp_download_root():
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        with (
-            override_settings(DOWNLOAD_ROOT=tmp_dir),
-            patch.object(media_file_storage, 'location', tmp_dir),
-        ):
-            yield Path(tmp_dir)
+    with (
+        tempfile.TemporaryDirectory() as tmp_dir,
+        override_settings(DOWNLOAD_ROOT=tmp_dir),
+        patch.object(media_file_storage, 'location', tmp_dir),
+    ):
+        yield Path(tmp_dir)
 
 
 def run_background_inline():

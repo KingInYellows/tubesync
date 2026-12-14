@@ -598,7 +598,7 @@ class PreviewTestCase(BridgeTestCase):
 
     def test_playlist_uses_its_reported_count(self):
         self.enable_bridge()
-        response, seen, _ = self.preview(
+        response, _seen, _ = self.preview(
             {'sourceType': 'playlist', 'canonicalKey': PLAYLIST_KEY, 'canonicalUrl': PLAYLIST_URL},
             {PLAYLIST_KEY: {'playlist_count': 250, 'entries': [{'id': '1'}]}},
         )

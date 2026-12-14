@@ -59,6 +59,20 @@ class ThumbKeySymlinkTests(TestCase):
         self.settings_override.disable()
         shutil.rmtree(self.media_root)
 
+    def test_late_thumbnail_preserves_concurrent_changes(self):
+        from sync.models.media__tasks import _save_thumbnail
+
+        Media.objects.filter(pk=self.media.pk).update(
+            manual_skip=True, skip=True, downloaded=True,
+        )
+        _save_thumbnail(self.media, _jpeg('blue'))
+        self.media.refresh_from_db()
+        self.assertTrue(self.media.manual_skip)
+        self.assertTrue(self.media.skip)
+        self.assertTrue(self.media.downloaded)
+        self.assertTrue(self.media.thumb)
+        self.assertEqual(self.media.thumb_width, 8)
+
     def _jpg_path(self):
         fileid = str(self.media.uuid).lower()
         return Path(settings.MEDIA_ROOT) / 'thumbs' / fileid[:2] / f'{fileid}.jpg'

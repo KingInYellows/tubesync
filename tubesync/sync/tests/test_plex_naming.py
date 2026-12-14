@@ -50,12 +50,12 @@ def metadata_with(**fields):
 
 @contextmanager
 def temp_download_root():
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        with (
-            override_settings(DOWNLOAD_ROOT=tmp_dir),
-            patch.object(media_file_storage, 'location', tmp_dir),
-        ):
-            yield tmp_dir
+    with (
+        tempfile.TemporaryDirectory() as tmp_dir,
+        override_settings(DOWNLOAD_ROOT=tmp_dir),
+        patch.object(media_file_storage, 'location', tmp_dir),
+    ):
+        yield tmp_dir
 
 
 def make_source(**overrides):
@@ -228,7 +228,7 @@ class PlexNamingCommandTestCase(TestCase):
 
     def test_dry_run_prints_paths_and_changes_nothing(self):
         with temp_download_root():
-            source, media, old_path = self._live_music()
+            source, _media, old_path = self._live_music()
             nfo_before = (source.directory_path / 'tvshow.nfo').read_bytes()
             output = run(
                 '--source', source.key, '--artist-titles',
@@ -297,7 +297,7 @@ class PlexNamingCommandTestCase(TestCase):
 
     def test_artist_titles_alone_keep_the_automatic_show_title(self):
         with temp_download_root():
-            source, media, old_path = self._live_music()
+            source, media, _old_path = self._live_music()
             tvshow = source.directory_path / 'tvshow.nfo'
             tvshow_before = tvshow.read_bytes()
             show_title = resolve_show_title(source)
@@ -314,7 +314,7 @@ class PlexNamingCommandTestCase(TestCase):
 
     def test_show_title_alone_rewrites_nfos_without_renaming(self):
         with temp_download_root():
-            source, media, old_path = self._live_music()
+            source, _media, old_path = self._live_music()
             run('--source', source.key, '--show-title', 'Live Sessions', '--apply')
             self.assertTrue(old_path.exists())
             nfo = ElementTree.fromstring(
@@ -325,15 +325,14 @@ class PlexNamingCommandTestCase(TestCase):
 
     def test_busy_media_fail_the_run_so_it_is_repeated(self):
         with temp_download_root():
-            source, media, old_path = self._live_music()
+            source, _media, old_path = self._live_music()
             lock = MagicMock()
             lock.__enter__.side_effect = TaskLockedException('busy')
             with patch(
                 'sync.management.commands.medianest_plex_naming.huey_lock_task',
                 return_value=lock,
-            ):
-                with self.assertRaises(CommandError):
-                    run('--source', source.key, '--artist-titles', '--apply')
+            ), self.assertRaises(CommandError):
+                run('--source', source.key, '--artist-titles', '--apply')
             self.assertTrue(old_path.exists())
 
     def test_occupied_sidecar_target_refuses_the_move(self):
@@ -351,10 +350,12 @@ class PlexNamingCommandTestCase(TestCase):
 
     def test_failure_after_the_move_keeps_the_new_path_recorded(self):
         with temp_download_root():
-            source, media, old_path = self._live_music()
-            with patch.object(Media, 'write_nfo_file', side_effect=OSError('disk')):
-                with self.assertRaises(CommandError):
-                    run('--source', source.key, '--artist-titles', '--apply')
+            source, media, _old_path = self._live_music()
+            with (
+                patch.object(Media, 'write_nfo_file', side_effect=OSError('disk')),
+                self.assertRaises(CommandError),
+            ):
+                run('--source', source.key, '--artist-titles', '--apply')
             media.refresh_from_db()
             new_video = source.directory_path / 'Season 2017' / (
                 's2017e091101 - Hans Zimmer - no fancy stuff title [vid1].mkv'
@@ -434,7 +435,7 @@ class PlexNamingCommandTestCase(TestCase):
 
     def test_missing_video_at_its_path_counts_as_failed(self):
         with temp_download_root():
-            source, media, old_path = self._live_music()
+            source, _media, old_path = self._live_music()
             nfo = old_path.with_suffix('.nfo')
             nfo_before = nfo.read_bytes()
             old_path.unlink()
@@ -444,7 +445,7 @@ class PlexNamingCommandTestCase(TestCase):
 
     def test_rerun_moves_sidecars_left_by_a_failed_sidecar_move(self):
         with temp_download_root():
-            source, media, old_path = self._live_music()
+            source, _media, old_path = self._live_music()
             season = old_path.parent
             old_sub = season / (old_path.stem + '.en.vtt')
             old_sub.write_text('subs', encoding='utf-8')
@@ -455,9 +456,11 @@ class PlexNamingCommandTestCase(TestCase):
                     raise OSError('sidecar move failed')
                 return real_replace(path, target)
 
-            with patch.object(Path, 'replace', failing_replace):
-                with self.assertRaises(CommandError):
-                    run('--source', source.key, '--artist-titles', '--apply')
+            with (
+                patch.object(Path, 'replace', failing_replace),
+                self.assertRaises(CommandError),
+            ):
+                run('--source', source.key, '--artist-titles', '--apply')
             self.assertTrue(old_sub.exists())
             # the recovery leaves partial downloads alone
             partial = season / (old_path.stem + '.f137.mp4.part')
@@ -470,7 +473,7 @@ class PlexNamingCommandTestCase(TestCase):
 
     def test_leftover_sidecar_never_overwrites(self):
         with temp_download_root():
-            source, media, old_path = self._live_music()
+            source, _media, old_path = self._live_music()
             run('--source', source.key, '--artist-titles', '--apply')
             season = old_path.parent
             stale = season / (old_path.stem + '.en.vtt')
@@ -508,12 +511,14 @@ class PlexNamingCommandTestCase(TestCase):
 
     def test_swallowed_nfo_permission_error_counts_as_failed(self):
         with temp_download_root():
-            source, media, old_path = self._live_music()
+            source, _media, _old_path = self._live_music()
             self.assertTrue(source.write_nfo)
             # write_nfo_file() logs a PermissionError and returns None
-            with patch.object(Media, 'write_nfo_file', return_value=None):
-                with self.assertRaises(CommandError):
-                    run('--source', source.key, '--artist-titles', '--apply')
+            with (
+                patch.object(Media, 'write_nfo_file', return_value=None),
+                self.assertRaises(CommandError),
+            ):
+                run('--source', source.key, '--artist-titles', '--apply')
             output = run('--source', source.key, '--artist-titles', '--apply')
             self.assertIn('renamed/rewrote 1, busy 0, failed 0', output)
 
@@ -527,10 +532,12 @@ class PlexNamingCommandTestCase(TestCase):
             return real(media)
 
         with temp_download_root():
-            source, media, old_path = self._live_music()
-            with override_settings(SHRINK_OLD_MEDIA_METADATA=True):
-                with patch.object(Media, 'loaded_metadata', property(spy)):
-                    run('--source', source.key, '--artist-titles')
+            source, _media, _old_path = self._live_music()
+            with (
+                override_settings(SHRINK_OLD_MEDIA_METADATA=True),
+                patch.object(Media, 'loaded_metadata', property(spy)),
+            ):
+                run('--source', source.key, '--artist-titles')
         self.assertTrue(seen)
         self.assertFalse(any(seen))
 

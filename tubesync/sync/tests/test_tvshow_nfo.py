@@ -58,12 +58,12 @@ def temp_download_root():
         entirely inside it and is never mistaken for a write outside the
         allowed paths. Never touches the real DOWNLOAD_ROOT/downloads.
     '''
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        with (
-            override_settings(DOWNLOAD_ROOT=tmp_dir),
-            patch.object(media_file_storage, 'location', tmp_dir),
-        ):
-            yield tmp_dir
+    with (
+        tempfile.TemporaryDirectory() as tmp_dir,
+        override_settings(DOWNLOAD_ROOT=tmp_dir),
+        patch.object(media_file_storage, 'location', tmp_dir),
+    ):
+        yield tmp_dir
 
 
 def make_source(**overrides):
@@ -748,9 +748,9 @@ class TvshowNfoOwnershipTestCase(TestCase):
     def test_the_checksum_marker_verifies(self):
         xml_str = build_tvshow_nfo(self.source)
         tree = ElementTree.fromstring(xml_str)
-        tubesync_id = [
+        tubesync_id = next(
             u for u in tree.findall('uniqueid') if u.get('type') == 'tubesync'
-        ][0]
+        )
         self.assertRegex(tubesync_id.get('checksum'), r'^sha256:[0-9a-f]{64}$')
         with temp_download_root():
             self.source.make_directory()
@@ -880,7 +880,6 @@ class ShowTitleCacheSafetyTestCase(TestCase):
     def test_a_lookup_invalidated_while_running_is_not_stored(self):
         def invalidate_mid_lookup(source):
             _invalidate_show_title_cache(source)
-            return None
 
         with patch(
             'sync.tvshow_nfo._cached_channel_metadata',
@@ -1018,9 +1017,11 @@ class TasksWriteTvshowNfoTestCase(TestCase):
 
     def test_download_source_images_waits_for_index_data(self):
         from sync.tasks import download_source_images
-        with patch('sync.tasks.write_tvshow_nfo') as mock_write:
-            with self.assertRaisesRegex(CancelExecution, 'data not yet available'):
-                download_source_images.call_local(str(self.source.pk))
+        with (
+            patch('sync.tasks.write_tvshow_nfo') as mock_write,
+            self.assertRaisesRegex(CancelExecution, 'data not yet available'),
+        ):
+            download_source_images.call_local(str(self.source.pk))
         # index_source writes the NFO itself once the data exists.
         mock_write.assert_not_called()
 
@@ -1034,9 +1035,9 @@ class TasksWriteTvshowNfoTestCase(TestCase):
             ),
             patch('sync.tasks.get_remote_image', side_effect=OSError('boom')),
             patch('sync.tasks.write_tvshow_nfo') as mock_write,
+            self.assertRaises(OSError),
         ):
-            with self.assertRaises(OSError):
-                download_source_images.call_local(str(self.source.pk))
+            download_source_images.call_local(str(self.source.pk))
         self.assert_called_for_source(mock_write)
 
     def _written_images(self, image_urls):

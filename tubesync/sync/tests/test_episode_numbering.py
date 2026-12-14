@@ -269,7 +269,7 @@ class EpisodeNumberingTestCase(TestCase):
         self.assertIsNone(b_item.published)
         self.assertIsNone(a_item.published)
         with self.assertRaises(ObjectDoesNotExist):
-            b_item.new_metadata
+            _ = b_item.new_metadata
         # Earlier `created` wins.
         self.assertEqual(b_item.episode_mmddnn, '110301')
         self.assertEqual(a_item.episode_mmddnn, '110302')
@@ -629,12 +629,12 @@ def temp_download_root():
         `write_text_file`'s callers are checked against) at one temporary
         directory, never the real downloads directory.
     '''
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        with (
-            override_settings(DOWNLOAD_ROOT=tmp_dir),
-            patch.object(media_file_storage, 'location', tmp_dir),
-        ):
-            yield tmp_dir
+    with (
+        tempfile.TemporaryDirectory() as tmp_dir,
+        override_settings(DOWNLOAD_ROOT=tmp_dir),
+        patch.object(media_file_storage, 'location', tmp_dir),
+    ):
+        yield tmp_dir
 
 
 class FrozenEpisodeNumberTestCase(TestCase):
@@ -777,7 +777,7 @@ class FrozenEpisodeNumberTestCase(TestCase):
                 f'count-{downloads}-new', aware(2026, 4, downloads, 9, 0, 0),
             )
             with CaptureQueriesContext(connection) as queries:
-                item.episode_mmddnn
+                _ = item.episode_mmddnn
             # One pass over the day's rows, not a COUNT plus a fetch.
             self.assertFalse(any(
                 'COUNT(' in query['sql'] for query in queries.captured_queries
@@ -927,7 +927,7 @@ class LazyEpisodeFormatKeysTestCase(TestCase):
     def test_unused_episode_keys_are_not_computed(self):
         with patch.object(Media, '_episode_day_index') as day_index:
             format_dict = self.media.format_dict
-            self.media.filename
+            _ = self.media.filename
         day_index.assert_not_called()
         self.assertNotIn('episode_mmddnn', format_dict)
         self.assertNotIn('episode_yyyy', format_dict)

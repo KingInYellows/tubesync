@@ -150,8 +150,8 @@ def validate_canonical_url(contract_source_type, canonical_key, canonical_url):
         # Contract 1.5.0: that prefix names video lists, created only
         # through POST /videolists (videolist.py).
         return [
-            'canonicalKey uses the reserved video-list prefix; '
-            'create video lists with POST /videolists.',
+            ('canonicalKey uses the reserved video-list prefix; '
+            'create video lists with POST /videolists.'),
         ]
     tubesync_source_type = contract_source_type_to_tubesync(contract_source_type)
     validator = youtube_validation_urls.get(tubesync_source_type)

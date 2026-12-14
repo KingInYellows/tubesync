@@ -194,14 +194,17 @@ jobs:
                 venv --python 3.14 .venv
               { set +x ; . .venv/bin/activate ; set -x ; }
 
-              for hat_repo in aio util json juggler; do
-                git clone "https://github.com/hat-open/hat-${hat_repo}.git"
+              # hat-util imports ESLintConf, removed in newer hat-doit.
+              # Constrain both the editable build and its isolated backend.
+              printf '%s\n' 'hat-doit==0.17.1' > build-constraints.txt
+              for spec in aio:v0.7.16 util:v0.6.26 json:v0.6.10 juggler:v0.7.8; do
+                hat_repo="${spec%:*}"
+                git clone --depth 1 --branch "${spec#*:}" "https://github.com/hat-open/hat-${hat_repo}.git"
                 (
                   cd "hat-${hat_repo}"
-                  latest_tag="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
-                  git switch --detach "${latest_tag}"
                   uv --no-config --no-progress \
-                    pip install --find-links "${wheels_dir}" --group dev -e .
+                    pip install --find-links "${wheels_dir}" --group dev -e . \
+                      --constraint ../build-constraints.txt --build-constraint ../build-constraints.txt
                   doit
                   find build -name '*.whl' -exec \
                     uv --no-config --no-managed-python --no-progress \
