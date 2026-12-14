@@ -322,6 +322,13 @@ jobs:
           platforms: linux/amd64
           push: false
           tags: ghcr.io/${{ needs.info.outputs.lowercase-github-repository_owner }}/${{ env.IMAGE_NAME }}:dive
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/sh
+      - name: Check bridge readiness under s6 with a fresh SQLite database
+        timeout-minutes: 4
+        run: bash .github/sh/bridge-image-smoke.sh 'ghcr.io/${{ needs.info.outputs.lowercase-github-repository_owner }}/${{ env.IMAGE_NAME }}:dive'
       - name: Analysis with `dive`
         continue-on-error: ${{ startsWith(github.head_ref || github.ref_name, 'test-') || startsWith(github.head_ref || github.ref_name, 'test/') }}
         run: |
