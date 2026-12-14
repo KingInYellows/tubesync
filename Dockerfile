@@ -125,8 +125,9 @@ RUN --mount=type=cache,id=apt-lib-cache-${TARGETARCH},sharing=private,target=/va
 # installs. Publish the merged root filesystem so the image keeps the
 # updates and drops the old copies.
 # PATH and CMD match debian:13-slim, which this stage stands in for.
-# The final ENTRYPOINT ["/init"] inherits that CMD.
+# The final ENTRYPOINT ["/init"] resets CMD to empty, just as with debian:13-slim.
 FROM scratch AS tubesync-base
+ARG TARGETARCH
 COPY --from=tubesync-base-root / /
 ENV DEBIAN_FRONTEND="noninteractive" \
     APT_KEEP_ARCHIVES=1 \
@@ -138,7 +139,7 @@ ENV DEBIAN_FRONTEND="noninteractive" \
     TERM="xterm" \
     PIP_NO_COMPILE=1 \
     PIP_ROOT_USER_ACTION='ignore' \
-    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 CMD ["bash"]
 
 FROM alpine:${ALPINE_VERSION} AS asfald-download
