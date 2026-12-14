@@ -1,0 +1,31 @@
+.github/sh/bridge-image-smoke.sh
+  s_e475ee18b575bd::t_d4accc5c8e3e98 1-42
+.github/workflows/ci.yaml
+  s_e475ee18b575bd::t_0824b3a6b56d2e 325-331
+Dockerfile
+  s_313f53bfe2d1a3::t_d62e56aea314d8 53,124-127,129-130,138-160
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c2c84a4b6851a1854ccaa9596a970767b3848c3d",
+  "prompts": {},
+  "sessions": {
+    "s_313f53bfe2d1a3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2766f-12e3-7231-8ccc-0115bc19fc67",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    },
+    "s_e475ee18b575bd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2766d-6e75-7a90-bdd8-77bbf99a855d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
