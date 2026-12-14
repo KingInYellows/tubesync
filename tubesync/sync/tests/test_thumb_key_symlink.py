@@ -3,6 +3,7 @@ import shutil
 import tempfile
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 
 from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -58,6 +59,17 @@ class ThumbKeySymlinkTests(TestCase):
     def tearDown(self):
         self.settings_override.disable()
         shutil.rmtree(self.media_root)
+
+    def test_index_thumbnail_waits_for_download_before_copy(self):
+        from sync.models.media__tasks import _copy_downloaded_thumbnail
+
+        self._save_thumb('blue')
+        with patch('sync.models.media__tasks.copy_thumbnail') as copy:
+            _copy_downloaded_thumbnail(self.media)
+            copy.assert_not_called()
+            Media.objects.filter(pk=self.media.pk).update(downloaded=True)
+            _copy_downloaded_thumbnail(self.media)
+            copy.assert_called_once_with(self.media)
 
     def test_late_thumbnail_preserves_concurrent_changes(self):
         from sync.models.media__tasks import _save_thumbnail

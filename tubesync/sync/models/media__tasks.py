@@ -212,6 +212,14 @@ def _save_thumbnail(media, data):
     )
 
 
+def _copy_downloaded_thumbnail(media):
+    # Indexing also fetches thumbnails for skipped and filtered items.
+    # Use the final filename if the download completed during the fetch.
+    media.refresh_from_db()
+    if media.downloaded and media.thumb_file_exists:
+        copy_thumbnail(media)
+
+
 def download_thumbnails_pycurl(self) -> Path | None:
     import pycurl
 
@@ -326,11 +334,8 @@ def download_thumbnails_pycurl(self) -> Path | None:
         if chosen_filename == filename_path.name:
             break
 
-    copy_thumbnail(self)
-
-    if thumb_path is None:
-        return
-
+    if thumb_path is not None:
+        _copy_downloaded_thumbnail(self)
     return thumb_path
 
 
@@ -439,11 +444,8 @@ def download_thumbnails(self) -> Path | None:
         rmtree(temp_dir, True)
         raise
 
-    copy_thumbnail(self)
-
-    if thumb_path is None:
-        return
-
+    if thumb_path is not None:
+        _copy_downloaded_thumbnail(self)
     return thumb_path
 
 
