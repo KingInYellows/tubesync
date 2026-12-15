@@ -1,0 +1,23 @@
+tubesync/medianest_bridge/docs/compatibility-matrix.md
+  s_e475ee18b575bd::t_d0c8b04b95e329 144
+tubesync/medianest_bridge/docs/release-notes-bridge-v1.10.0.md
+  s_e475ee18b575bd::t_109a6b07728ccd 9-16,59-71
+tubesync/medianest_bridge/docs/rollback.md
+  s_e475ee18b575bd::t_088dbfe1c24db1 1-36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "fffc0e4c0c2a68401e16a1ea0dea22c074bce400",
+  "prompts": {},
+  "sessions": {
+    "s_e475ee18b575bd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2766d-6e75-7a90-bdd8-77bbf99a855d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
