@@ -6,8 +6,14 @@ bringing upstream fixes, `django.tasks` (`django_tasks_db`), `huey[stats]`,
 and `Source.audio_track` while preserving `medianest_bridge` contract
 `1.9.0` parity and MediaNest's Plex/SQLite safeguards.
 
-Tagging and image publication are human-gated actions for the repository
-owner.
+[Published December 15, 2026](https://github.com/KingInYellows/tubesync/releases/tag/bridge-v1.10.0)
+from `84eb4cb7ffe912a5e4acda7fbf5248ba97456491` (#101).
+The [release build](https://github.com/KingInYellows/tubesync/actions/runs/49487278971)
+published this multi-platform image index for amd64 and arm64.
+
+```text
+ghcr.io/kinginyellows/tubesync@sha256:82329d335513c8820853fc731cf44fed194e65f11e5662a7e9810006cb82e29b
+```
 
 ## What ships
 
@@ -50,8 +56,16 @@ bridge API.
 
 ## Upgrade and rollback
 
-**Rollback floor — back up `/config/db.sqlite3` before upgrading.**
-Upgrading from `bridge-v1.9.0` applies upstream `sync` migrations (`0038`,
-`0039`) and creates `django_tasks_db` tables. Rolling back to
-`bridge-v1.9.0` after upgrading requires restoring the pre-upgrade database
-backup (or reversing those migrations before downgrading the image).
+Stop TubeSync before copying the full `/config` directory, including any
+SQLite WAL and SHM files. Snapshot the media dataset during the same pause.
+Record the previous image digest and keep the backups together.
+
+Upgrading from 1.9.0 applies two `sync` migrations (`0038` and `0039`),
+21 `django_tasks_database` migrations and one `hueystats` migration.
+Before resuming work, check `GET /api/medianest/v1/meta` from the MediaNest
+host and confirm the database, workers and queues are healthy in
+`GET /api/medianest/v1/health/ready`.
+
+Returning to 1.9.0 requires a pre-upgrade database restore or a verified
+reversal of the intervening migrations. Review [rollback requirements](rollback.md)
+before switching images.
