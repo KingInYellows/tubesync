@@ -56,9 +56,19 @@ bridge API.
 
 ## Upgrade and rollback
 
-Stop TubeSync before copying the full `/config` directory, including any
-SQLite WAL and SHM files. Snapshot the media dataset during the same pause.
-Record the previous image digest and keep the backups together.
+Before upgrading, stop TubeSync and any other writers. During the same
+maintenance window, copy the full `/config` directory, snapshot the media
+dataset and back up the database in use.
+
+- For local SQLite, include `db.sqlite3` and any WAL and SHM files in the
+  configuration copy.
+- If `DATABASE_CONNECTION` selects PostgreSQL or MySQL/MariaDB, take a
+  consistent backup of that external database with its native backup tools.
+  Copying `/config` alone leaves out the external database.
+
+Verify the backups are restorable before upgrading. Keep the database
+backup, configuration copy, media snapshot and previous image digest
+together as one recovery point.
 
 Upgrading from 1.9.0 applies two `sync` migrations (`0038` and `0039`),
 21 `django_tasks_database` migrations and one `hueystats` migration.

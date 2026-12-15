@@ -15,15 +15,26 @@ HTTP contract 1.9.0, but the upstream database schema changed.
    missing a migration. It cannot establish downgrade compatibility.
 3. If the older image cannot use the current schema, stop new work and
    preserve the current database, configuration and media before recovery.
-   Reconcile writes since the backup. Restore the paired pre-upgrade
-   configuration and media for an exact return, or rehearse and verify a
-   migration reversal on an isolated copy before considering it in production.
-   A restore can discard newer work.
+   Reconcile writes since the backup. For an exact return, restore the
+   pre-upgrade database (including a separate external database backup
+   when applicable), configuration and media from the same recovery point.
+   A restore can discard newer work. If considering a migration reversal,
+   rehearse it on an isolated copy first. Keep TubeSync stopped until the
+   restore or reversal is complete and verified.
 
 ## Image-level rollback
 
-Only use an image-only rollback if the previous build can read the current
-database and media state. Follow the
+Require evidence that the target build can **read and write** the current
+database and handle the existing media state. Rehearse source creation and
+updates on an isolated database copy with disposable media. If compatibility
+is unknown or a write fails, stop and follow the schema recovery steps above.
+
+For example, [sync migration 0038](../../sync/migrations/0038_source_audio_track.py)
+adds a required `audio_track` column. Its default lives in Django. Older
+builds omit the column when inserting a source, so inserts can fail even
+when reads succeed. Never use an image-only rollback across this change.
+
+Follow the
 [MediaNest two-host procedure](https://github.com/KingInYellows/medianest/blob/main/docs/deployment/two-host-rollback.md)
 for containment, backups and restore order. If both applications need to
 move back, roll back MediaNest first.
