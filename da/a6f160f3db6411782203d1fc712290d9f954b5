@@ -1,0 +1,21 @@
+tubesync/medianest_bridge/docs/release-notes-bridge-v1.10.0.md
+  s_e475ee18b575bd::t_2114cb91094242 59-71
+tubesync/medianest_bridge/docs/rollback.md
+  s_e475ee18b575bd::t_70995dd1b83b21 18-23,27-37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "daa6f160f3db6411782203d1fc712290d9f954b5",
+  "prompts": {},
+  "sessions": {
+    "s_e475ee18b575bd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2766d-6e75-7a90-bdd8-77bbf99a855d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
