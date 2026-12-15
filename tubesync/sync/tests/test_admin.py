@@ -14,6 +14,7 @@ from sync.choices import (
 )
 
 from .fixtures import all_test_metadata
+
 metadata = all_test_metadata['boring']
 
 
@@ -92,7 +93,7 @@ class MediaAdminBulkActionsTestCase(TestCase):
         with patch('sync.admin.save_media') as mock_save_media:
             self.model_admin.enable_skip(self.request, queryset)
 
-        mock_save_media.map.assert_not_called()
+        mock_save_media.enqueue.assert_not_called()
 
     @override_settings(SAVE_MEDIA_AFTER_BULK_ACTION=True)
     def test_save_media_tasks_queued_when_enabled(self):
@@ -101,10 +102,10 @@ class MediaAdminBulkActionsTestCase(TestCase):
         with patch('sync.admin.save_media') as mock_save_media:
             self.model_admin.enable_skip(self.request, queryset)
 
-        mock_save_media.map.assert_called_once()
-        queued = set(mock_save_media.map.call_args.args[0])
         expected = {
             str(media_uuid)
             for media_uuid in queryset.values_list('uuid', flat=True)
         }
+        queued = {call.args[0] for call in mock_save_media.enqueue.call_args_list}
+        self.assertEqual(mock_save_media.enqueue.call_count, len(expected))
         self.assertEqual(queued, expected)

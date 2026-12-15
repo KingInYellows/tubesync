@@ -27,7 +27,7 @@ from common.utils import getenv
 # This app's release version, reported as GET /meta's bridgeVersion and
 # matching the bridge-v* tag. The contract version it implements is
 # medianest_bridge/contract/bridge-openapi.v1.yaml's info.version.
-BRIDGE_VERSION = '1.9.0'
+BRIDGE_VERSION = '1.10.0'
 
 # Built-in profile applied when MEDIANEST_BRIDGE_SOURCE_DEFAULTS is unset
 # (distinct from an explicit `{}`, which means "no overrides" -- see
@@ -461,7 +461,7 @@ def load_validated_source_defaults(source_types=None):
             continue
         try:
             errors.extend(_source_type_errors(source_type, overlay))
-        except Exception:
+        except Exception:  # noqa: BLE001
             log.exception(
                 'medianest_bridge: unexpected error validating '
                 'MEDIANEST_BRIDGE_SOURCE_DEFAULTS for %r',

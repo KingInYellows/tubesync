@@ -247,9 +247,8 @@ def _resolve_show_title_from_data(source, cached):
     if cached_title and source.is_playlist:
         return cached_title
     media_title, media_retrieved = _media_title(source)
-    if cached_title and media_title and media_retrieved is not None:
-        if media_retrieved > cached.retrieved:
-            return media_title
+    if cached_title and media_title and media_retrieved is not None and media_retrieved > cached.retrieved:
+        return media_title
     return cached_title or media_title or None
 
 

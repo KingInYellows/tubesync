@@ -1,5 +1,7 @@
 '''
-    T4 migration/upgrade proof, item (a): the fork adds zero migrations.
+    T4 migration/upgrade proof, item (a): the fork adds zero upstream-app
+    migrations (no migrations added to upstream `sync` or `common`;
+    `medianest_bridge` owns its own isolated migrations).
     This has been checked manually on every T1-T4 commit via
     `manage.py makemigrations --check --dry-run` in the container harness
     (see every T1-T4 commit message and PR body for the exact command +
@@ -50,6 +52,7 @@ class ZeroMigrationsTestCase(SimpleTestCase):
         self.assertEqual(
             result.returncode, 0,
             f'makemigrations --check found unrecorded model changes (exit '
-            f'{result.returncode}) -- the fork is supposed to add zero '
-            f'migrations. stdout: {result.stdout!r} stderr: {result.stderr!r}',
+            f'{result.returncode}) -- the fork must keep all model changes '
+            f'captured cleanly with zero unrecorded upstream-app changes. '
+            f'stdout: {result.stdout!r} stderr: {result.stderr!r}',
         )

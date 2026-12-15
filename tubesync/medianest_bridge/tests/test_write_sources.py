@@ -913,7 +913,7 @@ class SyncSourceEndpointTestCase(BridgeTestCase):
         pending = TaskHistory.objects.create(
             name='sync.tasks.index_source',
             task_id=str(uuid.uuid4()),
-            task_params=[['{}'.format(source.pk)], ''],
+            task_params=[[f'{source.pk}'], ''],
             verbose_name='Index media from source "Test" once',
             scheduled_at=far_future,
             end_at=stale_end_at,
@@ -967,7 +967,7 @@ class SyncSourceEndpointTestCase(BridgeTestCase):
         terminal = TaskHistory.objects.create(
             name='sync.tasks.index_source',
             task_id=str(uuid.uuid4()),
-            task_params=[['{}'.format(source.pk)], ''],
+            task_params=[[f'{source.pk}'], ''],
             verbose_name='Index media from source "Test" once',
             scheduled_at=long_past,
             end_at=long_past,
@@ -1008,7 +1008,7 @@ class SyncSourceEndpointTestCase(BridgeTestCase):
         slow = TaskHistory.objects.create(
             name='sync.tasks.index_source',
             task_id=str(uuid.uuid4()),
-            task_params=[['{}'.format(source.pk)], ''],
+            task_params=[[f'{source.pk}'], ''],
             verbose_name='Index media from source "Test" once (create)',
             scheduled_at=timezone.now() + timedelta(seconds=600),
             end_at=timezone.now(),
@@ -1016,7 +1016,7 @@ class SyncSourceEndpointTestCase(BridgeTestCase):
         fast = TaskHistory.objects.create(
             name='sync.tasks.index_source',
             task_id=str(uuid.uuid4()),
-            task_params=[['{}'.format(source.pk)], ''],
+            task_params=[[f'{source.pk}'], ''],
             verbose_name='Index media from source "Test" once (native sync-now)',
             scheduled_at=timezone.now() + timedelta(seconds=30),
             end_at=timezone.now(),
@@ -1051,7 +1051,7 @@ class SyncSourceEndpointTestCase(BridgeTestCase):
         stale = TaskHistory.objects.create(
             name='sync.tasks.index_source',
             task_id=str(uuid.uuid4()),
-            task_params=[['{}'.format(source.pk)], ''],
+            task_params=[[f'{source.pk}'], ''],
             verbose_name='[revoked] Index media from source "x" once',
             scheduled_at=timezone.now() + timedelta(seconds=600),
             end_at=timezone.now(),
@@ -1091,7 +1091,7 @@ class SyncSourceEndpointTestCase(BridgeTestCase):
         pending = TaskHistory.objects.create(
             name='sync.tasks.index_source',
             task_id=str(uuid.uuid4()),
-            task_params=[['{}'.format(source.pk)], ''],
+            task_params=[[f'{source.pk}'], ''],
             verbose_name='Index media from source "Test" once',
             scheduled_at=timezone.now() + timedelta(seconds=600),
             end_at=timezone.now(),

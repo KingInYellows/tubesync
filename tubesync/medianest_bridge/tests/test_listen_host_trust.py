@@ -82,11 +82,13 @@ class DispatchWarningIntegrationTestCase(BridgeTestCase):
 
     def test_warning_logged_on_request_when_degraded(self):
         self.enable_bridge(MEDIANEST_BRIDGE_ALLOWED_CIDRS='127.0.0.1/32')
-        with env_override(LISTEN_HOST='192.168.1.68'):
-            with patch('medianest_bridge.views.log') as mock_log:
-                response = self.client.get(
-                    LIVE_URL, HTTP_X_REAL_IP='127.0.0.1', **self.auth_header(),
-                )
+        with (
+            env_override(LISTEN_HOST='192.168.1.68'),
+            patch('medianest_bridge.views.log') as mock_log,
+        ):
+            response = self.client.get(
+                LIVE_URL, HTTP_X_REAL_IP='127.0.0.1', **self.auth_header(),
+            )
         self.assertEqual(response.status_code, 200)
         mock_log.warning.assert_called_once()
         warning_text = mock_log.warning.call_args.args[0]
@@ -95,16 +97,20 @@ class DispatchWarningIntegrationTestCase(BridgeTestCase):
 
     def test_no_warning_logged_when_listen_host_loopback(self):
         self.enable_bridge(MEDIANEST_BRIDGE_ALLOWED_CIDRS='127.0.0.1/32')
-        with env_override(LISTEN_HOST='127.0.0.1'):
-            with patch('medianest_bridge.views.log') as mock_log:
-                self.client.get(
-                    LIVE_URL, HTTP_X_REAL_IP='127.0.0.1', **self.auth_header(),
-                )
+        with (
+            env_override(LISTEN_HOST='127.0.0.1'),
+            patch('medianest_bridge.views.log') as mock_log,
+        ):
+            self.client.get(
+                LIVE_URL, HTTP_X_REAL_IP='127.0.0.1', **self.auth_header(),
+            )
         mock_log.warning.assert_not_called()
 
     def test_no_warning_logged_when_no_cidrs_configured(self):
         self.enable_bridge()
-        with env_override(LISTEN_HOST='192.168.1.68'):
-            with patch('medianest_bridge.views.log') as mock_log:
-                self.client.get(LIVE_URL, **self.auth_header())
+        with (
+            env_override(LISTEN_HOST='192.168.1.68'),
+            patch('medianest_bridge.views.log') as mock_log,
+        ):
+            self.client.get(LIVE_URL, **self.auth_header())
         mock_log.warning.assert_not_called()

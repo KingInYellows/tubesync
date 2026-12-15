@@ -2,12 +2,15 @@
 
 Two claims, verified separately, per the T4 hardening brief:
 
-1. **The fork adds zero migrations.** Automated, in the test suite:
+1. **The fork adds zero upstream-app migrations.** Automated, in the test suite:
    `medianest_bridge/tests/test_migrations.py::ZeroMigrationsTestCase`
    runs `manage.py makemigrations --check --dry-run` as a genuinely
    separate `subprocess.run(...)` call and fails the test if its exit
    code is non-zero -- i.e. if any model change (in `medianest_bridge` or
    anywhere else) is ever left uncaptured by an existing migration file.
+   Bridge-only model migrations (`medianest_bridge.0001_video_file_removal`)
+   stay isolated inside `medianest_bridge`; upstream `sync` and `common`
+   never carry fork-added migrations.
    **Not** `django.core.management.call_command()` in-process: an earlier
    version tried exactly that, and it corrupted shared Django app/
    migration-loader state for every test running afterward in the same
@@ -83,39 +86,38 @@ rm -rf /tmp/shared-upgrade-db
 
 ## Captured result (this exact run)
 
-Re-run 2026-11-25 for the re-pin to upstream v0.18.4
-(`255b5b754ef8d47f79af58438b137e1374a63a94`), against the fork branch that
-merges it. Docker was not available, so steps 1-4 ran in a local
-Python 3.12 virtualenv built from the merged `Pipfile` (dev packages,
-without `mysqlclient`), with `patches/yt_dlp` copied in as the container
-does. Otherwise the procedure is the one above. The first run, against
-`3b9d72f2`, applied 30 migrations in step 1.
+Re-run 2026-12-14 for the re-pin to upstream `v0.19.4`
+(`80b82997b1e049dced94bf614a31e0421ed2b39d`), against `chore/sync-upstream-v0.19.4`.
+The production `Dockerfile` build hit the sandbox's known Cosmopolitan APE
+`binfmt_misc` exit-127 limit in `quickjs-extracted` (see
+`image-build-proof.md`), so both rehearsals below ran inside a
+`debian:13-slim` test container built from the merged `Pipfile` (all
+runtime + dev packages, including `django-tasks-db==0.13.0`,
+`huey[stats]`, `mysqlclient`, and `patches/yt_dlp`), against fresh
+throwaway SQLite databases and disposable git worktrees.
 
-**Step 1 -- upstream-base checkout, fresh database:**
-All migrations applied without error. Afterwards `django_migrations`
-held 62 rows, the last `sync` one being `0037_alter_source_fallback`
-(40 `sync`, 4 `common`). This is the "existing TubeSync database" state
-the upgrade proof starts from.
+### Rehearsal A -- Upstream `v0.19.4` database -> synced fork
 
-**Step 2 -- same database file, codebase swapped to the fork HEAD
-(`medianest_bridge` now in `INSTALLED_APPS`):**
+**Step 1 -- upstream-base checkout (`v0.19.4`), fresh database:**
+All upstream migrations applied cleanly (`admin`, `auth`, `common` `0001`-`0004`,
+`contenttypes`, `django_tasks_database` `0001`-`0021`, `hueystats` `0001`,
+`sessions`, `sync` `0001`-`0039_alter_metadata_options_alter_metadataformat_options`).
+
+**Step 2 -- same database file, codebase swapped to the synced fork HEAD:**
 ```
 Operations to perform:
-  Apply all migrations: admin, auth, common, contenttypes, sessions, sync
+  Apply all migrations: admin, auth, common, contenttypes, django_tasks_database, hueystats, medianest_bridge, sessions, sync
 Running pre-migrate handlers for application admin
 [... pre-migrate handlers for every installed app, including django_huey ...]
 Running migrations:
-  No migrations to apply.
+  Applying medianest_bridge.0001_video_file_removal... OK (0.020s)
 Running post-migrate handlers for application admin
 [... post-migrate handlers for every installed app ...]
 ```
-**"No migrations to apply."** -- the upgrade is a clean no-op at the
-schema level. `medianest_bridge` appearing in `INSTALLED_APPS` triggers
-Django's pre/post-migrate signal machinery for it like any other app, but
-requires zero schema changes, because it defines zero models.
+Only the bridge's own isolated `medianest_bridge.0001_video_file_removal`
+applied; zero upstream `sync` or `common` migrations were added or altered.
 
-**Step 3 -- `makemigrations --check --dry-run` on the upgraded database's
-codebase:**
+**Step 3 -- `makemigrations --check --dry-run` on the upgraded database's codebase:**
 ```
 No changes detected
 ```
@@ -125,18 +127,36 @@ No changes detected
 System check identified no issues (0 silenced).
 ```
 
+### Rehearsal B -- Live upgrade (`bridge-v1.9.0` database -> synced fork)
+
+**Step 1 -- `bridge-v1.9.0` (`1dea9993`) checkout, fresh database:**
+Applied `v0.18.4` upstream migrations (`sync` through `0037_alter_source_fallback`,
+`common` `0001`-`0004`) plus `medianest_bridge.0001_video_file_removal`.
+
+**Step 2 -- same database file, codebase swapped to the synced fork HEAD:**
+```
+Operations to perform:
+  Apply all migrations: admin, auth, common, contenttypes, django_tasks_database, hueystats, medianest_bridge, sessions, sync
+Running migrations:
+  Applying django_tasks_database.0001_initial... OK
+  [... django_tasks_database.0002 through 0021 ...]
+  Applying hueystats.0001_initial... OK (0.015s)
+  Applying sync.0038_source_audio_track... OK (0.023s)
+  Applying sync.0039_alter_metadata_options_alter_metadataformat_options... OK (0.020s)
+```
+Followed by `No changes detected` (`makemigrations --check --dry-run`) and
+`System check identified no issues (0 silenced).` (`manage.py check`).
+
 ## What this does and does not prove
 
-Proves: the fork's `INSTALLED_APPS`/`urls.py`/`common/middleware.py`
-changes (T1-T4's full diff) can be applied to a database that already
-has every upstream migration applied, with zero migration operations,
-zero errors, and a clean post-upgrade `check`/`makemigrations --check`.
+Proves: the fork adds zero migrations to upstream `sync`/`common` and
+cleanly applies both (a) from an upstream `v0.19.4` database (applying
+only `medianest_bridge.0001_video_file_removal`), and (b) from a
+`bridge-v1.9.0` database (applying only upstream `django_tasks_database`,
+`hueystats`, and `sync.0038`/`0039`), with zero unrecorded model changes
+and a clean `manage.py check`.
 
 Does not prove: anything about a real Docker image upgrade's *file
 system* layer (image layer changes, volume permissions, s6-overlay
 service definition changes) -- only the Django/database layer, which is
-what "the fork adds zero migrations" is actually a claim about. A full
-image-level upgrade rehearsal is out of scope for T4 (no destructive
-steps, no live deployment, per this program's standing safety rules) and
-would belong to whichever slice first does a real container upgrade
-exercise.
+what the schema-upgrade proof checks.

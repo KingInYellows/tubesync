@@ -36,7 +36,9 @@ def _isdir_side_effect(present_dirs):
     def _isdir(path):
         if path in present_dirs:
             return True
-        if path == '/run/service' or path.startswith('/run/service/'):
+        if (
+            path == '/run/service' or path.startswith(('/run/service/', readiness.DJANGO_TASKS_DEFAULT_INSTANCES_DIR + '/')) or path == readiness.DJANGO_TASKS_DEFAULT_INSTANCES_DIR
+        ):
             return path in present_dirs
         return REAL_ISDIR(path)
     return _isdir
@@ -44,16 +46,20 @@ def _isdir_side_effect(present_dirs):
 
 def _exists_side_effect(present_paths):
     def _exists(path):
-        if path.startswith('/run/service/'):
+        if (
+            path.startswith(('/run/service/', readiness.DJANGO_TASKS_DEFAULT_INSTANCES_DIR + '/'))
+        ):
             return path in present_paths
         return REAL_EXISTS(path)
     return _exists
 
 
 def _svstat_side_effect(pids):
-    '''pids: dict of service_name -> pid (0 means "down but observable").'''
+    '''pids: dict of service_name (or path) -> pid (0 means "down but observable").'''
     def _check_output(cmd, **kwargs):
         path = cmd[-1]
+        if path in pids:
+            return f'{pids[path]}\n'.encode()
         name = path.rsplit('/', 1)[-1]
         if name not in pids:
             raise subprocess.CalledProcessError(1, cmd)
@@ -75,19 +81,20 @@ class WorkersCheckTestCase(ReadinessCacheResetMixin, SimpleTestCase):
             result = readiness.check_workers()
         self.assertEqual(result['status'], 'unknown')
 
-    def test_healthy_when_all_four_running(self):
-        present = {'/run/service'} | {f'/run/service/{n}' for n in readiness.HUEY_SERVICE_NAMES}
-        pids = {n: 100 + i for i, n in enumerate(readiness.HUEY_SERVICE_NAMES)}
+    def test_healthy_when_all_seven_running(self):
+        present = {'/run/service'} | {f'/run/service/{n}' for n in readiness.WORKER_SERVICE_NAMES}
+        pids = {n: 100 + i for i, n in enumerate(readiness.WORKER_SERVICE_NAMES)}
         with (
             patch.object(readiness.os.path, 'isdir', _isdir_side_effect(present)),
             patch.object(readiness.subprocess, 'check_output', _svstat_side_effect(pids)),
         ):
             result = readiness.check_workers()
         self.assertEqual(result['status'], 'healthy')
+        self.assertIn('7/7', result['detail'])
 
     def test_degraded_when_some_down(self):
-        present = {'/run/service'} | {f'/run/service/{n}' for n in readiness.HUEY_SERVICE_NAMES}
-        pids = dict.fromkeys(readiness.HUEY_SERVICE_NAMES, 100)
+        present = {'/run/service'} | {f'/run/service/{n}' for n in readiness.WORKER_SERVICE_NAMES}
+        pids = dict.fromkeys(readiness.WORKER_SERVICE_NAMES, 100)
         pids['huey-net-limited'] = 0  # down/not started
         with (
             patch.object(readiness.os.path, 'isdir', _isdir_side_effect(present)),
@@ -97,9 +104,42 @@ class WorkersCheckTestCase(ReadinessCacheResetMixin, SimpleTestCase):
         self.assertEqual(result['status'], 'degraded')
         self.assertIn('huey-net-limited', result['detail'])
 
+    def test_degraded_when_django_tasks_service_down(self):
+        present = {'/run/service'} | {f'/run/service/{n}' for n in readiness.WORKER_SERVICE_NAMES}
+        pids = dict.fromkeys(readiness.WORKER_SERVICE_NAMES, 100)
+        pids['django-tasks-net-limited'] = -1
+        with (
+            patch.object(readiness.os.path, 'isdir', _isdir_side_effect(present)),
+            patch.object(readiness.subprocess, 'check_output', _svstat_side_effect(pids)),
+        ):
+            result = readiness.check_workers()
+        self.assertEqual(result['status'], 'degraded')
+        self.assertEqual(result['reason'], readiness.REASON_WORKER_DOWN)
+        self.assertIn('6/7', result['detail'])
+        self.assertIn('down: django-tasks-net-limited', result['detail'])
+
+    def test_django_tasks_default_instances_monitored_individually(self):
+        inst_dir = readiness.DJANGO_TASKS_DEFAULT_INSTANCES_DIR
+        present = (
+            {'/run/service', inst_dir, f'{inst_dir}/1', f'{inst_dir}/2'}
+            | {f'/run/service/{n}' for n in readiness.WORKER_SERVICE_NAMES}
+        )
+        pids = {n: 100 for n in readiness.WORKER_SERVICE_NAMES if n != 'django-tasks-default'}
+        pids[f'{inst_dir}/1'] = 201
+        pids[f'{inst_dir}/2'] = -1
+        with (
+            patch.object(readiness.os.path, 'isdir', _isdir_side_effect(present)),
+            patch.object(readiness.os, 'listdir', return_value=['2', '1']),
+            patch.object(readiness.subprocess, 'check_output', _svstat_side_effect(pids)),
+        ):
+            result = readiness.check_workers()
+        self.assertEqual(result['status'], 'degraded')
+        self.assertIn('7/8', result['detail'])
+        self.assertIn('down: django-tasks-default#2', result['detail'])
+
     def test_unavailable_when_none_running(self):
-        present = {'/run/service'} | {f'/run/service/{n}' for n in readiness.HUEY_SERVICE_NAMES}
-        pids = dict.fromkeys(readiness.HUEY_SERVICE_NAMES, 0)
+        present = {'/run/service'} | {f'/run/service/{n}' for n in readiness.WORKER_SERVICE_NAMES}
+        pids = dict.fromkeys(readiness.WORKER_SERVICE_NAMES, 0)
         with (
             patch.object(readiness.os.path, 'isdir', _isdir_side_effect(present)),
             patch.object(readiness.subprocess, 'check_output', _svstat_side_effect(pids)),
@@ -108,7 +148,7 @@ class WorkersCheckTestCase(ReadinessCacheResetMixin, SimpleTestCase):
         self.assertEqual(result['status'], 'unavailable')
 
     def test_svstat_timeout_treated_as_down_not_crash(self):
-        present = {'/run/service'} | {f'/run/service/{n}' for n in readiness.HUEY_SERVICE_NAMES}
+        present = {'/run/service'} | {f'/run/service/{n}' for n in readiness.WORKER_SERVICE_NAMES}
 
         def raises_timeout(cmd, **kwargs):
             raise subprocess.TimeoutExpired(cmd, kwargs.get('timeout', 2))
@@ -124,9 +164,9 @@ class WorkersCheckTestCase(ReadinessCacheResetMixin, SimpleTestCase):
     def test_stopped_service_pid_minus_one_is_down(self):
         # MED-624: s6-svstat prints -1 for a stopped service (stop-queue
         # uses `s6-svc -D`). -1 is truthy, so it used to count as running
-        # and the check said 4/4 while huey-net-limited was stopped.
-        present = {'/run/service'} | {f'/run/service/{n}' for n in readiness.HUEY_SERVICE_NAMES}
-        pids = dict.fromkeys(readiness.HUEY_SERVICE_NAMES, 100)
+        # and the check said all consumers were up while huey-net-limited was stopped.
+        present = {'/run/service'} | {f'/run/service/{n}' for n in readiness.WORKER_SERVICE_NAMES}
+        pids = dict.fromkeys(readiness.WORKER_SERVICE_NAMES, 100)
         pids['huey-net-limited'] = -1
         with (
             patch.object(readiness.os.path, 'isdir', _isdir_side_effect(present)),
@@ -135,12 +175,12 @@ class WorkersCheckTestCase(ReadinessCacheResetMixin, SimpleTestCase):
             result = readiness.check_workers()
         self.assertEqual(result['status'], 'degraded')
         self.assertEqual(result['reason'], readiness.REASON_WORKER_DOWN)
-        self.assertIn('3/4', result['detail'])
+        self.assertIn('6/7', result['detail'])
         self.assertIn('down: huey-net-limited', result['detail'])
 
     def test_all_stopped_pid_minus_one_is_unavailable(self):
-        present = {'/run/service'} | {f'/run/service/{n}' for n in readiness.HUEY_SERVICE_NAMES}
-        pids = dict.fromkeys(readiness.HUEY_SERVICE_NAMES, -1)
+        present = {'/run/service'} | {f'/run/service/{n}' for n in readiness.WORKER_SERVICE_NAMES}
+        pids = dict.fromkeys(readiness.WORKER_SERVICE_NAMES, -1)
         with (
             patch.object(readiness.os.path, 'isdir', _isdir_side_effect(present)),
             patch.object(readiness.subprocess, 'check_output', _svstat_side_effect(pids)),
@@ -150,8 +190,8 @@ class WorkersCheckTestCase(ReadinessCacheResetMixin, SimpleTestCase):
         self.assertEqual(result['reason'], readiness.REASON_WORKER_DOWN)
 
     def test_healthy_carries_no_reason(self):
-        present = {'/run/service'} | {f'/run/service/{n}' for n in readiness.HUEY_SERVICE_NAMES}
-        pids = dict.fromkeys(readiness.HUEY_SERVICE_NAMES, 100)
+        present = {'/run/service'} | {f'/run/service/{n}' for n in readiness.WORKER_SERVICE_NAMES}
+        pids = dict.fromkeys(readiness.WORKER_SERVICE_NAMES, 100)
         with (
             patch.object(readiness.os.path, 'isdir', _isdir_side_effect(present)),
             patch.object(readiness.subprocess, 'check_output', _svstat_side_effect(pids)),
@@ -169,7 +209,7 @@ class QueuesCheckTestCase(ReadinessCacheResetMixin, SimpleTestCase):
         self.assertEqual(result['status'], 'unknown')
 
     def test_healthy_when_no_down_file(self):
-        present_dirs = {'/run/service'} | {f'/run/service/{n}' for n in readiness.HUEY_SERVICE_NAMES}
+        present_dirs = {'/run/service'} | {f'/run/service/{n}' for n in readiness.WORKER_SERVICE_NAMES}
         with (
             patch.object(readiness.os.path, 'isdir', _isdir_side_effect(present_dirs)),
             patch.object(readiness.os.path, 'exists', _exists_side_effect(set())),
@@ -179,7 +219,7 @@ class QueuesCheckTestCase(ReadinessCacheResetMixin, SimpleTestCase):
         self.assertEqual(result['status'], 'healthy')
 
     def test_degraded_when_queue_administratively_paused_via_down_file(self):
-        present_dirs = {'/run/service'} | {f'/run/service/{n}' for n in readiness.HUEY_SERVICE_NAMES}
+        present_dirs = {'/run/service'} | {f'/run/service/{n}' for n in readiness.WORKER_SERVICE_NAMES}
         down_files = {'/run/service/huey-net-limited/down'}
         with (
             patch.object(readiness.os.path, 'isdir', _isdir_side_effect(present_dirs)),
@@ -190,11 +230,30 @@ class QueuesCheckTestCase(ReadinessCacheResetMixin, SimpleTestCase):
         self.assertEqual(result['status'], 'degraded')
         self.assertIn('huey-net-limited', result['detail'])
 
+    def test_degraded_when_django_tasks_instance_paused(self):
+        inst_dir = readiness.DJANGO_TASKS_DEFAULT_INSTANCES_DIR
+        present_dirs = (
+            {'/run/service', inst_dir, f'{inst_dir}/1'}
+            | {f'/run/service/{n}' for n in readiness.WORKER_SERVICE_NAMES}
+        )
+        down_files = {f'{inst_dir}/1/down'}
+        with (
+            patch.object(readiness.os.path, 'isdir', _isdir_side_effect(present_dirs)),
+            patch.object(readiness.os, 'listdir', return_value=['1']),
+            patch.object(readiness.os.path, 'exists', _exists_side_effect(down_files)),
+            patch.object(readiness, '_s6_path_wanted_up', return_value=True),
+            patch.object(readiness, '_s6_service_wanted_up', return_value=True),
+        ):
+            result = readiness.check_queues()
+        self.assertEqual(result['status'], 'degraded')
+        self.assertEqual(result['reason'], readiness.REASON_QUEUE_PAUSED)
+        self.assertIn('django-tasks-default#1', result['detail'])
+
     def test_degraded_when_queue_administratively_paused_via_wantedup(self):
-        present_dirs = {'/run/service'} | {f'/run/service/{n}' for n in readiness.HUEY_SERVICE_NAMES}
+        present_dirs = {'/run/service'} | {f'/run/service/{n}' for n in readiness.WORKER_SERVICE_NAMES}
 
         def wanted_up(name):
-            return False if name == 'huey-net-limited' else True
+            return name != 'huey-net-limited'
 
         with (
             patch.object(readiness.os.path, 'isdir', _isdir_side_effect(present_dirs)),
@@ -206,7 +265,7 @@ class QueuesCheckTestCase(ReadinessCacheResetMixin, SimpleTestCase):
         self.assertIn('huey-net-limited', result['detail'])
 
     def test_unknown_when_wantedup_cannot_be_queried(self):
-        present_dirs = {'/run/service'} | {f'/run/service/{n}' for n in readiness.HUEY_SERVICE_NAMES}
+        present_dirs = {'/run/service'} | {f'/run/service/{n}' for n in readiness.WORKER_SERVICE_NAMES}
 
         def wanted_up(name):
             return None if name == 'huey-net-limited' else True
@@ -222,7 +281,7 @@ class QueuesCheckTestCase(ReadinessCacheResetMixin, SimpleTestCase):
 
 
     def _paused_net_limited(self):
-        present_dirs = {'/run/service'} | {f'/run/service/{n}' for n in readiness.HUEY_SERVICE_NAMES}
+        present_dirs = {'/run/service'} | {f'/run/service/{n}' for n in readiness.WORKER_SERVICE_NAMES}
 
         def wanted_up(name):
             return name != 'huey-net-limited'

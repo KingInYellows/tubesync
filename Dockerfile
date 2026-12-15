@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # check=error=true
 
-ARG BGUTIL_YTDLP_POT_PROVIDER_VERSION="1.3.2"
+ARG BGUTIL_YTDLP_POT_PROVIDER_VERSION="2.0.2"
 ARG FFMPEG_VERSION="N"
 ARG YTDLP_EJS_VERSION="0.8.0"
 
@@ -10,11 +10,11 @@ ARG ASFALD_VERSION="0.6.0"
 ARG SHA256_ASFALD_AMD64="017cdc44d767bb4733a3bd3fa5f97719e3f58236d006321dfae1924fdda3de9d"
 ARG SHA256_ASFALD_ARM64="4fc112617a71f97592b8760b98c16339d5243577186c970c784fbcab2ef8abd1"
 
-ARG S6_VERSION="3.2.2.0"
+ARG S6_VERSION="3.2.3.2"
 
-ARG SHA256_S6_AMD64="5a09e2f1878dc5f7f0211dd7bafed3eee1afe4f813e872fff2ab1957f266c7c0"
-ARG SHA256_S6_ARM64="50a5d4919e688fafc95ce9cf0055a46f74847517bcf08174bac811de234ec7d2"
-ARG SHA256_S6_NOARCH="85848f6baab49fb7832a5557644c73c066899ed458dd1601035cf18e7c759f26"
+ARG SHA256_S6_AMD64="e6befcc96a437a3831386ecfc51808c5d3e939dc5fe3c02ae9284599e8aa2408"
+ARG SHA256_S6_ARM64="b17f17a82e7a515c682a91edaf2ffdabb73f891981b6c1fd712115693a2f8b4c"
+ARG SHA256_S6_NOARCH="5379750ed30a84bbd2e2dd74847ba6b5bd29cd0b2e3ea2ec58049b57eb2eda12"
 
 ARG QJS_VERSION="2025-09-13"
 
@@ -22,7 +22,8 @@ ARG SHA256_QJS="fed9715220d616d1a178e1c2e6bd62e8e850626b4fe337cf417940fd32b35802
 
 ARG ALPINE_VERSION="latest"
 ARG DEBIAN_VERSION="13-slim"
-ARG OPENRESTY_DEBIAN_VERSION="bookworm"
+ARG BASE_DEBIAN_SNAPSHOT_URI=""
+ARG BASE_DEBIAN_UNHOLD_PKGS="libssl3t64"
 
 ARG FFMPEG_PREFIX_FILE="ffmpeg-${FFMPEG_VERSION}"
 ARG FFMPEG_SUFFIX_FILE=".tar.xz"
@@ -69,8 +70,10 @@ COPY --from=tubesync-etc /etc/debconf.conf /etc/debconf.conf
 COPY --from=tubesync-etc /usr/share/perl5/Debconf/DbDriver/Copy.pm /usr/share/perl5/Debconf/DbDriver/Copy.pm
 COPY --from=tubesync-etc /usr/share/perl5/Debconf/DbDriver/PackageDir.pm /usr/share/perl5/Debconf/DbDriver/PackageDir.pm
 
+ARG BASE_DEBIAN_UNHOLD_PKGS
+ARG BASE_DEBIAN_SNAPSHOT_URI
 RUN --mount=type=cache,id=apt-lib-cache-${TARGETARCH},sharing=private,target=/var/lib/apt \
-    --mount=type=cache,id=apt-cache-cache,sharing=private,target=/var/cache/apt \
+    --mount=type=cache,id=apt-cache-cache,sharing=locked,target=/var/cache/apt \
     # to be careful, ensure that these files aren't from a different architecture
     rm -f /var/cache/apt/*cache.bin ; \
     # Update from the network and keep cache
@@ -94,11 +97,24 @@ RUN --mount=type=cache,id=apt-lib-cache-${TARGETARCH},sharing=private,target=/va
       xargs -r -t apt-mark hold && \
     # We must allow these upgrades
     # zlib1g: zlib1g-dev from -security must match it (Debian 13 deb13u1, 2026-11)
-    apt-mark unhold libc6 libssl3t64 zlib1g && \
+    apt-mark unhold tzdata libc6 zlib1g ${BASE_DEBIAN_UNHOLD_PKGS} && \
+    cp -p -T /etc/apt/sources.list.d/debian.sources /var/cache/apt/debian.sources.orig && \
+    if [ -n "${BASE_DEBIAN_SNAPSHOT_URI}" ] ; then \
+      _awk_prog='"URIs:" == $1 { \
+        print "#", $0; \
+        if($NF ~ /\/debian-security/) { security=1; }; \
+        $NF = snapshot; \
+        if(security) { sub("/debian/", "/debian-security/", $NF); }; \
+        print; next; } \
+        { print; } ' && \
+      awk -v snapshot="${BASE_DEBIAN_SNAPSHOT_URI}" >| /var/cache/apt/debian.sources \
+        "${_awk_prog}" /etc/apt/sources.list.d/debian.sources && \
+      cp -v -T /var/cache/apt/debian.sources /etc/apt/sources.list.d/debian.sources ; \
+    fi && \
     apt-get update && \
     # Include debian-backports.sources for manual use in a container
     _awk_prog='"Suites:" == $1 && /-security$/ { sub("security", "backports"); print; exit; }' && \
-    _awk_output=$(awk "${_awk_prog}" /etc/apt/sources.list.d/debian.sources) && \
+    _awk_output=$(awk "${_awk_prog}" /var/cache/apt/debian.sources.orig) && \
     printf -- >| /etc/apt/sources.list.d/debian-backports.sources \
         '%s\n' 'Types: deb' 'URIs: http://deb.debian.org/debian' \
         "${_awk_output}" \
@@ -293,28 +309,6 @@ FROM denoland/deno:bin AS deno-binaries
 FROM scratch AS deno
 COPY --from=deno-binaries /deno /usr/local/bin/
 
-FROM alpine:${ALPINE_VERSION} AS openresty-debian
-ARG OPENRESTY_DEBIAN_VERSION
-ARG TARGETARCH
-ADD 'https://openresty.org/package/pubkey.gpg' '/downloaded/pubkey.gpg'
-RUN set -eu ; \
-    decide_arch() { \
-        case "${TARGETARCH}" in \
-            (amd64) printf -- '' ;; \
-            (arm64) printf -- 'arm64/' ;; \
-        esac ; \
-    } ; \
-    set -x ; \
-    mkdir -v -p '/etc/apt/trusted.gpg.d' && \
-    apk --no-cache --no-progress add cmd:gpg2 && \
-    gpg2 --dearmor \
-        -o '/etc/apt/trusted.gpg.d/openresty.gpg' \
-        < '/downloaded/pubkey.gpg' && \
-    mkdir -v -p '/etc/apt/sources.list.d' && \
-    printf -- >| '/etc/apt/sources.list.d/openresty.list' \
-        'deb http://openresty.org/package/%sdebian %s openresty' \
-        "$(decide_arch)" "${OPENRESTY_DEBIAN_VERSION}"
-
 FROM tubesync-asfald AS ffmpeg-download
 ARG FFMPEG_DATE
 ARG FFMPEG_VERSION
@@ -333,11 +327,9 @@ ARG FFMPEG_URL="https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobu
 ARG DESTDIR="/downloaded"
 ARG TARGETARCH
 ADD "${FFMPEG_URL}/${FFMPEG_FILE_SUMS}" "${DESTDIR}/"
-# Optional `github_token` secret for asfald-latest's GitHub API calls; see the
-# tailwindcss-download stage (MED-668).
-RUN --mount=type=secret,id=github_token,env=GITHUB_API_KEY,required=false \
+RUN --mount=type=secret,id=github_token \
+    GITHUB_API_KEY="$(cat /run/secrets/github_token || :)" ; \
     set -eu ; \
-    test -n "${GITHUB_API_KEY:-}" || unset -v GITHUB_API_KEY ; \
 \
     decide_arch() { \
         case "${TARGETARCH}" in \
@@ -349,6 +341,7 @@ RUN --mount=type=secret,id=github_token,env=GITHUB_API_KEY,required=false \
     FFMPEG_ARCH="$(decide_arch)" ; \
     FFMPEG_PREFIX_FILE="$( printf -- '%s' "${FFMPEG_PREFIX_FILE}" | cut -d '-' -f 1,2 )" ; \
     cd "${DESTDIR}" && \
+    { test -n "${GITHUB_API_KEY}" && export GITHUB_API_KEY || unset -v GITHUB_API_KEY ; } && \
     for url in $(awk ' \
       $2 ~ /^[*]?'"${FFMPEG_PREFIX_FILE}"'/ && /-'"${FFMPEG_ARCH}"'-/ { $1=""; print; } \
       ' "${DESTDIR}/${FFMPEG_FILE_SUMS}") ; \
@@ -356,7 +349,7 @@ RUN --mount=type=secret,id=github_token,env=GITHUB_API_KEY,required=false \
         url="${FFMPEG_URL}/${url# }" ; \
         TMPDIR="${DESTDIR}" asfald-latest -v -- "${url}" ; \
     done ; \
-    unset -v url ; \
+    unset -v url GITHUB_API_KEY ; \
 \
     decide_expected() { \
         case "${TARGETARCH}" in \
@@ -384,18 +377,20 @@ COPY --from=ffmpeg-download /verified /verified
 ARG FFMPEG_PREFIX_FILE
 ARG FFMPEG_SUFFIX_FILE
 ARG TARGETARCH
-# Busybox's built-in xz decoder stops at a 64 MiB dictionary, and the
-# yt-dlp FFmpeg-Builds archives use 256 MiB since autobuild-2026-11-25
-# (busybox tar: "corrupted data"). Decompress with XZ Utils instead.
-RUN set -eux ; \
-    apk add --no-cache xz ; \
+RUN --mount=type=cache,id=extracted-ffmpeg-tar-${TARGETARCH},sharing=private,target=/uncompressed \
+    set -eux ; \
+    apk --no-cache --no-progress add cmd:xz ; \
     mkdir -v /extracted ; \
     cd /extracted ; \
-    ln -s "/verified/${TARGETARCH}"/"${FFMPEG_PREFIX_FILE}"*"${FFMPEG_SUFFIX_FILE}" "/tmp/ffmpeg${FFMPEG_SUFFIX_FILE}" ; \
-    xz -dc "/tmp/ffmpeg${FFMPEG_SUFFIX_FILE}" | tar -tf - | grep '/bin/\(ffmpeg\|ffprobe\)' > /tmp/files ; \
-    xz -dc "/tmp/ffmpeg${FFMPEG_SUFFIX_FILE}" | tar -xop \
+    cp -v "/verified/${TARGETARCH}"/"${FFMPEG_PREFIX_FILE}"*"${FFMPEG_SUFFIX_FILE}" "/uncompressed/ffmpeg${FFMPEG_SUFFIX_FILE}" ; \
+    case "${FFMPEG_SUFFIX_FILE}" in \
+        (.tar.xz) \
+            xz -v -f -d "/uncompressed/ffmpeg${FFMPEG_SUFFIX_FILE}" ;; \
+    esac ; \
+    tar -tf /uncompressed/ffmpeg.tar | grep '/bin/\(ffmpeg\|ffprobe\)' > /tmp/files ; \
+    tar -xop \
       --strip-components=2 \
-      -f - \
+      -f /uncompressed/ffmpeg.tar \
       -T /tmp/files ; \
 \
     ls -AlR /extracted ;
@@ -515,7 +510,7 @@ RUN set -eux ; TMPDIR="${DESTDIR}" ; export TMPDIR ; \
     asfald --hash="${SHA256_QJS}" -- "${QJS_URL}/${QJS_FILE}"
 
 RUN --mount=type=cache,id=apt-lib-cache-${TARGETARCH},sharing=private,target=/var/lib/apt \
-    --mount=type=cache,id=apt-cache-cache,sharing=private,target=/var/cache/apt \
+    --mount=type=cache,id=apt-cache-cache,sharing=locked,target=/var/cache/apt \
     set -eux ; \
     apt-get update ; \
     apt-get -y --no-install-recommends install unzip ; \
@@ -550,7 +545,7 @@ RUN --mount=type=bind,source=fontawesome-free,target=/fontawesome-free \
   mv -v /app/tubesync/local_settings.py.container /app/tubesync/local_settings.py
 
 ARG BGUTIL_YTDLP_POT_PROVIDER_VERSION
-ADD --checksum=7511309af023b09788dc8f2efc96cc3671291e6c "https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git#${BGUTIL_YTDLP_POT_PROVIDER_VERSION}:server" /app/bgutil-ytdlp-pot-provider/server
+ADD --checksum=26475e9d3665b972c4aeb83b4dbaafcf64b88438 "https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git#${BGUTIL_YTDLP_POT_PROVIDER_VERSION}:server" /app/bgutil-ytdlp-pot-provider/server
 RUN ls -alR /app/bgutil-ytdlp-pot-provider
 
 ARG YTDLP_EJS_VERSION
@@ -569,21 +564,14 @@ RUN mkdir -v /tmp/extracted && \
 FROM scratch AS tubesync-app
 COPY --from=tubesync-prepare-app /app /app
 
+FROM ghcr.io/meeb/openresty-repo:latest AS openresty-repo
+
 FROM tubesync-base AS tubesync-openresty
 
-COPY --from=openresty-debian \
-    /etc/apt/trusted.gpg.d/openresty.gpg /etc/apt/trusted.gpg.d/openresty.gpg
-COPY --from=openresty-debian \
-    /etc/apt/sources.list.d/openresty.list /etc/apt/sources.list.d/openresty.list
-
-RUN mkdir -v -p /etc/crypto-policies/back-ends && \
-    cp -v -p /usr/share/apt/default-sequoia.config \
-        /etc/crypto-policies/back-ends/apt-sequoia.config && \
-    sed -i -e '/^sha1\./s/2026-/2027-/;' \
-        /etc/crypto-policies/back-ends/apt-sequoia.config
-
 RUN --mount=type=cache,id=apt-lib-cache-${TARGETARCH},sharing=private,target=/var/lib/apt \
-    --mount=type=cache,id=apt-cache-cache,sharing=private,target=/var/cache/apt \
+    --mount=type=cache,id=apt-cache-cache,sharing=locked,target=/var/cache/apt \
+    --mount=type=bind,source=/srv/repo,target=/run/openresty-repo,from=openresty-repo \
+    --mount=type=bind,source=openresty-mirror.sources,target=/etc/apt/sources.list.d/openresty-mirror.sources \
   set -x && \
   apt-get update && \
   apt-get -y --no-install-recommends install \
@@ -611,7 +599,7 @@ ENV S6_VERSION="${S6_VERSION}" \
 
 # Reminder: the SHELL handles all variables
 RUN --mount=type=cache,id=apt-lib-cache-${TARGETARCH},sharing=private,target=/var/lib/apt \
-    --mount=type=cache,id=apt-cache-cache,sharing=private,target=/var/cache/apt \
+    --mount=type=cache,id=apt-cache-cache,sharing=locked,target=/var/cache/apt \
   set -x && \
   apt-get update && \
   # Install dependencies we keep
@@ -660,7 +648,7 @@ COPY --from=ffmpeg /usr/local/bin/ /usr/local/bin/
 COPY --from=quickjs /usr/local/sbin/ /usr/local/sbin/
 
 RUN --mount=type=cache,id=apt-lib-cache-${TARGETARCH},sharing=private,target=/var/lib/apt \
-    --mount=type=cache,id=apt-cache-cache,sharing=private,target=/var/cache/apt \
+    --mount=type=cache,id=apt-cache-cache,sharing=locked,target=/var/cache/apt \
     set -x && \
     apt-get update && \
     # Install file
@@ -690,15 +678,15 @@ RUN --mount=type=tmpfs,target=/cache \
     --mount=type=cache,id=uv-cache,sharing=locked,target=/cache/uv \
     --mount=type=cache,id=pipenv-cache,sharing=locked,target=/cache/pipenv \
     --mount=type=cache,id=apt-lib-cache-${TARGETARCH},sharing=private,target=/var/lib/apt \
-    --mount=type=cache,id=apt-cache-cache,sharing=private,target=/var/cache/apt \
+    --mount=type=cache,id=apt-cache-cache,sharing=locked,target=/var/cache/apt \
     --mount=type=bind,source=/usr/local/bin/deno,target=/usr/local/bin/deno,from=deno \
     --mount=type=bind,source=/usr/local/bin/uv,target=/usr/local/bin/uv,from=uv \
     --mount=type=bind,source=/usr/local/bin/uvx,target=/usr/local/bin/uvx,from=uv \
     --mount=type=bind,source=Pipfile,target=/app/Pipfile \
-  set -x && \
-  DENO_DIR=/cache/deno && export DENO_DIR && \
-  deno --version && \
-  uv --version && \
+  set -exo pipefail ; \
+  DENO_DIR=/cache/deno && export DENO_DIR ; \
+  deno --version ; \
+  uv --version ; \
   apt-get update && \
   # Install required build packages
   apt-get -y --no-install-recommends install \
@@ -754,13 +742,16 @@ RUN --mount=type=tmpfs,target=/cache \
   && \
   apt-get -y autopurge && \
   apt-get -y autoclean && \
+  if [ -s /var/cache/apt/debian.sources ] ; then \
+    cp -v -p -T /var/cache/apt/debian.sources.orig /etc/apt/sources.list.d/debian.sources ; \
+  fi && \
   LD_LIBRARY_PATH=/usr/local/lib/python3/dist-packages/pillow.libs:/usr/local/lib/python3/dist-packages/psycopg_binary.libs \
     find /usr/local/lib/python3/dist-packages/ \
       -name '*.so*' -print \
       -exec du -h '{}' ';' \
       -exec ldd '{}' ';' \
     >| /cache/python-shared-objects 2>&1 && \
-  rm -v -rf /tmp/* ; \
+  rm -v -rf /tmp/* || exit ; \
   if grep >/dev/null -Fe ' => not found' /cache/python-shared-objects ; \
   then \
       cat -v /cache/python-shared-objects ; \
@@ -775,7 +766,11 @@ RUN --mount=type=tmpfs,target=/cache \
 # Copy root
 COPY config/root /
 
-# patch hat-syslog
+# patch django_tasks_db
+COPY patches/django_tasks_db/ \
+    /usr/local/lib/python3/dist-packages/django_tasks_db/
+
+# patch hat_syslog
 COPY patches/hat/ \
     /usr/local/lib/python3/dist-packages/hat/
 
@@ -817,6 +812,14 @@ RUN set -x && \
   # Create /dev/log, using an empty configuration file
   busybox syslogd -l 7 \
     -O - -f /etc/s6-overlay/s6-rc.d/busybox-syslogd/dependencies.d/base && \
+  # Discard outbound hat-syslog TCP & UDP packets on 127.0.0.1:6514
+  ( /usr/bin/python3 -B -c 'import socketserver, threading; \
+      threading.Thread(target=socketserver.ThreadingTCPServer(( \
+        "127.0.0.1", 6514), \
+	socketserver.BaseRequestHandler).serve_forever, daemon=True).start(); \
+      socketserver.ThreadingUDPServer(( \
+        "127.0.0.1", 6514), \
+	socketserver.BaseRequestHandler).serve_forever()' & ) && \
   # Run any required app commands
   /usr/bin/python3 -B /app/manage.py compilescss && \
   /usr/bin/python3 -B /app/manage.py collectstatic --no-input --link && \
@@ -869,6 +872,7 @@ ENV DENO_DIR="/config/cache/deno" \
     PYTHONPATH="/app" \
     PYTHONPYCACHEPREFIX="/config/cache/pycache" \
     S6_CMD_WAIT_FOR_SERVICES_MAXTIME="0" \
+    SQLITE_TMPDIR="/config/cache" \
     XDG_CACHE_HOME="/config/cache" \
     XDG_CONFIG_HOME="/config/tubesync" \
     XDG_STATE_HOME="/config/state"

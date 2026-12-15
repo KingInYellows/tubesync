@@ -72,7 +72,7 @@ an acceptable second source of truth.
 
 ## Step 4 -- re-run the migration-upgrade rehearsal
 
-A re-pin changes what "the fork adds zero migrations against an
+A re-pin changes what "zero upstream-app migrations against an
 upstream-migrated database" actually claims to be true of. Re-run
 `medianest_bridge/docs/migration-upgrade-proof.md`'s reproducible
 procedure end to end against the *new* pinned commit (the procedure
@@ -123,7 +123,7 @@ file, that is the one collision this design does not protect against --
 extremely unlikely given the name is namespaced with `medianest-bridge-`,
 but worth knowing rather than assuming impossible.
 
-One deliberate exception: `.github/workflows/release.yaml` (otherwise an
+One deliberate exception: `.github/workflows/release.yml` (otherwise an
 unmodified upstream file) carries a single fork-added line -- the
 `docker-image` job's `if: ${{ !startsWith(github.event.release.tag_name,
 'bridge-v') }}`. Upstream's generic release publisher triggers on

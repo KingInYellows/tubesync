@@ -43,6 +43,12 @@ class FakeHuey:
     def put(self, key, data):
         self.storage[key] = data
 
+    def put_result(self, key, data):
+        self.storage[key] = data
+
+    def delete(self, key):
+        return self.storage.pop(key, None) is not None
+
     def scheduled_at_from_task(self, task_obj):
         return None
 
@@ -57,6 +63,43 @@ class HistoricalTaskLockTestCase(TransactionTestCase):
 
     def tearDown(self):
         logging.disable(logging.NOTSET)
+
+    @skipUnless(db.connection.vendor == 'sqlite', 'SQLite schema version')
+    def test_dashboard_staging_does_not_write_main_schema(self):
+        with db.connection.cursor() as cursor:
+            cursor.execute('PRAGMA main.schema_version')
+            before = cursor.fetchone()
+            qs = TaskHistory.objects.from_huey_ids(iter([str(uuid.uuid4())]))
+            self.assertFalse(qs.exists())
+            cursor.execute('PRAGMA main.schema_version')
+            self.assertEqual(cursor.fetchone(), before)
+
+    def test_index_batch_propagates_save_failure_for_task_retry(self):
+        qs = mock.Mock()
+        qs.bulk_update.side_effect = db.OperationalError('database is locked')
+        obj = mock.Mock(spec=['save'])
+        obj.save.side_effect = db.OperationalError('database is locked')
+        with self.assertRaises(db.OperationalError):
+            sync_tasks.save_db_batch(qs, [obj], ['title'])
+
+    def test_cleanup_creates_fresh_workers_each_time(self):
+        first = sync_tasks.create_cleanup_threads()
+        second = sync_tasks.create_cleanup_threads()
+        self.assertTrue(first)
+        self.assertEqual({w.queue_name for w in first}, {w.queue_name for w in second})
+        self.assertTrue(first.isdisjoint(second))
+
+    def test_deletion_task_bounds_source_fields(self):
+        source = sync_tasks.Source(name='n' * 100, key='k' * 100)
+        with (
+            mock.patch.object(sync_tasks.Source.objects, 'get', return_value=source),
+            mock.patch.object(sync_tasks, 'huey_lock_task', return_value=mock.Mock(acquired=False)),
+            mock.patch.object(sync_tasks, 'update_model', side_effect=RuntimeError('stop')) as update,
+            self.assertRaisesRegex(RuntimeError, 'stop'),
+        ):
+            sync_tasks.delete_all_media_for_source.call_local(str(source.pk), source.name, '/unused')
+        self.assertEqual(update.call_args.kwargs['name'], '[Deleting] ' + 'n' * 89)
+        self.assertEqual(update.call_args.kwargs['key'], 'k' * 92 + '/deleted')
 
     def _signal(self, task_obj, signal_name=signals.SIGNAL_EXECUTING):
         historical_task(signal_name, task_obj, huey=FakeHuey())
@@ -173,20 +216,15 @@ class FsTasksHoldNoOuterTransactionTestCase(TransactionTestCase):
 
         self.assertEqual(renamed, [keys[0], keys[2]])
 
-    @skipUnless('sqlite' == db.connection.vendor, 'the back-off sleep is SQLite only')
-    def test_save_media_sleeps_outside_a_transaction(self):
+    @skipUnless('sqlite' == db.connection.vendor, 'the back-off sleep was SQLite only')
+    def test_save_media_does_not_sleep_inside_a_transaction(self):
         source = make_source(key='UC_save', directory='save')
         media = make_media(source, key='save1')
 
-        states = list()
+        with mock.patch.object(sync_tasks.time, 'sleep') as mock_sleep:
+            sync_tasks.save_media.call(None, str(media.pk))
 
-        def recording_sleep(seconds):
-            states.append(db.connection.in_atomic_block)
-
-        with mock.patch.object(sync_tasks.time, 'sleep', recording_sleep):
-            sync_tasks.save_media.call_local(str(media.pk))
-
-        self.assertEqual(states, [False])
+        mock_sleep.assert_not_called()
 
     def test_save_media_looks_up_and_saves_in_one_transaction(self):
         '''
@@ -211,6 +249,6 @@ class FsTasksHoldNoOuterTransactionTestCase(TransactionTestCase):
             mock.patch('sync.models.Media.save', recording_save),
             mock.patch.object(sync_tasks.time, 'sleep'),
         ):
-            sync_tasks.save_media.call_local(str(media.pk))
+            sync_tasks.save_media.call(None, str(media.pk))
 
         self.assertEqual(seen, [('get', True), ('save', True)])

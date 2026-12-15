@@ -15,17 +15,20 @@ from .models import Source, Media, Metadata
 from .tasks import (
     get_media_download_task, get_media_metadata_task, get_media_thumbnail_task,
     delete_all_media_for_source, save_all_media_for_source,
-    check_source_directory_exists, download_source_images, index_source,
+    make_source_directory, download_source_images, index_source,
     download_media_file, download_media_metadata, download_media_image,
 )
 from .utils import delete_file
 from .filtering import filter_media
+from .thumb_key import sync_media_thumb_key_symlink
 from .tvshow_nfo import _invalidate_show_title_cache
 
 
 @receiver(pre_save, sender=Source)
 def source_pre_save(sender, instance, **kwargs):
-    source = instance # noqa: F841
+    args = ( str(instance.pk), )
+    # ruff: ignore[F841]
+    source = instance
     # Triggered before a source is saved, if the schedule has been updated recreate
     # its indexing task
     try:
@@ -33,14 +36,15 @@ def source_pre_save(sender, instance, **kwargs):
     except Source.DoesNotExist:
         log.debug(f'source_pre_save signal: no existing source: {sender} - {instance}')
         return
+    else:
+        if not existing_source.directory_exists():
+            existing_source.make_directory()
 
-    args = ( str(instance.pk), )
-    check_source_directory_exists.call_local(*args)
     existing_copy_channel_images = existing_source.copy_channel_images
     new_copy_channel_images = instance.copy_channel_images
     if new_copy_channel_images and not existing_copy_channel_images:
         download_source_images(
-            str(instance.pk),
+            *args,
             delay=download_source_images.settings.get('delay'),
         )
     existing_dirpath = existing_source.directory_path.resolve(strict=True)
@@ -57,7 +61,7 @@ def source_pre_save(sender, instance, **kwargs):
         work_directory = existing_dirpath
         for _count in range(parents_count, 0, -1):
             work_directory = work_directory.parent
-        if not Path(work_directory).resolve(strict=True).is_relative_to(Path(settings.DOWNLOAD_ROOT)):
+        if not Path(work_directory).resolve(strict=True).is_relative_to(Path(settings.DOWNLOAD_ROOT).resolve(strict=True)):
             work_directory = Path(settings.DOWNLOAD_ROOT)
         with TemporaryDirectory(suffix=('.'+new_dirpath.name), prefix='.tmp.', dir=work_directory) as tmp_dir:
             tmp_dirpath = Path(tmp_dir)
@@ -81,15 +85,18 @@ def source_pre_save(sender, instance, **kwargs):
                         target = new_dirpath / entry_path.name
                         if not target.exists():
                             entry_path = entry_path.rename(target)
+                    # ruff: ignore[BLE001]
                     except Exception as e:
                         log.exception(e)
                 try:
                     existed.rmdir()
+                # ruff: ignore[BLE001]
                 except Exception as e:
                     log.exception(e)
             elif existed:
                 try:
                     existed = existed.rename(new_dirpath / ('.existed-' + new_dirpath.name))
+                # ruff: ignore[BLE001]
                 except Exception as e:
                     log.exception(e)
 
@@ -101,7 +108,7 @@ def source_pre_save(sender, instance, **kwargs):
         # Indexing schedule has changed, recreate the indexing task
         TaskHistory.schedule(
             index_source,
-            str(instance.pk),
+            *args,
             eta=instance.task_run_at_dt,
             remove_duplicates=True,
             vn_fmt=_('Index media from source "{}"'),
@@ -117,7 +124,7 @@ def source_post_save(sender, instance, created, **kwargs):
     _invalidate_show_title_cache(source)
     # Check directory exists and create an indexing task for newly created sources
     if created:
-        check_source_directory_exists(str(source.pk))
+        make_source_directory.enqueue(str(source.pk))
         if source.copy_channel_images:
             download_source_images(
                 str(source.pk),
@@ -153,9 +160,8 @@ def source_pre_delete(sender, instance, **kwargs):
     instance.deactivate()
 
     # Fetch the media source
-    sqs = Source.objects.filter(filter_text=str(source.pk))
-    if sqs.count():
-        media_source = sqs[0]
+    media_source = Source.objects.filter(filter_text=str(source.pk)).first()
+    if media_source:
         # Schedule deletion of media
         on_commit(partial(
             TaskHistory.schedule,
@@ -173,6 +179,7 @@ def source_pre_delete(sender, instance, **kwargs):
 @receiver(post_save, sender=Media)
 def media_post_save(sender, instance, created, **kwargs):
     media = instance
+    sync_media_thumb_key_symlink(media)
     # If the media is skipped manually, bail.
     if instance.manual_skip:
         return
@@ -185,22 +192,21 @@ def media_post_save(sender, instance, created, **kwargs):
     existing_media_thumbnail_task = get_media_thumbnail_task(str(instance.pk))
     existing_media_metadata_task = get_media_metadata_task(str(instance.pk))
     existing_media_download_task = get_media_download_task(str(instance.pk))
-    if not downloaded:
-        # the decision to download was already made if a download task exists
-        if not existing_media_download_task:
-            # Recalculate the "can_download" flag, this may
-            # need to change if the source specifications have been changed
-            if media.has_metadata:
-                if instance.get_format_str():
-                    if not instance.can_download:
-                        instance.can_download = True
-                        can_download_changed = True
-                else:
-                    if instance.can_download:
-                        instance.can_download = False
-                        can_download_changed = True
-            # Recalculate the "skip_changed" flag
-            skip_changed = filter_media(instance)
+    # the decision to download was already made if a download task exists
+    if not (downloaded or existing_media_download_task):
+        # Recalculate the "can_download" flag, this may
+        # need to change if the source specifications have been changed
+        if media.has_metadata:
+            if instance.get_format_str():
+                if not instance.can_download:
+                    instance.can_download = True
+                    can_download_changed = True
+            else:
+                if instance.can_download:
+                    instance.can_download = False
+                    can_download_changed = True
+        # Recalculate the "skip_changed" flag
+        skip_changed = filter_media(instance)
 
     # Index-only sources (download_media=False) never download anything, so
     # there is no point fetching per-item metadata or a thumbnail from
@@ -245,14 +251,13 @@ def media_post_save(sender, instance, created, **kwargs):
         media_file_exists |= instance.filepath.exists()
     except OSError as e:
         log.exception(e)
-        pass
     if media_file_exists and not downloaded and _adopt_videolist_file(instance):
         downloaded = True
     # If the media has not yet been downloaded schedule it to be downloaded
     if not (media_file_exists or existing_media_download_task):
         # The file was deleted after it was downloaded, skip this media.
         if instance.can_download and instance.downloaded:
-            skip_changed = True if not instance.skip else False
+            skip_changed = not instance.skip
             instance.skip = True
         downloaded = False
     # MediaNest bridge (MED-851 item 7): a retry's metadata fetch queues
@@ -321,7 +326,7 @@ def _adopt_videolist_file(media):
 @receiver(pre_delete, sender=Media)
 def media_pre_delete(sender, instance, **kwargs):
     # Remove thumbnail file for deleted media
-    if instance.thumb:
+    if instance.thumb_file_exists:
         instance.thumb.delete(save=False)
     # Save the metadata site & thumbnail URL to the metadata column
     existing_metadata = instance.loaded_metadata
@@ -413,9 +418,14 @@ def media_post_delete(sender, instance, **kwargs):
     created = False
     create_for_indexing_task = (
         not (
-            #not instance.downloaded and
-            instance.skip and
-            instance.manual_skip
+            (
+                instance.source and
+                instance.source.key.endswith('/deleted')
+            ) or
+            (
+                instance.skip and
+                instance.manual_skip
+            )
         )
     )
     if create_for_indexing_task:
@@ -452,7 +462,7 @@ def media_post_delete(sender, instance, **kwargs):
             key=skipped_media.key,
         )
         try:
-            if instance_qs.count():
+            if instance_qs.exists():
                 with atomic(durable=False):
                     # clear the link to a media instance
                     Metadata.objects.filter(media=skipped_media).update(media=None)
@@ -483,4 +493,3 @@ def media_post_delete(sender, instance, **kwargs):
                 log.debug(f'Deleting metadata for "{skipped_media.key}": {skipped_media.pk}')
                 # delete the old metadata
                 instance_qs.delete()
-

@@ -1,13 +1,15 @@
 import json
 import uuid
 from datetime import datetime
-from common.json_encoder import JSONEncoder
-from common.timestamp import timestamp_to_datetime
-from common.utils import django_queryset_generator as qs_gen
 from django import db
 from django.conf import settings
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
+from common.json_encoder import JSONEncoder
+from common.timestamp import timestamp_to_datetime
+from common.utils import django_queryset_generator as qs_gen
+from common.yt_dlp import eager_list
+
 from ..utils import filter_response
 from .media import Media, Source, _aware_utc
 
@@ -48,7 +50,7 @@ class Metadata(db.models.Model):
             ('media', 'site', 'key'),
             ('source', 'site', 'key', ),
         )
-        get_latest_by = ["-retrieved", "-created"]
+        get_latest_by = ("-retrieved", "-created")
 
     uuid = db.models.UUIDField(
         _('uuid'),
@@ -126,7 +128,6 @@ class Metadata(db.models.Model):
         help_text=_('JSON metadata object'),
     )
 
-
     def __str__(self):
         template = '"{}" from {} at: {}'
         return template.format(
@@ -136,7 +137,7 @@ class Metadata(db.models.Model):
         )
 
     @db.transaction.atomic(durable=False)
-    def ingest_formats(self, formats=list(), /):
+    def ingest_formats(self, formats: list | None = None, /) -> None:
         '''
             Stores `formats` as numbered `MetadataFormat` rows.
 
@@ -145,7 +146,9 @@ class Metadata(db.models.Model):
             row with the same list, so rewriting every row each time was
             most of the write load on the database (MED-663).
         '''
-        formats = list(formats or ())
+        if formats is None:
+            formats = list()
+        assert isinstance(formats, list), type(formats)
         if not formats:
             # An empty list keeps the stored formats, as before.
             return
@@ -174,7 +177,7 @@ class Metadata(db.models.Model):
             format_model.objects.bulk_create(to_create)
         if to_update:
             format_model.objects.bulk_update(to_update, ['value'])
-        stale = [ n for n in existing.keys() if n > len(formats) ]
+        stale = [ n for n in existing if n > len(formats) ]
         if stale:
             # delete any numbers we did not overwrite or create
             self.format.filter(site=self.site, key=self.key, number__in=stale).delete()
@@ -266,7 +269,6 @@ class Metadata(db.models.Model):
             # megabytes, and save_to_metadata re-ingests the whole dict
             # to change one key.
             self.save()
-        self.ingest_formats(formats)
+        self.ingest_formats(eager_list(formats))
 
         return self.with_formats
-

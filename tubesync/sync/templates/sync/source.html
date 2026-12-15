@@ -95,7 +95,7 @@
       </tr>
       <tr title="When the source should be next checked for available media">
         <td class="hide-on-small-only">Target schedule</td>
-        <td><span class="hide-on-med-and-up">Target schedule<br></span><strong>{% if source.target_schedule %}{{ source.target_schedule|date:'l, h:00 A (c)' }}{% else %}Not set{% endif %}</strong></td>
+        <td><span class="hide-on-med-and-up">Target schedule<br></span><strong>{% if not source.is_active %}Never{% elif source.target_schedule %}{{ source.target_schedule|date:'l, h:00 A (c)' }}{% else %}Not set{% endif %}</strong></td>
       </tr>
       <tr title="Quality and type of media the source will attempt to sync">
         <td class="hide-on-small-only">Source resolution</td>
@@ -118,6 +118,10 @@
       <tr title="If available from the source media in HDR will be preferred">
         <td class="hide-on-small-only">Prefer HDR?</td>
         <td><span class="hide-on-med-and-up">Prefer HDR?<br></span><strong>{% if source.prefer_hdr %}<i class="fas fa-check"></i>{% else %}<i class="fas fa-times"></i>{% endif %}</strong></td>
+      </tr>
+      <tr title="Which audio track to download when a video has more than one">
+        <td class="hide-on-small-only">Audio track</td>
+        <td><span class="hide-on-med-and-up">Audio track<br></span><strong>{{ source.get_audio_track_display }}</strong></td>
       </tr>
       <tr title="Output file extension">
         <td class="hide-on-small-only">Output extension</td>

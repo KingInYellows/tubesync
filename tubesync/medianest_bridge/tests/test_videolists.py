@@ -533,9 +533,12 @@ class RemoveVideoTestCase(VideoListTestCase):
 
             # The failed save marks the test transaction for rollback, so
             # the task runs in a savepoint and the row is checked above.
-            with patch('sync.tasks.get_remote_image', side_effect=removed_during_fetch):
-                with self.assertRaises(CancelExecution), transaction.atomic():
-                    real_download_media_image.call_local(str(media.pk), 'https://i.ytimg.com/x.jpg')
+            with (
+                patch('sync.tasks.get_remote_image', side_effect=removed_during_fetch),
+                self.assertRaises(CancelExecution),
+                transaction.atomic(),
+            ):
+                real_download_media_image.call_local(str(media.pk), 'https://i.ytimg.com/x.jpg')
             self.assertEqual(removed, {'status': 204, 'row_left': False})
             thumb = Path(settings.MEDIA_ROOT) / media.thumb.field.upload_to(media, 'thumb')
             self.assertFalse(thumb.exists())

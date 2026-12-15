@@ -87,8 +87,8 @@ class IndexOnlySkipMetadataTestCase(TestCase):
             Exercises the real production chain rather than calling
             media.save() directly: source.save() -> source_post_save()
             unconditionally schedules save_all_media_for_source() ->
-            (run synchronously here) -> save_media.map(...) -> (run
-            synchronously here, matching what huey would eventually do
+            (run synchronously here) -> save_media.enqueue(...) -> (run
+            synchronously here, matching what django-tasks would eventually do
             per queued media) -> save_media() -> media.save() ->
             media_post_save(), now with the index-only gate open.
         '''
@@ -102,7 +102,7 @@ class IndexOnlySkipMetadataTestCase(TestCase):
         self.assertTrue(save_all_media_for_source_task_exists(source))
 
         save_all_media_for_source.call_local(str(source.pk))
-        save_media.call_local(str(media.pk))
+        save_media.call(None, str(media.pk))
 
         self.assertTrue(metadata_task_exists(media))
         self.assertTrue(thumbnail_task_exists(media))

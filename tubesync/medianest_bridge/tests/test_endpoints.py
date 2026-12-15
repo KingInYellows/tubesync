@@ -148,7 +148,7 @@ class HealthReadyEndpointTestCase(BridgeTestCase):
         expected_components = required_components | optional_implemented_components
         self.assertEqual(set(body['components'].keys()), expected_components)
         self.assertTrue(required_components.issubset(body['components'].keys()))
-        for name, component in body['components'].items():
+        for component in body['components'].values():
             assert_matches_schema(self, component, 'ComponentStatus')
 
     def test_never_fabricates_healthy_for_unverifiable_components(self):

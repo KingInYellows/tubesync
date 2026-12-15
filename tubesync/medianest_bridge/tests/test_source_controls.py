@@ -9,6 +9,7 @@ import json
 import tempfile
 import uuid
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import PropertyMock, patch
 
 from django.db import transaction
@@ -222,11 +223,13 @@ class PauseResumeTestCase(ControlsTestMixin, BridgeTestCase):
         class CommitFailed(Exception):
             pass
 
-        with self.captureOnCommitCallbacks(execute=True) as callbacks:
-            with self.assertRaises(CommitFailed):
-                with transaction.atomic():
-                    pause.apply_update(source.pk, paused=False)
-                    raise CommitFailed
+        with (
+            self.captureOnCommitCallbacks(execute=True) as callbacks,
+            self.assertRaises(CommitFailed),
+            transaction.atomic(),
+        ):
+            pause.apply_update(source.pk, paused=False)
+            raise CommitFailed
         self.assertEqual(callbacks, [])
         source.refresh_from_db()
         self.assertEqual(source.index_schedule, NEVER)
@@ -290,7 +293,7 @@ class PauseResumeTestCase(ControlsTestMixin, BridgeTestCase):
         self.writable()
         media = make_media(make_source(key='UCyyyyyyyyyyyyyyyyyyyyyy', name='y', directory='y'))
         Media.objects.filter(pk=media.pk).update(skip=True, manual_skip=True)
-        fetches = lambda: [  # noqa: E731
+        fetches = lambda: [
             c for c in schedule.call_args_list if c.args[0] is download_media_metadata
         ]
         with patch.object(TaskHistory, 'schedule') as schedule:
@@ -1000,7 +1003,7 @@ class FailureKindMappingTestCase(BridgeTestCase):
 
 class FailureKindClassifyTestCase(SimpleTestCase):
 
-    CASES = {
+    CASES: ClassVar[dict[str, str]] = {
         'ERROR: [youtube] x: Video unavailable. This video has been removed by the uploader': 'unavailable',
         'ERROR: [youtube] x: This video is no longer available because the YouTube account associated with this video has been terminated.': 'unavailable',
         'ERROR: [youtube] x: Private video. Sign in if you\'ve been granted access': 'private',

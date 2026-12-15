@@ -42,6 +42,7 @@ class SignalWiringTestCase(SimpleTestCase):
         env.setdefault('DJANGO_SETTINGS_MODULE', 'tubesync.settings')
         result = subprocess.run(
             [sys.executable, '-c', PROBE],
+            check=False,
             cwd=PROJECT_DIR,
             env=env,
             capture_output=True,

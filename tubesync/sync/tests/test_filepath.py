@@ -1,7 +1,9 @@
 import json
 import logging
+import re
 from pathlib import Path
 from django.conf import settings
+from django.template.loader import get_template
 from django.test import TestCase
 from django.utils import timezone
 from common.utils import truncate_filename
@@ -124,6 +126,29 @@ class FilepathTestCase(TestCase):
         self.source.media_format = 'test-{hdr}'
         self.assertEqual(self.source.get_example_media_format(),
                          'test-hdr')
+
+    def test_documented_media_format_variables(self):
+        # The "Available media name variables" table shown on the source
+        # add/update pages must list exactly the variables that the media
+        # format validation accepts and that real media fill in.
+        template = get_template('sync/_mediaformatvars.html')
+        documented = re.findall(r'<td>\{(\w+)\}</td>', template.template.source)
+        self.assertEqual(len(documented), len(set(documented)))
+        example_dict = self.source.example_media_format_dict
+        self.assertEqual(set(documented), set(example_dict))
+        # Fork optimization (Plex T1): episode_yyyy and episode_mmddnn each
+        # cost a DB query, so Media.format_dict includes them only when the
+        # source's media_format uses them.
+        self.assertEqual(
+            set(documented) - {'episode_yyyy', 'episode_mmddnn'},
+            set(self.media.format_dict),
+        )
+        for name in documented:
+            with self.subTest(name=name):
+                self.media.source.media_format = f'test-{{{name}}}'
+                self.assertIn(name, self.media.format_dict)
+                self.assertEqual(self.source.get_example_media_format(),
+                                 f'test-{example_dict[name]}')
 
     def test_media_filename(self):
         # Check child directories work
