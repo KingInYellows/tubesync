@@ -1,0 +1,38 @@
+# Fork-owned actionlint settings (MED-1009). Upstream meeb/tubesync has no
+# actionlint config, so this file cannot conflict on an upstream sync.
+#
+# Check: actionlint 1.7.12 or newer, run from the repository root
+#   actionlint
+# 1.7.12 is the oldest release that knows `ubuntu-slim`. Releases up to at
+# least 1.7.12 do not know the newer GitHub syntax that upstream's
+# workflows use, so the diagnostics below are retained on purpose, scoped
+# to the upstream-owned files that use the syntax. Each entry names the
+# GitHub feature and the actionlint issue. Delete an entry once a pinned
+# actionlint release supports it. Fork-owned medianest-bridge-*.yaml files
+# have no ignores.
+self-hosted-runner:
+  labels:
+    # GitHub-hosted Ubuntu 26.04 arm64 runner (GA 2026-09-17), not a
+    # self-hosted one; actionlint has no 26.04 labels yet (rhysd/actionlint#682).
+    - ubuntu-26.04-arm
+paths:
+  .github/workflows/ci.yaml:
+    ignore:
+      # concurrency `queue: single|max` (GitHub, 2026-05);
+      # rhysd/actionlint#657, fix in #654.
+      - 'unexpected key "queue" for "concurrency" section'
+      # `uses: $/...` same-repository actions (GitHub, 2026-07-30); they
+      # need no ref. rhysd/actionlint#711, fix in #732.
+      - 'specifying action "\$/\.github/actions/[^"]+" in invalid format because ref is missing'
+      # The ruff step writes Markdown headings with literal backticks
+      # (`ruff check`) in single quotes on purpose.
+      - 'SC2016:'
+  .github/workflows/release.yml:
+    ignore:
+      - 'specifying action "\$/\.github/actions/[^"]+" in invalid format because ref is missing'
+  .github/workflows/openresty-repo.yml:
+    ignore:
+      # `ls -1 *.tar.zst` lists the one asset `gh release download` just
+      # wrote for a fixed `openresty-trixie-repo-<arch>*` pattern; style only.
+      - 'SC2012:'
+      - 'SC2035:'

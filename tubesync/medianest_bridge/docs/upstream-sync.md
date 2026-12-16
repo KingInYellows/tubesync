@@ -108,6 +108,16 @@ check`, `manage.py makemigrations --check --dry-run`. A sync that changes
 `UPSTREAM_SHA` should show a **passing** migration-upgrade rehearsal
 (Step 4) as part of this gate set, not as an optional follow-up.
 
+When a sync or change touches `.github/`, also run `actionlint` (1.7.12 or
+newer, with `shellcheck` on `PATH`) from the repository root. It reads the
+fork-owned `.github/actionlint.yaml` and must exit 0. That file keeps the
+diagnostics for newer GitHub syntax that upstream uses and actionlint does
+not know yet (concurrency `queue`, `uses: $/...`, the `ubuntu-26.04-arm`
+label), scoped to the upstream files, with the reason and actionlint issue
+for each. Do not fix those by editing upstream's workflows. A new
+diagnostic in a fork-owned `medianest-bridge-*.yaml` file is a real
+finding. Fix it rather than adding an ignore.
+
 ## What a sync does *not* need to touch
 
 `.github/workflows/medianest-bridge-refresh.yaml` (MED-623) is fork-owned
