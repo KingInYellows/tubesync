@@ -77,5 +77,5 @@ host and confirm the database, workers and queues are healthy in
 `GET /api/medianest/v1/health/ready`.
 
 Returning to 1.9.0 requires a pre-upgrade database restore or a verified
-reversal of the intervening migrations. Review [rollback requirements](rollback.md)
+reversal of the intervening migrations. Review [rollback requirements](https://github.com/KingInYellows/tubesync/blob/main/tubesync/medianest_bridge/docs/rollback.md)
 before switching images.
