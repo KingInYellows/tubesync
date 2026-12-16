@@ -84,6 +84,9 @@ jobs:
           image="ghcr.io/${OWNER,,}/tubesync:${TAG}"
           notes_path="tubesync/medianest_bridge/docs/release-notes-${TAG}.md"
           body="$(mktemp)"
+          # The backticks below are literal Markdown code spans for the page,
+          # and every value goes through %s, so SC2016 does not apply.
+          # shellcheck disable=SC2016
           printf -- '**Image:** `%s`\n\n' "${image}" > "${body}"
           # A regular file only: never follow a symlink out of the notes dir.
           if [ -f "${notes_path}" ] && [ ! -L "${notes_path}" ]; then
@@ -94,6 +97,8 @@ jobs:
             # Release notes are often written after the tag (as for
             # bridge-v1.8.0). Fall back to GitHub's generated change list;
             # edit the page once the notes file lands on main.
+            # Literal Markdown backticks again, as above.
+            # shellcheck disable=SC2016
             printf -- 'No `%s` at this tag yet.\n' "${notes_path}" >> "${body}"
             notes_args=(--notes-file "${body}" --generate-notes)
           fi
