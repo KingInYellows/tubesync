@@ -1,0 +1,23 @@
+tubesync/medianest_bridge/contract/bridge-openapi.v1.yaml
+  s_73e22fe014e7a9::t_b2eacfab81c070 1023-1026,1771-1774,1797-1840,1846-1857,1913,2650-2656,2666-2672
+tubesync/medianest_bridge/contract/contract_fixtures.json
+  s_73e22fe014e7a9::t_813472507c8c46 5,1174-1178
+tubesync/medianest_bridge/tests/test_single_copy_contract.py
+  s_73e22fe014e7a9::t_d9e6a604b37536 65,78-101
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9f32f0612af69aa268e530613556a9c3450ed395",
+  "prompts": {},
+  "sessions": {
+    "s_73e22fe014e7a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b1f-339e-7d11-b3e1-64355c44ec2e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
