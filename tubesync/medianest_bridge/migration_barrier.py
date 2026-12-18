@@ -62,7 +62,12 @@ def _text(value):
 def _scope(resources):
     if not isinstance(resources, (list, tuple)) or not 1 <= len(resources) <= 4096:
         raise ValueError('invalid-scope')
-    return sorted({_text(value) for value in resources})
+    keys = sorted({_text(value) for value in resources})
+    for key in keys:
+        kind, _, identity = key.partition(':')
+        if kind not in ('source', 'media', 'upload', 'path') or not identity:
+            raise ValueError('unscoped-resource')
+    return keys
 
 
 def _holder(plan, upload):
@@ -187,11 +192,7 @@ class Barrier:
         holder = _holder(plan_hash, upload_id)
         with self._transaction() as db:
             _, _, scope = _match(db, holder, _text(lease))
-            if (
-                not generations
-                or not set(generations).issubset(json.loads(scope))
-                or any(key.startswith('source:') for key in generations)
-            ):
+            if not generations or not set(generations).issubset(json.loads(scope)):
                 raise ValueError('not-claimed')
             db.executemany(
                 'INSERT INTO generation VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value',

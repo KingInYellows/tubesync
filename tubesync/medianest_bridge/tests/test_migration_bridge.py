@@ -1,11 +1,12 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from django.test import override_settings
 from django.urls import path
 
 from .base import BridgeTestCase
+from ..migration_barrier import Barrier
 from ..migration_bridge import (
     MigrationService,
     MigrationView,
@@ -97,7 +98,7 @@ class MigrationTests(BridgeTestCase):
             self.barrier,
             self.adapter,
             lambda plan, item, expiry, undo: plan == self.body['planHash'],
-            clock=lambda: 500,
+            clock=getattr(self, 'clock', lambda: 500),
         )
 
     def send(self, action, **changes):
@@ -169,3 +170,121 @@ class MigrationTests(BridgeTestCase):
         for action in REVERSE:
             self.send(action)
         self.assertRaises(ValueError, self.send, 'adopt')
+
+    def real_barrier(self):
+        self.barrier = Barrier(self.base / 'barrier.db')
+        self.now = self.enterContext(
+            patch('medianest_bridge.migration_barrier._now', return_value=500)
+        )
+        self.clock = lambda: self.now.return_value
+
+    def test_authenticated_lookup_for_lost_and_rejected_prepare(self):
+        self.enable_bridge()
+        self.real_barrier()
+        service = self.service()
+        params = {
+            'planHash': self.body['planHash'],
+            'uploadId': self.body['item']['uploadId'],
+        }
+
+        def lookup():
+            return self.client.get('/migration', params, **self.auth_header()).json()
+
+        with patch.object(MigrationView, 'service', service):
+            self.assertEqual(self.client.get('/migration', params).status_code, 401)
+            initial = set(self.base.iterdir())
+            self.assertEqual(lookup(), dict(prepared=False, pending=False))
+            self.assertEqual(set(self.base.iterdir()), initial)
+            self.evidence['jobs'] = [dict(sourceId='s', mediaId=None)]
+            self.assertRaises(ValueError, self.send, 'prepare')
+            self.assertEqual(lookup(), dict(prepared=False, pending=False))
+            self.barrier.add_writer('cleanup', 'delete', ['source:s'], 'queued')
+            self.assertRaisesRegex(ValueError, 'writer-conflict', self.send, 'prepare')
+            self.assertEqual(lookup(), dict(prepared=False, pending=False))
+            self.barrier.drain('cleanup')
+            self.evidence['jobs'] = [dict(sourceId='other', mediaId=None)]
+            self.adapter.run.side_effect = InterruptedError('lost')
+            # An OS error handled before prepare completes releases its fence.
+            self.assertRaises(InterruptedError, self.send, 'prepare')
+            self.assertEqual(lookup(), dict(prepared=False, pending=False))
+            self.adapter.run.side_effect = RuntimeError('process exit')
+            self.assertRaises(RuntimeError, self.send, 'prepare')
+            self.assertEqual(lookup(), dict(prepared=False, pending=True))
+            self.assertRaisesRegex(
+                ValueError,
+                'writer-conflict',
+                self.barrier.add_writer,
+                'late',
+                'rename',
+                ['media:m'],
+                'queued',
+            )
+            self.adapter.run.side_effect = None
+            self.send('prepare')
+            before = {p.name: p.read_bytes() for p in self.base.iterdir()}
+            self.assertEqual(lookup(), dict(prepared=True, pending=False))
+            self.assertEqual(
+                {p.name: p.read_bytes() for p in self.base.iterdir()}, before
+            )
+            params['uploadId'] = 'abCdEfGhI_1'
+            self.assertEqual(lookup(), dict(prepared=False, pending=False))
+            params['uploadId'] = '*'
+            self.assertEqual(
+                self.client.get('/migration', params, **self.auth_header()).status_code,
+                409,
+            )
+
+    def test_lost_verification_reply_with_explicit_renewal_and_real_writer_fence(self):
+        self.real_barrier()
+        self.send('prepare')
+        for resource in [
+            'media:m',
+            'source:s',
+            'path:creator/one.mp4',
+            'path:creator/one.nfo',
+            'path:playlist/one.mp4',
+            'upload:AbCdEfGhI_1',
+        ]:
+            self.assertRaisesRegex(
+                ValueError,
+                'writer-conflict',
+                self.barrier.add_writer,
+                'late',
+                'rename',
+                [resource],
+                'queued',
+            )
+        self.send('stage')
+        self.send('adopt')
+        result = self.send('verify')
+        self.now.return_value = 1000
+        self.assertRaises(ValueError, self.send, 'verify')
+        self.body['expiresAtMs'] = 2000
+        self.assertEqual(result, self.send('verify'))
+        self.send('release')
+        for resource in ['source:s', 'media:m', 'path:creator/one.mp4']:
+            self.assertRaisesRegex(
+                ValueError,
+                'stale-generation',
+                self.barrier.add_writer,
+                'late',
+                'source-cleanup',
+                [resource],
+                'queued',
+            )
+        self.send('lockUndo')
+        self.send('undo')
+        result = self.send('verifyUndo')
+        self.now.return_value = 2000
+        self.body['expiresAtMs'] = 3000
+        self.assertEqual(result, self.send('verifyUndo'))
+        self.send('finishUndo')
+        self.assertRaisesRegex(
+            ValueError,
+            'stale-generation',
+            self.barrier.add_writer,
+            'late',
+            'delete',
+            ['source:s'],
+            'queued',
+        )

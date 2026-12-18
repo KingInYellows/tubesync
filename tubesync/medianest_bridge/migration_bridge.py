@@ -4,6 +4,7 @@ from contextlib import closing
 import fcntl
 import hashlib
 import json
+from pathlib import PurePosixPath
 import re
 import sqlite3
 import time
@@ -11,6 +12,7 @@ import time
 from django.db import DatabaseError
 from django.http import JsonResponse
 
+from .migration_catalog import jobs_clear
 from .views import BridgeView
 
 FORWARD = ('prepare', 'stage', 'adopt', 'verify', 'release')
@@ -89,7 +91,7 @@ def validate_prior(evidence, item):
         == [dict(mediaId=r['mediaId'], sourceId=r['sourceId']) for r in media]
     )
     mids = {r['mediaId'] for r in media}
-    require(not any(not r['mediaId'] or r['mediaId'] in mids for r in evidence['jobs']))
+    require(jobs_clear(evidence['jobs'], mids, {r['sourceId'] for r in media}))
     require(
         not any(
             r['uploadId'] == key or r['mediaId'] in mids
@@ -112,6 +114,27 @@ def validate_prior(evidence, item):
     ]
     require(
         fingerprint([files, media, owners, episodes, bindings]) == item['priorHash']
+    )
+
+
+def _resources(item):
+    """Fence both original and projected paths, including new episode sidecars."""
+    selected = str(PurePosixPath(item['selected']).with_suffix(''))
+    destination = str(PurePosixPath(item['destination']).with_suffix(''))
+    paths = {item['destination'], destination + '.nfo'}
+    for row in item['originals']:
+        name = row['relativePath']
+        paths.add(name)
+        if row['kind'] != 'video' and name.startswith(
+            (selected + '.', selected + '-poster.')
+        ):
+            paths.add(destination + name[len(selected) :])
+    return sorted(
+        {
+            *('path:' + name for name in paths),
+            *('source:' + r['sourceId'] for r in item['occurrences']),
+            *('media:' + r['mediaId'] for r in item['occurrences']),
+        }
     )
 
 
@@ -138,6 +161,52 @@ class MigrationService:
         self.approved = approved
         self.clock = clock
 
+    def status(self, plan, upload):
+        """Read only the prepare intent. Never open a writer or renew its lease."""
+        require(re.fullmatch('[a-f0-9]{64}', plan))
+        require(re.fullmatch('[A-Za-z0-9_-]{11}', upload))
+        lock_path = self.directory / 'migration.lock'
+        path = self.directory / 'migration.sqlite3'
+        if not lock_path.exists() and not path.exists():
+            return dict(prepared=False, pending=False)
+        with lock_path.open('rb') as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+                row = db.execute(
+                    "SELECT receipt FROM event WHERE plan=? AND upload=? AND step='prepare'",
+                    (plan, upload),
+                ).fetchone()
+        if not row:
+            return dict(prepared=False, pending=False)
+        if row[0] is None:
+            return dict(prepared=False, pending=True)
+        reply = json.loads(row[0])
+        require(
+            reply['planHash'] == plan
+            and reply['uploadId'] == upload
+            and reply['action'] == 'prepare'
+            and reply['version'] == 1
+        )
+        return dict(prepared=True, pending=False)
+
+    def _lease(self, db, scope, args):
+        expires = args[-1]
+        row = db.execute(
+            'SELECT token,expiry FROM fence WHERE scope=?', (scope,)
+        ).fetchone()
+        require(row and row[1] <= expires)
+        if row[1] == expires:
+            return row[0]
+        # An explicitly renewed, identical scope may recheck a lost reply.
+        require(row[1] <= self.clock())
+        lease = self.barrier.acquire(*args)
+        with db:
+            db.execute(
+                'UPDATE fence SET token=?,expiry=? WHERE scope=?',
+                (lease, expires, scope),
+            )
+        return lease
+
     def execute(self, body):
         require(all(self.features.get(k) is True for k in FEATURES))
         require(
@@ -157,14 +226,7 @@ class MigrationService:
         require(self.approved(plan, item, expires, action in REVERSE))
         upload = item['uploadId']
         scope = fingerprint([self.target, plan, item])
-        resources = sorted(
-            {
-                item['destination'],
-                *(r['relativePath'] for r in item['originals']),
-                *('source:' + r['sourceId'] for r in item['occurrences']),
-                *(r['mediaId'] for r in item['occurrences']),
-            }
-        )
+        resources = _resources(item)
         args = (plan, upload, resources, expires)
         # Process and thread exclusion for this offline controller. Actual
         # writers share the durable barrier, including across process exits.
@@ -191,11 +253,13 @@ class MigrationService:
             if steps.get(action):
                 # Never replay an old success as live authority for a later phase.
                 if action in ('verify', 'verifyUndo') and action == list(steps)[-1]:
-                    self.barrier.check(*args)
+                    lease = self._lease(db, scope, args)
+                    self.barrier.check(*args, lease)
                     require(
                         self.adapter.run(action, plan, item)
                         == json.loads(steps[action])['proof']
                     )
+                    self.barrier.check(*args, lease)
                 return json.loads(steps[action])
             if action not in steps:
                 if action in FORWARD:
@@ -215,27 +279,28 @@ class MigrationService:
                     )
             proof = {}
             if action in ('prepare', 'lockUndo'):
-                lease = self.barrier.acquire(*args)
+                try:
+                    lease = self.barrier.acquire(*args)
+                except ValueError as error:
+                    # A fresh writer conflict rolled back its entire acquire.
+                    if (
+                        action == 'prepare'
+                        and action not in steps
+                        and str(error) == 'writer-conflict'
+                    ):
+                        with db:
+                            db.execute(
+                                "DELETE FROM event WHERE scope=? AND step='prepare' AND receipt IS NULL",
+                                (scope,),
+                            )
+                    raise
                 with db:
                     db.execute(
                         'INSERT OR REPLACE INTO fence VALUES(?,?,?)',
                         (scope, lease, expires),
                     )
             else:
-                row = db.execute(
-                    'SELECT token,expiry FROM fence WHERE scope=?', (scope,)
-                ).fetchone()
-                require(row and row[1] <= expires)
-                lease = row[0]
-                # A later explicit grant may renew an expired identical scope.
-                if row[1] < expires:
-                    require(row[1] <= self.clock())
-                    lease = self.barrier.acquire(*args)
-                    with db:
-                        db.execute(
-                            'UPDATE fence SET token=?,expiry=? WHERE scope=?',
-                            (lease, expires, scope),
-                        )
+                lease = self._lease(db, scope, args)
             if action in ('release', 'finishUndo'):
                 self.barrier.release(plan, upload, lease)
             else:
@@ -256,6 +321,14 @@ class MigrationService:
                     ):
                         # No file or owner effect has been attempted.
                         self.barrier.release(plan, upload, lease)
+                        # A crash before this transaction leaves a pending
+                        # prepare. Retry it with the original approved scope.
+                        with db:
+                            db.execute(
+                                "DELETE FROM event WHERE scope=? AND step='prepare' AND receipt IS NULL",
+                                (scope,),
+                            )
+                            db.execute('DELETE FROM fence WHERE scope=?', (scope,))
                         raise
                 elif action != 'lockUndo':
                     if action == 'stage':
@@ -269,11 +342,7 @@ class MigrationService:
                         plan,
                         upload,
                         lease,
-                        {
-                            key: generation
-                            for key in [*resources, 'upload:' + upload]
-                            if not key.startswith('source:')
-                        },
+                        {key: generation for key in [*resources, 'upload:' + upload]},
                     )
                 self.barrier.check(*args, lease)
             receipt = dict(
@@ -298,6 +367,19 @@ class MigrationView(BridgeView):
     def get(self, request, **kwargs):
         if self.service is None:
             return JsonResponse({'code': 'MIGRATION_DISABLED'}, status=503)
+        if request.GET:
+            try:
+                require(
+                    set(request.GET) == {'planHash', 'uploadId'}
+                    and all(len(request.GET.getlist(k)) == 1 for k in request.GET)
+                )
+                return JsonResponse(
+                    self.service.status(
+                        request.GET['planHash'], request.GET['uploadId']
+                    )
+                )
+            except (ValueError, TypeError, KeyError, OSError, sqlite3.Error):
+                return JsonResponse({'code': 'MIGRATION_HOLD'}, status=409)
         return JsonResponse(
             dict(
                 version=1,
@@ -318,6 +400,7 @@ class MigrationView(BridgeView):
             KeyError,
             OSError,
             sqlite3.Error,
+            DatabaseError,
             AttributeError,
         ):
             return JsonResponse({'code': 'MIGRATION_HOLD'}, status=409)

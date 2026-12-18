@@ -28,7 +28,7 @@ class MigrationBarrierTests(SimpleTestCase):
         with self.assertRaisesRegex(ValueError, 'expired'):
             fresh.release(*self.args[:2], lease)
         with self.assertRaisesRegex(ValueError, 'conflict'):
-            fresh.acquire('other', self.args[1], ['other'], 600)
+            fresh.acquire('other', self.args[1], ['media:other'], 600)
         renewed = fresh.acquire(*self.args[:3], 600)
         self.assertNotEqual(lease, renewed)
         with self.assertRaisesRegex(ValueError, 'lost'):
@@ -49,7 +49,7 @@ class MigrationBarrierTests(SimpleTestCase):
                 lease = self.barrier.acquire(*self.args)
                 with self.assertRaisesRegex(ValueError, 'conflict'):
                     self.barrier.add_writer('other', kind, ['source:1'], 'queued')
-                self.barrier.add_writer('other', kind, ['unrelated'], 'scheduled')
+                self.barrier.add_writer('other', kind, ['media:unrelated'], 'scheduled')
                 self.barrier.drain('other')
                 self.barrier.release(*self.args[:2], lease)
 
@@ -103,3 +103,15 @@ class MigrationBarrierTests(SimpleTestCase):
             )
         self.barrier.release('plan', 'other', second)
         self.barrier.add_writer('cleanup', 'source-cleanup', ['source:1'], 'running')
+
+    def test_bare_resources_cannot_bypass_generation_checks(self):
+        for key in ['uuid', 'unknown:uuid', 'source:', 'folder/a.mp4']:
+            self.assertRaisesRegex(
+                ValueError,
+                'unscoped-resource',
+                self.barrier.add_writer,
+                'late',
+                'rename',
+                [key],
+                'queued',
+            )

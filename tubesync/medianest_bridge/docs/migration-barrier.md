@@ -16,8 +16,11 @@ this code cannot attest deployed worker behavior.
    `add_writer(job_id,kind,resources,state,expected)` before admitting a lab
    writer and `drain(job_id)` only on confirmed completion or cancellation.
    Treat unscopable old queues as blocking all work until drained.
-2. Use exact case-sensitive upload keys (`upload:ID`), `source:UUID`, raw
-   media UUIDs, original and destination paths. Include every affected key.
+2. Use exact case-sensitive upload keys (`upload:ID`), `source:UUID`,
+   `media:UUID` and `path:relative/path`. Include every affected key,
+   including original and destination paths for video and sidecars.
+   Bare UUIDs and paths are invalid. Source-wide jobs report a `sourceId`
+   and media jobs a `mediaId`. An unknown task or invalid ID holds migration.
    Two uploads on the same approved plan can share a source fence. Other
    resources remain exclusive. No application defaults or settings change.
 3. Acquire with the approved plan hash, upload ID, resources and absolute
@@ -27,7 +30,11 @@ this code cannot attest deployed worker behavior.
    the last effect before renewing with a newer approved expiry. Do not
    steal, shorten or silently drop another operation's lease.
 4. Publish new generation strings under the current lease for protected
-   files and media identities before releasing, including on reversal.
+   files, sources, uploads and media identities before releasing, including
+   on reversal. Use the current generation for each affected resource.
+   Each verification publishes the SHA-256 fingerprint of the canonical JSON
+   array `[scope, action, proof]` from the verified bridge response. For a
+   shared source the last verified operation determines its generation.
    Old and absent generation proofs then fail even after restart. Release
    after verification. A delayed release must carry its original token or
    be deduplicated by the serialized bridge journal. Re-enable normal dispatch
@@ -35,3 +42,20 @@ this code cannot attest deployed worker behavior.
 
 Exercise the disposable implementation with
 `python manage.py test medianest_bridge.tests.test_migration_barrier`.
+
+## Lost prepare replies
+
+The authenticated, read-only `GET migration?planHash=<digest>&uploadId=<id>`
+looks up one prepare intent without running an inventory or changing a lease.
+An unavailable journal or failed request requires reconciliation. Keep the
+original plan, exact target epoch and source evidence available.
+
+| prepared | pending | Next step |
+| --- | --- | --- |
+| false | false | No confirmed prepare or open intent. Skip undo for this item. A rejected preflight reaches this state only after confirmed fence release. |
+| false | true | An intent has no receipt. Resume the original prepare explicitly under a valid grant before starting undo. The scope stays fenced while a lease exists. |
+| true | false | Prepare was acknowledged. Continue from the coordinator journal or start separately approved undo. |
+
+A receipt confirms a past step only. Before advancing after a lost verification
+reply, replay the verification under the same scope and compare the observed
+result with the receipt. An expired lease needs an explicitly renewed grant.
