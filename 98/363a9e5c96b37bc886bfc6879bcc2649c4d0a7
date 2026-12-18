@@ -1,0 +1,21 @@
+scripts/migration_lab/test_django.py
+  s_b249865474ed1a::t_eb38820d6c0dc9 20,25,39,41,48,53,59,63,65,82,84-85,88-91,93-96,100-101,104,108,110-111,113-115,118,121,123,126,132,134-137,149,153-154,158
+scripts/migration_lab/test_settings.py
+  s_b249865474ed1a::t_31abd4de54864f 9-12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "98363a9e5c96b37bc886bfc6879bcc2649c4d0a7",
+  "prompts": {},
+  "sessions": {
+    "s_b249865474ed1a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b3d-3512-7352-8655-d563bfc2e1d3",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
