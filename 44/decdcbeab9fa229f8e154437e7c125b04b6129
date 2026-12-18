@@ -1,0 +1,59 @@
+tubesync/sync/management/commands/medianest_plex_naming.py
+  s_73e22fe014e7a9::t_06d2768eb4db0e 165-167
+tubesync/sync/tasks.py
+  s_73e22fe014e7a9::t_06d2768eb4db0e 1268-1269,2149-2150,2152-2154,2168
+  s_73e22fe014e7a9::t_066203ec27a0e2 709-714,753,767-771
+tubesync/sync/views/media.py
+  s_73e22fe014e7a9::t_06d2768eb4db0e 19,287-288,404-405
+tubesync/medianest_bridge/migrations/0004_shared_removal.py
+  s_73e22fe014e7a9::t_379647c25fb4a0 1-24
+tubesync/sync/source_delete.py
+  s_73e22fe014e7a9::t_06d2768eb4db0e 63-69,125
+tubesync/sync/signals.py
+  s_73e22fe014e7a9::t_06d2768eb4db0e 21,54-55,162-170,312,340-342,375
+tubesync/medianest_bridge/shared_removal.py
+  s_73e22fe014e7a9::t_5d3c8b32284595 1-144,147-154,162-218,220-272,275-302
+  s_73e22fe014e7a9::t_34d75056856a7c 145-146,155-161,219,273-274
+tubesync/sync/management/commands/medianest_backfill_plex_sidecars.py
+  s_73e22fe014e7a9::t_06d2768eb4db0e 323-325
+tubesync/medianest_bridge/deletion.py
+  s_73e22fe014e7a9::t_9fd4f82ccb6fd0 112-113
+  s_73e22fe014e7a9::t_06d2768eb4db0e 28-29,338-339,391-392
+tubesync/medianest_bridge/videolist.py
+  s_73e22fe014e7a9::t_06d2768eb4db0e 37-38,93-96,181-182
+tubesync/medianest_bridge/models.py
+  s_73e22fe014e7a9::t_200db5d2aba9af 59,67
+  s_73e22fe014e7a9::t_379647c25fb4a0 90-99
+tubesync/medianest_bridge/views_delete.py
+  s_73e22fe014e7a9::t_06d2768eb4db0e 22,45-55,68-69,132-133
+tubesync/sync/views/sources.py
+  s_73e22fe014e7a9::t_200db5d2aba9af 335
+  s_73e22fe014e7a9::t_9fd4f82ccb6fd0 333-334,336-338
+tubesync/sync/models/media.py
+  s_73e22fe014e7a9::t_06d2768eb4db0e 1759-1761
+tubesync/sync/management/commands/import-existing-media.py
+  s_73e22fe014e7a9::t_06d2768eb4db0e 19-21
+  s_73e22fe014e7a9::t_200db5d2aba9af 4
+tubesync/medianest_bridge/video_files.py
+  s_73e22fe014e7a9::t_06d2768eb4db0e 11,61-62,119-120
+tubesync/medianest_bridge/views_videolist.py
+  s_73e22fe014e7a9::t_06d2768eb4db0e 16,21,130-131
+tubesync/medianest_bridge/tests/test_shared_removal.py
+  s_73e22fe014e7a9::t_9674a46e9a14de 1-303
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "44decdcbeab9fa229f8e154437e7c125b04b6129",
+  "prompts": {},
+  "sessions": {
+    "s_73e22fe014e7a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b1f-339e-7d11-b3e1-64355c44ec2e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
