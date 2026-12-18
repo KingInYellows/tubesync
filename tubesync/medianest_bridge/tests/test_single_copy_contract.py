@@ -62,6 +62,23 @@ class SingleCopyContractTests(SimpleTestCase):
             self.examples['invalidDeleteWithoutFile']['deleteFiles'], required
         )
 
+    def test_verified_receipts_obey_schema_conditions(self):
+        try:
+            import yaml
+            from jsonschema import Draft202012Validator
+        except ImportError:
+            self.skipTest('Full OpenAPI validation needs PyYAML and jsonschema')
+        doc = yaml.safe_load((CONTRACT_DIR / 'bridge-openapi.v1.yaml').read_text())
+        schemas = doc['components']['schemas']
+        receipt = Draft202012Validator(schemas['SingleCopyRemoval'])
+        for example in self.examples['removals'].values():
+            receipt.validate(example)
+        for example in self.examples['invalidVerified']:
+            self.assertFalse(receipt.is_valid(example), example)
+        request = Draft202012Validator(schemas['SingleCopyRemovalRequest'])
+        request.validate(self.examples['detachWithoutFile'])
+        self.assertFalse(request.is_valid(self.examples['invalidDeleteWithoutFile']))
+
     def test_extension_is_optional_for_legacy_clients(self):
         self.assertNotIn('singleCopy', SCHEMAS['MediaItem']['required'])
         for key in ('singleCopy', 'singleCopyWrites'):

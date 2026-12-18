@@ -678,6 +678,13 @@ paths:
       operationId: deleteSource
       summary: Remove a source from TubeSync, keeping or deleting its files
       description: >-
+        On protected datasets only deleteFiles=false while singleCopyWrites
+        is true can detach the source. File deletion or a paused writer
+        returns non-retryable 409 SOURCE_CONFLICT, even for a missing UUID.
+        Global read-only mode can reject writes earlier with 403 PROVIDER_READ_ONLY.
+        Never follow a protected detach or 404 with folder cleanup.
+
+        The following file and cleanup rules apply only to unprotected datasets.
         Contract 1.4.0 (MED-657, ADR-0022). Runs TubeSync's own source
         delete (the logic behind its UI's delete button): the source stops
         indexing and downloading at once, its uuid answers this route and
@@ -728,6 +735,12 @@ paths:
           $ref: "#/components/responses/ReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: SOURCE_CONFLICT on protected files or paused membership writes. Do not retry as a folder delete.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "429":
           $ref: "#/components/responses/RateLimited"
 
@@ -864,7 +877,12 @@ paths:
       operationId: deleteSourceFolder
       summary: Delete the download folder of a source that is already gone
       description: >-
-        Contract 1.4.0 (MED-657, ADR-0022). Deletes the folder
+        Protected datasets always refuse this operation with non-retryable
+        409 SOURCE_CONFLICT, including after the source has disappeared.
+        Global read-only mode can reject writes earlier with 403 PROVIDER_READ_ONLY.
+        Never use folder absence as proof of shared file deletion.
+
+        Only on unprotected datasets, contract 1.4.0 (MED-657, ADR-0022) deletes the folder
         `acq-src-<sourceKey>` (the name MediaNest gives every source it
         creates) under the bridge's download root: under the video and the
         audio download directories when TubeSync files sources by type, or
@@ -907,7 +925,8 @@ paths:
                 $ref: "#/components/schemas/Error"
         "409":
           description: >-
-            SOURCE_CONFLICT (a live source still uses this key or folder;
+            SOURCE_CONFLICT without a source UUID on protected datasets
+            (non-retryable), SOURCE_CONFLICT (a live source still uses this key or folder;
             `existingSourceUuid` names it) or SOURCE_DELETING (a source with
             this key is still being deleted; retry later).
           content:
@@ -1060,7 +1079,14 @@ paths:
       operationId: removeVideo
       summary: Remove one video from a video list
       description: >-
-        Contract 1.9.0 (MED-925). With `deleteFiles=false` (the default)
+        Protected datasets reject this legacy operation for either deleteFiles
+        value with non-retryable 409 SOURCE_CONFLICT. Global read-only mode can
+        reject writes earlier with 403 PROVIDER_READ_ONLY. Use
+        removeSingleCopyOccurrence when shared writes are enabled.
+        No legacy 204 is proof of shared deletion.
+
+        Only for unprotected legacy media, contract 1.9.0 (MED-925) applies.
+        With `deleteFiles=false` (the default)
         the video leaves the list and its files remain. With `deleteFiles=true`
         bridges advertising `verifyVideoFileRemoval` verify absence of the
         intended video's file and sidecars before returning a verified 204.
@@ -1111,7 +1137,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: SOURCE_DELETING, MEDIA_BUSY, or FILE_REMOVAL_UNCONFIRMED (retryable).
+          description: SOURCE_CONFLICT for a protected dataset (non-retryable), or SOURCE_DELETING, MEDIA_BUSY or FILE_REMOVAL_UNCONFIRMED (retryable).
           content:
             application/json:
               schema:
@@ -2565,6 +2591,15 @@ components:
     SingleCopyRemoval:
       type: object
       required: [sourceId, occurrenceId, uploadId, fileId, generation, outcome, referenceCount, reason]
+      if:
+        properties:
+          outcome: { const: verified }
+      then:
+        properties:
+          fileId: { type: string, format: uuid }
+          generation: { type: integer, minimum: 1 }
+          referenceCount: { const: 0 }
+          reason: { type: "null" }
       properties:
         sourceId: { type: string, format: uuid }
         occurrenceId: { type: string, format: uuid }
