@@ -1,0 +1,70 @@
+"""Contract-only checks. Runtime conformance lives with the gated handlers."""
+
+import json
+
+from django.test import SimpleTestCase
+
+from .test_contract_conformance import CONTRACT_DIR
+from .test_endpoints import SCHEMAS, assert_matches_schema
+
+
+class SingleCopyContractTests(SimpleTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.examples = json.loads(
+            (CONTRACT_DIR / 'single-copy.v1.10.json').read_text(encoding='utf-8')
+        )
+
+    def test_every_lifecycle_and_receipt_has_an_example(self):
+        for name, key in (
+            ('SingleCopyState', 'states'),
+            ('SingleCopyRemoval', 'removals'),
+        ):
+            schema = SCHEMAS[name]
+            self.assertCountEqual(
+                self.examples[key], schema['properties']['outcome']['enum']
+            )
+            for outcome, value in self.examples[key].items():
+                with self.subTest(outcome=outcome):
+                    assert_matches_schema(self, value, name)
+                    self.assertEqual(value['outcome'], outcome)
+                    for track in value.get('sidecars', []):
+                        assert_matches_schema(self, track, 'SingleCopySidecar')
+
+    def test_policy_and_verified_removal_are_bound_to_explicit_requests(self):
+        assert_matches_schema(self, self.examples['policy'], 'SingleCopyPolicy')
+        request = self.examples['removalRequest']
+        assert_matches_schema(self, request, 'SingleCopyRemovalRequest')
+        proof = self.examples['removals']['verified']
+        for key in ('uploadId', 'fileId', 'generation'):
+            self.assertEqual(request[key], proof[key])
+            self.assertIsNotNone(proof[key])
+        self.assertIs(request['deleteFiles'], True)
+        self.assertEqual(proof['referenceCount'], 0)
+
+    def test_extension_is_optional_for_legacy_clients(self):
+        self.assertNotIn('singleCopy', SCHEMAS['MediaItem']['required'])
+        for key in ('singleCopy', 'singleCopyWrites'):
+            self.assertNotIn(key, SCHEMAS['Capabilities']['required'])
+        for version, flags in self.examples['capabilities'].items():
+            self.assertEqual(
+                flags.get('singleCopy') is True and flags.get('singleCopyWrites') is True,
+                version == 'active',
+            )
+
+    def test_partial_and_out_of_root_payloads_violate_contract(self):
+        for fields in (
+            {'relativePath': '../file'},
+            {'relativePath': 'creator/../../file'},
+            {'relativePath': 'C:/file'},
+            {'relativePath': '/host/file'},
+            {'outcome': 'available'},
+            {'generation': True},
+        ):
+            with self.subTest(fields=fields), self.assertRaises(AssertionError):
+                assert_matches_schema(
+                    self, self.examples['states']['reused'] | fields, 'SingleCopyState'
+                )
+        with self.assertRaises(AssertionError):
+            assert_matches_schema(self, {'outcome': 'verified'}, 'SingleCopyRemoval')
