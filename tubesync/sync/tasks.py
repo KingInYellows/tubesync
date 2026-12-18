@@ -1785,7 +1785,9 @@ def download_media_file(media_id, override=False, *, task=None):
         )
         try:
             if shared:
-                result = acquire(media, override=override)
+                result = acquire(
+                    media, override=override, on_published=schedule_media_servers_update,
+                )
                 log.info('Shared acquisition %s: %s', media.pk, result)
                 return
             format_str, container = media.download_media()
