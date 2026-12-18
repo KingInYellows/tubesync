@@ -13,7 +13,7 @@ from uuid import UUID
 
 from django.http import HttpResponse, JsonResponse
 
-from . import deletion, mapping, policy, video_files, videolist
+from . import deletion, mapping, policy, shared_reads, video_files, videolist
 from .errors import error_response
 from .request_schemas import validate_add_video_request, validate_create_videolist_request
 from .source_forms import allowed_source_default_fields, contract_source_type_to_tubesync
@@ -135,7 +135,8 @@ class SourceVideosView(BridgeView):
             )
         except video_files.FileRemovalUnconfirmed:
             return _file_removal_unconfirmed(request_id)
-        return JsonResponse(mapping.serialize_media(media), status=201 if created else 200)
+        item = shared_reads.direct_add(mapping.serialize_media(media), media)
+        return JsonResponse(item, status=201 if created else 200)
 
 
 class SourceVideoDetailView(BridgeView):

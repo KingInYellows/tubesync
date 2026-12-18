@@ -283,6 +283,25 @@ def snapshots(rows):
     return states
 
 
+def direct_add(item, media):
+    """Bind even a pre-index add to its occurrence without inventing a file."""
+    if 'singleCopy' in item or not policy.protected():
+        return item
+    historical = media.downloaded or media.media_file
+    reason = 'LEGACY_EVIDENCE_REQUIRED' if historical else 'AWAITING_FILE_CLAIM'
+    # This proof belongs only to the add reply. Ordinary reads must leave
+    # historical rows alone and cannot create an owner or a membership.
+    item.update(
+        singleCopy=_state(media, 'held', reason),
+        relativePath=None,
+        filename=None,
+        sizeBytes=None,
+    )
+    if historical:
+        item.update(normalizedState='unknown', eligible=False, downloadedAt=None)
+    return item
+
+
 def project(item, media, snapshot):
     if snapshot is None:
         return item
