@@ -1,0 +1,25 @@
+tubesync/medianest_bridge/tests/test_migration_barrier.py
+  s_b249865474ed1a::t_0c44e2d3364451 1-90
+  s_b249865474ed1a::t_a453bc71549dbc 91-105
+tubesync/medianest_bridge/migration_barrier.py
+  s_b249865474ed1a::t_0c44e2d3364451 1-226
+  s_b249865474ed1a::t_956e17fdb7b355 227-231
+tubesync/medianest_bridge/docs/migration-barrier.md
+  s_b249865474ed1a::t_a29f3027d39f91 1-37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "520484d4fd28ba7694886f7cf963bdf77f63e249",
+  "prompts": {},
+  "sessions": {
+    "s_b249865474ed1a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b3d-3512-7352-8655-d563bfc2e1d3",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
