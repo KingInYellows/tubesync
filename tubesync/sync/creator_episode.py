@@ -108,7 +108,6 @@ def reserve_episode(
 
     aired = _air_date(metadata)
     title = _title(metadata.get('title'))
-    directory = _directory(channel)
     # PostgreSQL/MySQL serialize by show. TubeSync's SQLite workers use
     # BEGIN IMMEDIATE. The unique day constraint also protects other writers.
     show, _ = CreatorShow.objects.select_for_update().get_or_create(
@@ -117,10 +116,15 @@ def reserve_episode(
             'dataset': dataset,
             'channel_id': channel,
             'title': _title(metadata.get('channel')),
-            'directory': directory,
+            'directory': lambda: _directory(channel),
         },
     )
-    if show.directory != directory:
+    # The prefix setting applies only at first reservation. Never move
+    # an existing show, and reject any unexpected stored path.
+    directory = show.directory
+    if not re.fullmatch(
+        rf'(?:[a-zA-Z0-9_-]+/)?creator-{re.escape(channel)}', directory
+    ):
         raise EpisodeHold('CREATOR_DIRECTORY_CHANGED')
     identity = _identity(dataset, upload_id)
     reservation = CreatorEpisode.objects.filter(pk=identity).first()
