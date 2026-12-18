@@ -62,7 +62,7 @@ class SingleCopyContractTests(SimpleTestCase):
             self.examples['invalidDeleteWithoutFile']['deleteFiles'], required
         )
 
-    def test_verified_receipts_obey_schema_conditions(self):
+    def test_capabilities_and_receipts_obey_schema_conditions(self):
         try:
             import yaml
             from jsonschema import Draft202012Validator
@@ -75,6 +75,30 @@ class SingleCopyContractTests(SimpleTestCase):
             receipt.validate(example)
         for example in self.examples['invalidVerified']:
             self.assertFalse(receipt.is_valid(example), example)
+        for outcome in ('refused', 'pending'):
+            value = self.examples['removals'][outcome]
+            self.assertFalse(receipt.is_valid(value | {'reason': None}))
+        detached = self.examples['removals']['detached']
+        self.assertTrue(
+            receipt.is_valid(detached | {'fileId': None, 'generation': None})
+        )
+        for field in ('fileId', 'generation'):
+            self.assertFalse(receipt.is_valid(detached | {field: None}))
+        flags = Draft202012Validator(schemas['Capabilities'])
+        legacy = self.examples['capabilities']['legacy']
+        for example in self.examples['capabilities'].values():
+            flags.validate(example)
+        flags.validate(legacy | {'singleCopy': False, 'singleCopyWrites': False})
+        for partial in (
+            {'singleCopy': True},
+            {'singleCopy': False},
+            {'singleCopyWrites': True},
+            {'singleCopyWrites': False},
+            {'singleCopy': False, 'singleCopyWrites': True},
+            {'singleCopy': True, 'singleCopyWrites': 'true'},
+            {'singleCopy': None, 'singleCopyWrites': False},
+        ):
+            self.assertFalse(flags.is_valid(legacy | partial), partial)
         request = Draft202012Validator(schemas['SingleCopyRemovalRequest'])
         request.validate(self.examples['detachWithoutFile'])
         self.assertFalse(request.is_valid(self.examples['invalidDeleteWithoutFile']))
