@@ -35,16 +35,59 @@ def _rows(query, maximum=100000):
         yield row
 
 
+# Only recognized tasks with a known argument contract can narrow a hold.
+# Huey names the function, TaskHistory and DBTaskResult use dotted paths.
+_SOURCE_TASKS = {
+    'index_source',
+    'scan_feed',
+    'cleanup_removed_media',
+    'delete_all_media_for_source',
+    'save_all_media_for_source',
+    'rename_all_media_for_source',
+    'make_source_directory',
+    'check_source_directory_exists',
+    'download_source_images',
+}
+_MEDIA_TASKS = {
+    'migrate_to_metadata',
+    'delete_media',
+    'rename_media',
+    'save_media',
+    'upgrade_media',
+    'download_media_metadata',
+    'download_media_image',
+    'download_media_file',
+    'download_media_thumbnails',
+    'refresh_formats',
+    'terminate_queue_worker',
+}
+
+
 def _job(job_id, name, state, args):
-    try:
-        media = (
-            str(UUID(str(args[0])))
-            if isinstance(args, (list, tuple)) and args
-            else None
-        )
-    except ValueError:
-        media = None
-    return dict(jobId=str(job_id), name=name, state=state, mediaId=media)
+    task = name.removeprefix('sync.tasks.') if isinstance(name, str) else ''
+    identity = None
+    if isinstance(args, (list, tuple)) and args:
+        try:
+            identity = str(UUID(str(args[0])))
+        except ValueError:
+            pass
+    return dict(
+        jobId=str(job_id),
+        name=name,
+        state=state,
+        mediaId=identity if task in _MEDIA_TASKS else None,
+        sourceId=identity if task in _SOURCE_TASKS else None,
+    )
+
+
+def jobs_clear(jobs, media_ids, source_ids):
+    """Reject conflicting or unscopable work across all queue backends."""
+    media_ids, source_ids = set(media_ids), set(source_ids)
+    for job in jobs:
+        media, source = job.get('mediaId'), job.get('sourceId')
+        if bool(media) == bool(source) or media in media_ids or source in source_ids:
+            return False
+    return True
 
 
 def _messages(storage, state):
