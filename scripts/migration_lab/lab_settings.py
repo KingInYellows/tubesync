@@ -26,3 +26,11 @@ local.STATIC_ROOT = base / "static"
 local.LOGGING = {"version": 1, "disable_existing_loggers": True}
 local.ALLOWED_HOSTS = ["127.0.0.1", "testserver"]
 from tubesync.settings import *  # noqa: E402,F403
+
+# Opening an existing Huey store normally performs schema maintenance and
+# vacuum. The seeded queues are frozen evidence in every HTTP/inspection mode.
+if sys.argv[1:] in (["inventory"], ["inspect"], ["serve"]):
+    from tubesync.settings import DJANGO_HUEY, HUEY
+
+    for config in [HUEY, *DJANGO_HUEY["queues"].values()]:
+        config["connection"]["create_tables"] = False
