@@ -2235,6 +2235,9 @@ components:
       properties:
         paused:
           type: boolean
+        householdSponsorBlock:
+          type: boolean
+          description: True when only the household policy can set SponsorBlock.
         pausedAt:
           type: [string, "null"]
           format: date-time
