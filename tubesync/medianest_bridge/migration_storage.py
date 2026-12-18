@@ -95,8 +95,9 @@ def move(source, target):
     _sync(source.parent)
 
 
-def save(path, content, mode=0o600):
+def save(path, content, mode=0o600, *, guard=lambda: None):
     """Materialize an independent copy. Incomplete temporaries are never authoritative."""
+    guard()
     with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
         if isinstance(content, Path):
             with content.open('rb') as src:
@@ -106,6 +107,7 @@ def save(path, content, mode=0o600):
         temp.flush()
         os.fchmod(temp.fileno(), mode)
         os.fsync(temp.fileno())
+    guard()
     move(Path(temp.name), path)
 
 
@@ -142,7 +144,8 @@ class Moves:
     explain a changed generation at the corresponding target.
     """
 
-    def __init__(self, vault):
+    def __init__(self, vault, guard):
+        self.guard = guard
         self.vault = vault
         self.generations = {}
         self.pending = None
@@ -196,6 +199,7 @@ class Moves:
                 generation=self.generations[key],
             )
             journal(self._file('intent'), self.pending)
+            self.guard()
             move(source, target)
             self.check(target, expected, None)
             fault('after-' + phase)

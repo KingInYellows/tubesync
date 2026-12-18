@@ -321,7 +321,7 @@ class MigrationTests(BridgeTestCase):
         copy = self.base / 'recovery'
         copy.write_bytes(b'synthetic')
 
-        def adapter(action, plan, item):
+        def adapter(action, plan, item, **kwargs):
             if action in ('verify', 'verifyUndo'):
                 return dict(recoveryVerified=copy.read_bytes() == b'synthetic')
             return {}
@@ -405,3 +405,48 @@ class MigrationTests(BridgeTestCase):
         token = self.barrier.acquire(plan, upload, ['media:m'], 1000)
         self.assertRaisesRegex(ValueError, 'lease-lost', self.send, 'release')
         self.barrier.check(plan, upload, ['media:m'], 1000, token)
+
+    def test_expiry_in_adapter_stops_before_the_next_effect(self):
+        self.real_barrier()
+        self.send('prepare')
+        self.send('stage')
+
+        def expire(action, plan, item, *, guard):
+            guard()
+            self.now.return_value = self.body['expiresAtMs']
+            guard()
+            self.fail('Expired operation advanced')
+
+        self.adapter.run.side_effect = expire
+        self.assertRaisesRegex(ValueError, 'migration hold', self.send, 'adopt')
+        self.adapter.run.side_effect = None
+        self.body['expiresAtMs'] += 1000
+        self.assertEqual(self.send('adopt')['action'], 'adopt')
+
+    def test_revoked_grant_stops_inside_adapter(self):
+        self.real_barrier()
+        self.send('prepare')
+        service = self.service()
+
+        def revoke(action, plan, item, *, guard):
+            guard()
+            service.approved = lambda *args: False
+            guard()
+            self.fail('Revoked operation advanced')
+
+        self.adapter.run.side_effect = revoke
+        self.assertRaisesRegex(
+            ValueError,
+            'migration hold',
+            service.execute,
+            self.body | dict(action='stage'),
+        )
+        self.assertRaisesRegex(
+            ValueError,
+            'writer-conflict',
+            self.barrier.add_writer,
+            'late',
+            'rename',
+            ['media:m'],
+            'queued',
+        )

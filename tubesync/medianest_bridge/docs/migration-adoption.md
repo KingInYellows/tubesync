@@ -44,6 +44,11 @@ must never be Plex scan roots. An unsupported filesystem blocks the move.
 The lab trusts its isolated process, operating system and private journal.
 Real ACLs, scanner access and storage semantics remain unverified.
 
+Before each copy, file move and ownership change the adapter rechecks the
+grant and lease. Expiration during an ownership transaction rolls it back.
+An interrupted intent keeps its fence. Renew the identical scope explicitly
+before restarting, or obtain a separate undo grant.
+
 On a lost reply, re-enter the open step through the serialized bridge.
 Exactly one recorded location must hold each original or staged inode.
 Compare inode, device, size, permissions, link count, modification time and

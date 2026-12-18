@@ -377,7 +377,20 @@ class MigrationService:
                         evidence = self.inventory()
                         require(evidence['dataset'] == self.target['dataset'])
                         validate_prior(evidence, item)
-                    proof = self.adapter.run(action, plan, item)
+                    if action in ('stage', 'adopt', 'undo'):
+                        # Inventory, copying and decoding can consume the rest of
+                        # the window. Check again at each file and owner boundary.
+                        def guard():
+                            require(self.clock() < expires)
+                            require(
+                                self.approved(plan, item, expires, action in REVERSE)
+                            )
+                            self.barrier.check(*args, lease)
+
+                        guard()
+                        proof = self.adapter.run(action, plan, item, guard=guard)
+                    else:
+                        proof = self.adapter.run(action, plan, item)
                 if action in ('verify', 'verifyUndo'):
                     generation = fingerprint([scope, action, proof])
                     self.barrier.publish(

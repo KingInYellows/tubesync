@@ -34,7 +34,7 @@ class Adoption:
         self.probe = probe
         self.fault = fault
 
-    def run(self, action, plan_hash, item):
+    def run(self, action, plan_hash, item, *, guard=lambda: None):
         require(
             self.root == Path(settings.DOWNLOAD_ROOT)
             and self.root.resolve(strict=True) == self.root
@@ -46,12 +46,13 @@ class Adoption:
         private(self.root.parent)
         require((self.root.parent / '.synthetic').is_file())
         require(re.fullmatch('[a-f0-9]{64}', plan_hash))
-        operation = _Operation(self, plan_hash, item)
+        operation = _Operation(self, plan_hash, item, guard)
         return operation.run(action)
 
 
 class _Operation:
-    def __init__(self, adapter, plan, item):
+    def __init__(self, adapter, plan, item, guard):
+        self.guard = guard
         self.root = adapter.root
         self.probe = adapter.probe
         self.fault = adapter.fault
@@ -206,6 +207,7 @@ class _Operation:
 
     def _stage(self):
         state = self._preflight()
+        self.guard()
         private_directory(self.vault)
         private_directory(self.work)
         journal(self.before, state)
@@ -213,7 +215,7 @@ class _Operation:
             backup = self._backup(name)
             if not backup.exists():
                 self.fault('before-backup')
-                save(backup, self._original(name))
+                save(backup, self._original(name), guard=self.guard)
                 self.fault('after-backup')
             validate_copy(backup, expected)
         require(self._media(self._backup(self.chosen)) == state['probe'])
@@ -227,6 +229,7 @@ class _Operation:
         require(self._preflight() == state)
         # Evaluate the actual creator allocator in a rolled-back transaction
         # only after apply. Its final reservation belongs to the ownership commit.
+        self.guard()
         created_show = not self.db.show.exists()
         with transaction.atomic():
             slot = self.db.reserve_slot()
@@ -267,7 +270,7 @@ class _Operation:
             require(not self._original(dest).exists())
             staged = self._staged(dest)
             if not staged.exists():
-                save(staged, source, mode)
+                save(staged, source, mode, guard=self.guard)
             stamp = proof(staged)
             expected = (
                 proof(source)['sha256']
@@ -280,6 +283,7 @@ class _Operation:
             generations[dest] = _generation(staged.lstat())
         if not self.reuse:
             require(self._media(self._staged(self.destination)) == state['probe'])
+        self.guard()
         journal(
             self.layout,
             dict(
@@ -296,7 +300,7 @@ class _Operation:
     def _check(self, state, layout):
         """Preflight the *entire* item before changing any path in either direction."""
         self._siblings(self.originals.keys() | layout['publish'].keys())
-        self.moves = Moves(self.vault)
+        self.moves = Moves(self.vault, self.guard)
         current = self.db.snapshot()
         require(
             current == state['db']
@@ -367,7 +371,12 @@ class _Operation:
         }
         self._check(state, layout)
         self.db.commit(
-            self.scope, state['db'], self.after, dict(files=files), self.fault
+            self.scope,
+            state['db'],
+            self.after,
+            dict(files=files),
+            self.fault,
+            self.guard,
         )
 
     def _verify(self, state, layout):
@@ -399,7 +408,9 @@ class _Operation:
                 .exclude(upload_id=self.item['uploadId'])
                 .exists()
             )
-        self.db.reverse(state['db'], self.after, layout['createdShow'], self.fault)
+        self.db.reverse(
+            state['db'], self.after, layout['createdShow'], self.fault, self.guard
+        )
         for name in sorted(
             layout['publish'], key=lambda path: path != self.destination
         ):

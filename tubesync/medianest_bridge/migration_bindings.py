@@ -157,13 +157,14 @@ class Bindings:
             ],
         )
 
-    def commit(self, scope, before, after_path, manifest, fault):
+    def commit(self, scope, before, after_path, manifest, fault, guard):
         with transaction.atomic():
             list(self.media.select_for_update())
             current = self.snapshot()
             if after_path.exists() and current == load(after_path):
                 return
             require(current == before)
+            guard()
             slot = self.reserve_slot()
             if before['owner']:
                 owner = self.owner.select_for_update().get()
@@ -192,15 +193,17 @@ class Bindings:
             self.media.update(media_file='', downloaded=False)
             journal(after_path, self.snapshot())
             fault('before-owner')
+            guard()
         fault('after-owner')
 
-    def reverse(self, before, after_path, created_show, fault):
+    def reverse(self, before, after_path, created_show, fault, guard):
         with transaction.atomic():
             list(self.media.select_for_update())
             current = self.snapshot()
             if current == before:
                 return
             require(current == load(after_path))
+            guard()
             self.links.exclude(media_uuid__in=before['links']).delete()
             if not before['owner']:
                 self.owner.delete()
@@ -215,4 +218,5 @@ class Bindings:
                 self.show.delete()
             require(self.snapshot() == before)
             fault('before-unbind')
+            guard()
         fault('after-unbind')

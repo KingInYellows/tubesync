@@ -398,3 +398,40 @@ class AdoptionTests(TestCase):
         self.assertRaises(ValueError, self.step, 'undo')
         self.assertFalse(self.target.exists())
         self.assertEqual(late.read_bytes(), b'later')
+
+    def test_lease_loss_blocks_moves_and_rolls_back_ownership(self):
+        self.prepare()
+
+        def expire(action, phase):
+            expired = False
+
+            def fault(point):
+                nonlocal expired
+                if point == phase:
+                    expired = True
+
+            def guard():
+                if expired:
+                    raise ValueError('lease-expired')
+
+            adapter = Adoption(self.root, self.vault, 'test', probe, fault)
+            with self.assertRaisesRegex(ValueError, 'lease-expired'):
+                adapter.run(action, self.plan, self.item, guard=guard)
+
+        expire('stage', 'before-backup')
+        self.step('stage')
+        expire('adopt', 'before-park')
+        self.assertTrue(self.asset.exists())
+        expire('adopt', 'before-place')
+        self.assertFalse(self.target.exists())
+        expire('adopt', 'before-owner')
+        self.assertFalse(self.owner.objects.exists())
+        self.step('adopt')
+        expire('undo', 'before-unbind')
+        self.assertTrue(self.owner.objects.exists())
+        expire('undo', 'before-withdraw')
+        self.assertTrue(self.target.exists())
+        expire('undo', 'before-restore')
+        self.assertFalse(self.asset.exists())
+        self.step('undo')
+        self.assertTrue(self.asset.exists())
