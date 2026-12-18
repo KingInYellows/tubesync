@@ -68,7 +68,7 @@ def serve(root: Path, read_only=False):
         path("api/medianest/v1/migration", MigrationView.as_view(service=service))
     )
     with make_server("127.0.0.1", 0, get_wsgi_application()) as http:
-        (root.parent / "ready.json").write_text(
-            json.dumps(dict(port=http.server_port, token=token))
-        )
+        ready = root.parent / "starting.json"
+        ready.write_text(json.dumps(dict(port=http.server_port, token=token)))
+        ready.replace(root.parent / "ready.json")
         http.serve_forever()
