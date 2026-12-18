@@ -26,7 +26,7 @@ from .ownership import (
     locked_upload,
     save_upload,
 )
-from .transfer import transfer
+from .transfer import transfer, verify_video
 
 
 def intercept(media):
@@ -123,23 +123,58 @@ def _claim(media, token, generation):
         return owner, episode
 
 
+def _reserve_transfer(owner, stage, target):
+    """Fence recovery to this generation's private, unpublished scratch file."""
+    directory = stage.stat()
+    slot = {
+        'generation': owner.generation,
+        'directory': [directory.st_dev, directory.st_ino],
+        'name': target.name,
+    }
+    with locked_upload(owner.upload_id) as current:
+        _require_claim(current, owner.claim_token)
+        if (
+            current.generation != owner.generation
+            or current.state != 'acquiring'
+            or current.relative_path != owner.relative_path
+            or publication.local(current.relative_path).exists()
+            or target.is_symlink()
+        ):
+            raise OwnershipHold('UNCONFIRMED_VIDEO')
+        if target.exists():
+            # An interrupted transfer never attested successful processing.
+            # Never unlink a final file, a shared inode or an unknown target.
+            if (
+                current.manifest != {'attempt': slot}
+                or not target.is_file()
+                or target.stat().st_nlink != 1
+            ):
+                raise OwnershipHold('UNCONFIRMED_VIDEO')
+            target.unlink()
+            publication.sync_directory(stage)
+        save_upload(current, manifest={'attempt': slot})
+
+
 def _prepare(media, owner, episode, stage):
     """Never infer successful postprocessing from a filename alone."""
     target = stage / Path(episode.relative_path).name
     marker = stage / 'transfer.json'
-    if marker.exists():
-        data = json.loads(marker.read_text())
+    probe = stage / 'probe.json'
+    if marker.is_symlink() or probe.is_symlink():
+        raise OwnershipHold('STAGING_MISMATCH')
+    if marker.exists() or probe.exists():
+        data = json.loads((marker if marker.exists() else probe).read_text())
         if data['token'] != str(owner.pk) or data['generation'] != owner.generation:
             raise OwnershipHold('STAGING_MISMATCH')
         if data['video'] != publication.proof(target):
             raise OwnershipHold('STAGING_MISMATCH')
+        if not marker.exists():
+            verify_video(target)
+            publication.receipt(stage, data)
         cuts = data['cuts']
     else:
-        if target.exists() or publication.local(episode.relative_path).exists():
-            raise OwnershipHold('UNCONFIRMED_VIDEO')
-        with locked_upload(media.key) as current:
-            _require_claim(current, owner.claim_token)
         publication.require_publication_mount(stage, episode.relative_path)
+        _reserve_transfer(owner, stage, target)
         cuts = transfer(media, owner, target)
         publication.receipt(
             stage,
