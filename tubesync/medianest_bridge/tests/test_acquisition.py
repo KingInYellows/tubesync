@@ -3,11 +3,14 @@
 import errno
 import json
 import os
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
+from django.db import connection
+from django.utils import timezone
 from huey import MemoryHuey
 
 from sync.models import CreatorEpisode, Media
@@ -97,6 +100,10 @@ class AcquisitionTests(BridgeTransactionTestCase):
         a, b = item(), item(direct=True)
 
         def concurrent(media, owner, target):
+            # Expiry alone cannot steal a live worker's exclusive file lock.
+            ManagedUpload.objects.filter(pk=owner.pk).update(
+                lease_until=timezone.now() - timedelta(minutes=1)
+            )
             self.assertEqual(acquisition.acquire(b), 'JOINING')
             detach(a.pk)
             update_policy(1, False)
@@ -243,6 +250,73 @@ class AcquisitionTests(BridgeTransactionTestCase):
         self.assertEqual(len(self.transfers), 1)
         self.assertEqual(self.final()[0].stat().st_ino, inode)
 
+    def test_immediate_retry_fences_interrupted_worker_before_lease_expiry(self):
+        media = item()
+        with (
+            patch.object(acquisition, '_finish', side_effect=SystemExit),
+            patch.object(acquisition, '_release'),
+            self.assertRaises(SystemExit),
+        ):
+            acquisition.acquire(media)
+        interrupted = ManagedUpload.objects.get()
+        self.assertEqual(interrupted.state, 'staged')
+        self.assertGreater(interrupted.lease_until, timezone.now())
+        self.assertIsNotNone(interrupted.claim_token)
+        publish = publication.publish
+
+        def check_takeover(current, episode, stage):
+            self.assertNotEqual(current.claim_token, interrupted.claim_token)
+            with self.assertRaisesRegex(acquisition.OwnershipHold, 'STALE_WORKER'):
+                acquisition._require_claim(current, interrupted.claim_token)
+            acquisition._release(media.key, interrupted.claim_token, 'TRANSFER_FAILED')
+            publish(current, episode, stage)
+
+        with patch.object(publication, 'publish', side_effect=check_takeover):
+            self.assertEqual(acquisition.acquire(media), 'COMPLETE')
+        current = ManagedUpload.objects.get()
+        self.assertEqual(current.state, 'complete')
+        self.assertIsNone(current.claim_token)
+        self.assertEqual(len(self.final()), 1)
+        self.assertEqual(len(self.transfers), 1)
+
+    def test_task_refreshes_servers_only_for_committed_publication(self):
+        from sync import tasks
+
+        first, other = item(), item(direct=True)
+        scans = []
+
+        def refresh():
+            scans.append(
+                (connection.in_atomic_block, ManagedUpload.objects.get().state)
+            )
+
+        with (
+            patch.object(Media, 'download_checklist', return_value=True),
+            patch.object(tasks, 'wait_for_errors'),
+            patch.object(tasks, 'huey_lock_task'),
+            patch.object(tasks, 'terminate_queue_worker') as watchdog,
+            patch.object(tasks, 'schedule_media_servers_update', side_effect=refresh),
+        ):
+            watchdog.return_value.id = str(uuid4())
+            with (
+                patch.object(publication, 'publish', side_effect=OSError),
+                self.assertRaises(OSError),
+            ):
+                tasks.download_media_file.call_local(str(first.pk))
+            self.assertEqual(scans, [])
+            # Optional captions fail after publication. The file still needs a scan.
+            with (
+                patch.object(acquisition, '_captions', side_effect=RuntimeError),
+                patch.object(acquisition, '_queue_captions'),
+                self.assertRaises(RuntimeError),
+            ):
+                tasks.download_media_file.call_local(str(first.pk))
+            self.assertEqual(scans, [(False, 'complete')])
+            tasks.download_media_file.call_local(str(first.pk))
+            tasks.download_media_file.call_local(str(other.pk))
+            self.assertEqual(scans, [(False, 'complete')])
+            self.assertEqual(len(self.transfers), 1)
+
     def test_reject_stale_worker(self):
         a = item()
 
@@ -313,9 +387,6 @@ class AcquisitionTests(BridgeTransactionTestCase):
         self.assertEqual(hook.cuts, [[1000, 4000]])
 
     def test_expired_lease_before_network_and_mid_publication(self):
-        from datetime import timedelta
-        from django.utils import timezone
-
         a = item()
         owner = attach(a)
         owner.claim_token = uuid4()
@@ -367,6 +438,7 @@ class AcquisitionTests(BridgeTransactionTestCase):
         ):
             with (
                 patch.object(publication, 'place', side_effect=crash_after_link),
+                patch.object(acquisition, '_release'),
                 self.assertRaisesRegex(RuntimeError, 'database unavailable'),
             ):
                 acquisition.acquire(media)
