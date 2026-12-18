@@ -92,7 +92,12 @@ def _match(db, holder, token=None):
 def _insert(db, holder, token, expires, scope, resources, plan=None):
     db.execute('INSERT INTO claim VALUES (?,?,?,?)', (holder, token, expires, scope))
     for key in resources:
-        share = plan if key.startswith('source:') else None
+        # A batch can contain multiple episodes under one existing creator.
+        # Only a migration sharing that plan can share the show metadata.
+        shared = key.startswith('source:') or (
+            key.startswith('path:') and key.endswith('/tvshow.nfo')
+        )
+        share = plan if shared else None
         claims = db.execute('SELECT shared_plan FROM resource WHERE name=?', (key,))
         if any(share is None or value != share for (value,) in claims):
             raise ValueError('writer-conflict')
@@ -102,8 +107,14 @@ def _insert(db, holder, token, expires, scope, resources, plan=None):
 class Barrier:
     """One private database per server/library/dataset. No application settings writes."""
 
-    def __init__(self, db_path):
+    @classmethod
+    def seed(cls, db_path):
+        """Initialize once in a new lab. Starting a service never creates state."""
+        return cls(db_path, _seed=True)
+
+    def __init__(self, db_path, *, _seed=False):
         self.path = Path(db_path)
+        pin = self.path.with_suffix('.identity')
         parent = self.path.parent
         info = parent.stat()
         if (
@@ -112,13 +123,45 @@ class Barrier:
             or info.st_uid != os.getuid()
         ):
             raise ValueError('private-directory-required')
-        try:
+        if _seed:
+            if pin.exists():
+                raise ValueError('existing-barrier')
             fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            pass
-        else:
             os.close(fd)
-        info = self.path.lstat()
+        try:
+            self.identity = self._file_identity(self.path)
+            if _seed:
+                self.marker = uuid4().hex
+                with self._transaction(initialize=True) as db:
+                    for statement in SCHEMA.strip().split(';'):
+                        if statement.strip():
+                            db.execute(statement)
+                    db.execute('CREATE TABLE identity (marker TEXT PRIMARY KEY)')
+                    db.execute('INSERT INTO identity VALUES (?)', (self.marker,))
+                fd = os.open(pin, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, 'w') as stream:
+                    json.dump([*self.identity, self.marker], stream)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                fd = os.open(parent, os.O_DIRECTORY | os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            else:
+                self._file_identity(pin)
+                device, inode, self.marker = json.loads(pin.read_text())
+                if self.identity != (device, inode):
+                    raise ValueError('barrier-changed')
+                with self._transaction() as db:
+                    for table in ('claim', 'resource', 'generation'):
+                        db.execute(f'SELECT 1 FROM {table} LIMIT 1')
+        except (OSError, sqlite3.Error) as error:
+            raise ValueError('barrier-unavailable') from error
+
+    @staticmethod
+    def _file_identity(path):
+        info = path.lstat()
         if (
             not stat.S_ISREG(info.st_mode)
             or info.st_nlink != 1
@@ -126,17 +169,12 @@ class Barrier:
             or info.st_uid != os.getuid()
         ):
             raise ValueError('unsafe-barrier')
-        self.identity = (info.st_dev, info.st_ino)
-        with self._transaction() as db:
-            for statement in SCHEMA.strip().split(';'):
-                if statement.strip():
-                    db.execute(statement)
+        return info.st_dev, info.st_ino
 
     @contextmanager
-    def _transaction(self):
+    def _transaction(self, *, initialize=False):
         try:
-            info = self.path.lstat()
-            if (info.st_dev, info.st_ino) != self.identity:
+            if self._file_identity(self.path) != self.identity:
                 raise ValueError('barrier-changed')
             with (
                 closing(
@@ -147,6 +185,10 @@ class Barrier:
                 db.execute('PRAGMA foreign_keys=ON')
                 db.execute('PRAGMA synchronous=FULL')
                 db.execute('BEGIN IMMEDIATE')
+                if not initialize and db.execute(
+                    'SELECT marker FROM identity'
+                ).fetchall() != [(self.marker,)]:
+                    raise ValueError('barrier-changed')
                 yield db
         except (OSError, sqlite3.Error) as error:
             raise ValueError('barrier-unavailable') from error

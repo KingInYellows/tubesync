@@ -11,7 +11,7 @@ from ..migration_barrier import Barrier, STATES, WRITERS
 class MigrationBarrierTests(SimpleTestCase):
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory())) / 'barrier.db'
-        self.barrier = Barrier(self.path)
+        self.barrier = Barrier.seed(self.path)
         self.now = self.enterContext(
             patch('medianest_bridge.migration_barrier._now', return_value=100)
         )
@@ -115,3 +115,40 @@ class MigrationBarrierTests(SimpleTestCase):
                 [key],
                 'queued',
             )
+
+    def test_restart_never_recreates_lost_or_replaced_barrier(self):
+        self.barrier.acquire(*self.args)
+        old = self.path.with_suffix('.old')
+        self.path.rename(old)
+        with self.assertRaisesRegex(ValueError, 'unavailable'):
+            Barrier(self.path)
+        self.assertFalse(self.path.exists())
+        with self.assertRaisesRegex(ValueError, 'existing'):
+            Barrier.seed(self.path)
+        self.path.write_bytes(old.read_bytes())
+        self.path.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            Barrier(self.path)
+        old.replace(self.path)
+        self.path.with_suffix('.identity').unlink()
+        with self.assertRaisesRegex(ValueError, 'unavailable'):
+            Barrier(self.path)
+
+    def test_restart_rejects_in_place_database_replacement(self):
+        self.barrier.acquire(*self.args)
+        other = self.path.parent / 'other.db'
+        Barrier.seed(other)
+        self.path.write_bytes(other.read_bytes())
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            Barrier(self.path)
+
+    def test_only_same_plan_can_share_creator_metadata(self):
+        show = 'path:creator-a/tvshow.nfo'
+        a = self.barrier.acquire('plan', 'a', [show], 500)
+        b = self.barrier.acquire('plan', 'b', [show], 500)
+        self.barrier.release('plan', 'a', a)
+        with self.assertRaisesRegex(ValueError, 'writer-conflict'):
+            self.barrier.acquire('other', 'c', [show], 500)
+        with self.assertRaisesRegex(ValueError, 'writer-conflict'):
+            self.barrier.add_writer('late', 'delete', [show], 'queued')
+        self.barrier.release('plan', 'b', b)

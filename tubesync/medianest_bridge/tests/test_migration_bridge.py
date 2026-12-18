@@ -70,7 +70,7 @@ class MigrationTests(BridgeTestCase):
             uploadId=upload,
             creatorId=channel,
             selected=original['relativePath'],
-            destination='creator/one.mp4',
+            destination='creator/Season 2026/one.mp4',
             originals=[original],
             occurrences=[dict(mediaId='m', sourceId='s')],
             priorHash=fingerprint([[video], [media], [], [], []]),
@@ -172,7 +172,7 @@ class MigrationTests(BridgeTestCase):
         self.assertRaises(ValueError, self.send, 'adopt')
 
     def real_barrier(self):
-        self.barrier = Barrier(self.base / 'barrier.db')
+        self.barrier = Barrier.seed(self.base / 'barrier.db')
         self.now = self.enterContext(
             patch('medianest_bridge.migration_barrier._now', return_value=500)
         )
@@ -240,8 +240,9 @@ class MigrationTests(BridgeTestCase):
         for resource in [
             'media:m',
             'source:s',
-            'path:creator/one.mp4',
-            'path:creator/one.nfo',
+            'path:creator/Season 2026/one.mp4',
+            'path:creator/Season 2026/one.nfo',
+            'path:creator/tvshow.nfo',
             'path:playlist/one.mp4',
             'upload:AbCdEfGhI_1',
         ]:
@@ -262,7 +263,12 @@ class MigrationTests(BridgeTestCase):
         self.body['expiresAtMs'] = 2000
         self.assertEqual(result, self.send('verify'))
         self.send('release')
-        for resource in ['source:s', 'media:m', 'path:creator/one.mp4']:
+        for resource in [
+            'source:s',
+            'media:m',
+            'path:creator/Season 2026/one.mp4',
+            'path:creator/tvshow.nfo',
+        ]:
             self.assertRaisesRegex(
                 ValueError,
                 'stale-generation',

@@ -25,6 +25,9 @@ if __name__ == "__main__":
 
     if sys.argv[1:] == ["seed"]:
         call_command("migrate", verbosity=0, interactive=False)
+        from medianest_bridge.migration_barrier import Barrier
+
+        Barrier.seed(root / "barrier.db")
         synthetic.seed()
         st = (root / "library").stat()
         (root / "mounts.json").write_text(json.dumps({".": [st.st_dev, st.st_ino]}))

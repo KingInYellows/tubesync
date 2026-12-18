@@ -4,7 +4,10 @@ The migration bridge uses one private 0600 SQLite barrier per independently
 identified server, library and dataset. Keep it in dedicated 0700 storage
 outside scanner roots. Back it up and restore it alongside the operation
 journal. Missing barrier state after a restart requires reconciliation from
-the matching restore point. Never replace a lost lock file with an empty one.
+the matching restore point. The seed step creates the database and a private sibling identity file once.
+Keep the device, inode and database marker together. Missing or replaced
+state blocks startup. A restored clone must obtain a fresh assessment before
+its writer service can start.
 
 The interlock covers **participating fixture writers only**. Leave migration
 disabled unless every other writer is either stopped and drained independently
@@ -21,7 +24,8 @@ this code cannot attest deployed worker behavior.
    including original and destination paths for video and sidecars.
    Bare UUIDs and paths are invalid. Source-wide jobs report a `sourceId`
    and media jobs a `mediaId`. An unknown task or invalid ID holds migration.
-   Two uploads on the same approved plan can share a source fence. Other
+   Two uploads on the same approved plan can share a source fence and
+   their creator’s `tvshow.nfo` fence. Other
    resources remain exclusive. No application defaults or settings change.
 3. Acquire with the approved plan hash, upload ID, resources and absolute
    expiry in milliseconds. Persist the returned lease token if requests

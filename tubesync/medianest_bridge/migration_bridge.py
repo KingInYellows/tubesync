@@ -121,7 +121,8 @@ def _resources(item):
     """Fence both original and projected paths, including new episode sidecars."""
     selected = str(PurePosixPath(item['selected']).with_suffix(''))
     destination = str(PurePosixPath(item['destination']).with_suffix(''))
-    paths = {item['destination'], destination + '.nfo'}
+    show = PurePosixPath(destination).parent.parent / 'tvshow.nfo'
+    paths = {item['destination'], destination + '.nfo', str(show)}
     for row in item['originals']:
         name = row['relativePath']
         paths.add(name)
