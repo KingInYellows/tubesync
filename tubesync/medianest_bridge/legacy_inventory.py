@@ -155,6 +155,24 @@ def _hold(db, ids):
     db.executemany('INSERT OR IGNORE INTO held VALUES (?)', ((key,) for key in ids))
 
 
+def _sidecar(path):
+    # Resolve the same bounded set on inventory and on every recheck.
+    # Keep the stem case-sensitive, including the upload ID.
+    matches = []
+    for suffix in ('.nfo', '.Nfo', '.nFo', '.nfO', '.NFo', '.NfO', '.nFO', '.NFO'):
+        candidate = path.with_suffix(suffix)
+        try:
+            candidate.lstat()
+        except FileNotFoundError:
+            continue
+        if candidate.is_symlink():
+            raise InventoryHold('LEGACY_PATH_CHANGED')
+        matches.append(candidate)
+    if len(matches) > 1:
+        raise InventoryHold('LEGACY_INVENTORY_INCOMPLETE')
+    return matches[0] if matches else path.with_suffix('.nfo')
+
+
 def _record(db, root, path):
     relative = path.relative_to(root).as_posix()
     rows = db.execute(
@@ -163,7 +181,7 @@ def _record(db, root, path):
     row_ids = {row[0] for row in rows}
     suffix = re.search(r'\[([a-zA-Z0-9_-]{11})\]\Z', path.stem)
     name_ids = {suffix[1]} if suffix else set()
-    nfo = path.with_suffix('.nfo')
+    nfo = _sidecar(path)
     nfo_ids = _read_nfo(nfo) if nfo.exists() else set()
     ids = row_ids | name_ids | nfo_ids
     file = _fingerprint(path)
@@ -207,6 +225,9 @@ def _index(db, root):
             # Reserved for fenced managed transfers only. Legacy writers
             # must be drained before introducing this private directory.
             dirs.remove('.medianest-staging')
+        video_stems = {
+            Path(name).stem for name in files if Path(name).suffix.lower() in VIDEO
+        }
         for name in files:
             path = directory / name
             if not stat.S_ISREG(path.lstat().st_mode):
@@ -215,9 +236,7 @@ def _index(db, root):
             if ext in VIDEO:
                 _record(db, root, path)
             elif ext == '.nfo':
-                if name != 'tvshow.nfo' and not any(
-                    path.with_suffix(suffix).is_file() for suffix in VIDEO
-                ):
+                if name != 'tvshow.nfo' and path.stem not in video_stems:
                     _hold(db, _read_nfo(path))
             elif ext not in NON_VIDEO and name not in ('.plexignore', '.DS_Store'):
                 # Includes unfinished .part files and unknown containers.
@@ -273,7 +292,7 @@ def _verify_references(root, upload_id, rows, current):
         if not path.is_relative_to(root) or path.resolve(strict=True) != path:
             raise InventoryHold('LEGACY_PATH_CHANGED')
         file = _fingerprint(path)
-        nfo = path.with_suffix('.nfo')
+        nfo = _sidecar(path)
         if json.dumps([file, _fingerprint(nfo) if nfo.exists() else None]) != stamp:
             raise InventoryHold('LEGACY_PATH_CHANGED')
         references[relative] = file[2]

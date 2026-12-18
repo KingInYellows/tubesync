@@ -18,6 +18,15 @@ _CLOCK = r'(?:[0-9]{2,}:)?[0-5][0-9]:[0-5][0-9][.][0-9]{3}'
 _CUE = re.compile(rf'^({_CLOCK})[ \t]+-->[ \t]+({_CLOCK})(.*)$')
 
 
+def _concrete_language(lang):
+    # yt-dlp expands the reserved 'all' selector before parsing regexes.
+    return (
+        isinstance(lang, str)
+        and lang.lower() != 'all'
+        and _LANGUAGE.fullmatch(lang) is not None
+    )
+
+
 def requested(media):
     result = set()
     for item in media:
@@ -25,7 +34,7 @@ def requested(media):
         if not source.write_subtitles:
             continue
         for lang in subtitle_languages(source):
-            if _LANGUAGE.fullmatch(lang):
+            if _concrete_language(lang):
                 result.add((lang, False))
                 if source.auto_subtitles:
                     result.add((lang, True))
@@ -96,7 +105,7 @@ def align_vtt(text, cuts):
 def fetch_track(url, track, directory, cuts):
     """One exact language and origin per request. Caller holds no DB lock."""
     lang, auto = track['language'], track['automatic']
-    if not _LANGUAGE.fullmatch(lang) or cuts is None:
+    if not _concrete_language(lang) or cuts is None:
         return None
     if shutil.disk_usage(directory).free < 2 * MAX_BYTES:
         raise OSError('Insufficient caption staging space')
@@ -106,6 +115,7 @@ def fetch_track(url, track, directory, cuts):
         noplaylist=True,
         writesubtitles=not auto,
         writeautomaticsub=auto,
+        allsubtitles=False,
         subtitleslangs=[re.escape(lang)],
         subtitlesformat='vtt',
         postprocessors=[],
