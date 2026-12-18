@@ -14,9 +14,7 @@
   "policy": {
     "version": 3,
     "sponsorBlock": true,
-    "sponsorBlockCategories": [
-      "sponsor"
-    ]
+    "sponsorBlockCategories": ["sponsor"]
   },
   "states": {
     "new": {
