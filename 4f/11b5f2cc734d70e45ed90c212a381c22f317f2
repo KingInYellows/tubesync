@@ -1,0 +1,43 @@
+tubesync/medianest_bridge/acquisition.py
+  s_73e22fe014e7a9::t_99d87e771fc30a 29,126-157,162-166,171-173,177
+tubesync/medianest_bridge/captions.py
+  s_b249865474ed1a::t_2b89761018bab9 21-29,37,108,118
+tubesync/medianest_bridge/legacy_inventory.py
+  s_b249865474ed1a::t_3d910a0b1238b4 158-175,184,228-230,239,295
+tubesync/medianest_bridge/publication.py
+  s_b249865474ed1a::t_eac7d56c1a697f 86,92
+tubesync/medianest_bridge/tests/test_acquisition.py
+  s_b249865474ed1a::t_048789e8edad8e 100-172
+tubesync/medianest_bridge/tests/test_captions.py
+  s_b249865474ed1a::t_f2c1338fcfa40b 34-60,70,80-81
+tubesync/medianest_bridge/tests/test_legacy_inventory.py
+  s_b249865474ed1a::t_60200a272e7a26 143-160
+tubesync/medianest_bridge/transfer.py
+  s_b249865474ed1a::t_38f49cfa86ef7b 8,67-83
+tubesync/sync/models/creator.py
+  s_b249865474ed1a::t_294a9891a133ff 40,48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4f11b5f2cc734d70e45ed90c212a381c22f317f2",
+  "prompts": {},
+  "sessions": {
+    "s_73e22fe014e7a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b1f-339e-7d11-b3e1-64355c44ec2e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    },
+    "s_b249865474ed1a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b3d-3512-7352-8655-d563bfc2e1d3",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
