@@ -72,10 +72,10 @@ class Bindings:
             ).exists()
         )
         require(
-            set(
+            {
                 str(pk)
                 for pk in Media.objects.filter(key=key).values_list('pk', flat=True)
-            )
+            }
             == set(self.ids)
         )
         rows = list(
