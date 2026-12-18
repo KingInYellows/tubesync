@@ -29,6 +29,9 @@ jobs:
           uv tool run pipenv requirements --no-lock > "$RUNNER_TEMP/requirements.txt"
           uv pip install --system -r "$RUNNER_TEMP/requirements.txt"
           cp -a patches/yt_dlp/. "$(python -c 'import yt_dlp; print(yt_dlp.__path__[0])')/"
+          mkdir -p "$RUNNER_TEMP/config" "$RUNNER_TEMP/downloads"
+          sudo ln -s "$RUNNER_TEMP/config" /config
+          sudo ln -s "$RUNNER_TEMP/downloads" /downloads
           cp tubesync/tubesync/local_settings.py.example tubesync/tubesync/local_settings.py
       - name: Exercise isolated storage and the local HTTP bridge
         working-directory: tubesync
