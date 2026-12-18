@@ -56,7 +56,7 @@ class ManagedUpload(models.Model):
     manifest = models.JSONField(default=dict)
 
     class Meta:
-        constraints = [
+        constraints = (
             models.UniqueConstraint(
                 fields=['dataset', 'upload_id'], name='managed_dataset_upload'
             ),
@@ -64,7 +64,7 @@ class ManagedUpload(models.Model):
                 condition=models.Q(generation__gte=1, revision__gte=1),
                 name='managed_positive_versions',
             ),
-        ]
+        )
 
 
 class UploadOccurrence(models.Model):
