@@ -24,18 +24,21 @@
       the caller asks for that.
 '''
 import re
+from hashlib import sha256
 
-from django.db import transaction
+from django.db import connection, transaction
+from django.db.models import F
 from django_huey import lock_task as huey_lock_task
 from huey.exceptions import TaskLockedException
 
 from common.logger import log
 from common.models import TaskHistory
+from common.yt_dlp import retry_django_db
 from sync.choices import IndexSchedule, TaskQueue, Val, YouTube_SourceType
 from sync.models import Media, Source
 
 from . import policy, video_files
-from .models import ManagedUpload, VideoFileRemoval
+from .models import ManagedUpload, SharedVideoAdd, UploadOccurrence, VideoFileRemoval
 
 KEY_PREFIX = 'medianest-videolist-'
 
@@ -80,57 +83,122 @@ def is_videolist(source):
     )
 
 
-def add_video(source, video_id):
-    '''
-        Puts `video_id` on the video list `source`. Returns (media, created).
-        Adding a video already on the list changes nothing, except that a
-        row still without metadata gets its metadata task queued again. The
-        row is locked so two concurrent adds of the same video make one Media row
-        and one set of tasks.
-    '''
-    with transaction.atomic():
-        Source.objects.select_for_update().filter(pk=source.pk).first()
-        if policy.protected() and ManagedUpload.objects.filter(
+class AddConflict(Exception):
+    """The operation was bound to a different or withdrawn occurrence."""
+
+
+class AddPaused(Exception):
+    """The protected dataset is read-only."""
+
+
+class InvalidAddKey(Exception):
+    """Protected adds require a bounded, non-empty operation key."""
+
+
+def _check_occurrence(media, source, video_id):
+    binding = UploadOccurrence.objects.select_related('upload').filter(
+        pk=media.pk,
+    ).first()
+    if media.key != video_id or (binding and (
+        not binding.attached
+        or binding.source_uuid != source.pk
+        or binding.upload.dataset != 'default'
+        or binding.upload.upload_id != video_id
+        or binding.generation != binding.upload.generation
+        or binding.upload.state in ('removed', 'deleting')
+    )):
+        raise AddConflict
+
+
+@transaction.atomic
+def _save_video(source, video_id, key_hash):
+    if key_hash and connection.vendor == 'sqlite':
+        # SQLite ignores SELECT FOR UPDATE. Reserve its writer slot even
+        # before the first operation on a new key.
+        SharedVideoAdd.objects.filter(pk=key_hash).update(media_uuid=F('media_uuid'))
+    locked = Source.objects.select_for_update().filter(pk=source.pk).first()
+    if not locked or not is_videolist(locked) or locked.key != source.key:
+        raise AddConflict
+    if policy.protected() != bool(key_hash):
+        raise AddPaused
+    media = Media.objects.select_for_update().filter(source=locked, key=video_id).first()
+    if key_hash:
+        receipt = SharedVideoAdd.objects.filter(pk=key_hash).first()
+        if media:
+            _check_occurrence(media, locked, video_id)
+        if receipt:
+            if (
+                receipt.source_uuid != locked.pk
+                or receipt.upload_id != video_id
+                or not media
+                or receipt.media_uuid != media.pk
+            ):
+                raise AddConflict
+            # Never revive a manually skipped row on replay.
+            return media, False, receipt
+        if ManagedUpload.objects.filter(
             dataset='default', upload_id=video_id, state='deleting',
         ).exists():
             raise video_files.FileRemovalUnconfirmed
-        media = Media.objects.filter(source=source, key=video_id).first()
-        if VideoFileRemoval.objects.filter(
-            source_uuid=source.pk, video_id=video_id, completed=False,
-        ).exists():
-            raise video_files.FileRemovalUnconfirmed
-        existing = media is not None and not media.manual_skip
-        if media is not None and not existing:
-            # A row left skipped by hand (in TubeSync's UI): adding the
-            # video again is the request to download it.
-            media.manual_skip = False
-            media.skip = False
-            media.save()
-            revived = True
-        elif media is None:
-            # The save fires media_post_save, which marks the row skipped
-            # until it has a published date (sync/filtering.py), so it
-            # schedules nothing itself. The tasks below fetch what it needs.
-            media = Media(source=source, key=video_id, title='')
-            media.save()
-            revived = False
-    if existing:
-        if not media.has_metadata:
-            # Adding again repairs a row whose metadata task never got
-            # queued (scheduling failed after the row was committed).
-            # With remove_duplicates, the first of several queued copies
-            # to start revokes the others, so metadata is fetched once.
-            # Once it lands, media_post_save fetches a missing thumbnail;
-            # if a thumbnail task from the failed add is still waiting,
-            # both write the same file, which is harmless.
-            _schedule_metadata(media)
+    if VideoFileRemoval.objects.filter(
+        source_uuid=locked.pk, video_id=video_id, completed=False,
+    ).exists():
+        raise video_files.FileRemovalUnconfirmed
+
+    revived = bool(media and media.manual_skip)
+    created = media is None or revived
+    if revived:
+        media.manual_skip = False
+        media.skip = False
+        media.save()
+    elif media is None:
+        # The save fires media_post_save, which marks the row skipped
+        # until it has a published date. The tasks below fetch metadata.
+        media = Media(source=locked, key=video_id, title='')
+        media.save()
+    receipt = None
+    if key_hash:
+        receipt = SharedVideoAdd.objects.create(
+            key_hash=key_hash,
+            source_uuid=locked.pk,
+            upload_id=video_id,
+            media_uuid=media.pk,
+        )
+    return media, created, receipt
+
+
+@retry_django_db(5)
+def add_video(source, video_id, *, idempotency_key=None):
+    """Bind an add to its original occurrence in the same database commit."""
+    key_hash = None
+    if policy.protected():
+        from .shared_reads import writable
+
+        if not writable():
+            raise AddPaused
+        if (
+            not isinstance(idempotency_key, str)
+            or not idempotency_key.strip()
+            or len(idempotency_key) > 255
+        ):
+            raise InvalidAddKey
+        key_hash = sha256(f'{source.pk}\0{idempotency_key}'.encode()).hexdigest()
+    media, created, receipt = _save_video(source, video_id, key_hash)
+    if receipt and (receipt.scheduled or media.manual_skip):
         return media, False
-    _schedule_fetches(media)
-    log.info(
-        'medianest_bridge: video added to video list source=%s key=%s media=%s revived=%s',
-        source.pk, video_id, media.pk, revived,
-    )
-    return media, True
+    if created:
+        _schedule_fetches(media)
+        log.info(
+            'medianest_bridge: video added to video list source=%s key=%s media=%s',
+            source.pk, video_id, media.pk,
+        )
+    elif not media.has_metadata:
+        # Repair a failure after commit but before enqueue. The scheduler
+        # deduplicates metadata and the metadata save queues missing artwork.
+        _schedule_metadata(media)
+    if receipt:
+        SharedVideoAdd.objects.filter(pk=receipt.pk).update(scheduled=True)
+    return media, created
 
 
 def _schedule_fetches(media):
