@@ -43,13 +43,33 @@ class SingleCopyContractTests(SimpleTestCase):
         self.assertIs(request['deleteFiles'], True)
         self.assertEqual(proof['referenceCount'], 0)
 
+    def test_removal_requires_a_bound_pair_for_explicit_delete(self):
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest('PyYAML unavailable')
+
+        schema = yaml.safe_load((CONTRACT_DIR / 'bridge-openapi.v1.yaml').read_text())
+        schema = schema['components']['schemas']['SingleCopyRemovalRequest']
+        bound, detach = schema['oneOf']
+        self.assertEqual(bound['properties']['fileId']['type'], 'string')
+        self.assertEqual(bound['properties']['generation']['type'], 'integer')
+        self.assertEqual(detach['properties']['fileId']['type'], 'null')
+        self.assertEqual(detach['properties']['generation']['type'], 'null')
+        required = detach['properties']['deleteFiles']['const']
+        self.assertIs(self.examples['detachWithoutFile']['deleteFiles'], required)
+        self.assertIsNot(
+            self.examples['invalidDeleteWithoutFile']['deleteFiles'], required
+        )
+
     def test_extension_is_optional_for_legacy_clients(self):
         self.assertNotIn('singleCopy', SCHEMAS['MediaItem']['required'])
         for key in ('singleCopy', 'singleCopyWrites'):
             self.assertNotIn(key, SCHEMAS['Capabilities']['required'])
         for version, flags in self.examples['capabilities'].items():
             self.assertEqual(
-                flags.get('singleCopy') is True and flags.get('singleCopyWrites') is True,
+                flags.get('singleCopy') is True
+                and flags.get('singleCopyWrites') is True,
                 version == 'active',
             )
 

@@ -1001,9 +1001,21 @@ paths:
         SOURCE_INVALID when the source is not a video list, 409
         SOURCE_DELETING while the source is being deleted, or
         FILE_REMOVAL_UNCONFIRMED while a prior file removal is pending.
+        When singleCopyWrites is true, require Idempotency-Key (1 to 255
+        characters). Bind the source UUID and key to this exact upload and
+        occurrence for the lifetime of the dataset. A retry of the live
+        operation returns 200 without creating another membership. Return
+        409 SOURCE_CONFLICT for a changed upload or a replay after detach,
+        including after replacement. A deliberate re-add uses a fresh key.
+        A missing source still returns 404. Contract 1.9 clients on legacy
+        datasets retain natural-key deduplication without a required key.
       parameters:
         - $ref: "#/components/parameters/SourceUuid"
-        - $ref: "#/components/parameters/IdempotencyKey"
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Required when singleCopyWrites is true. Reuse for retries of one add only.
+          schema: { type: string, minLength: 1, maxLength: 255 }
         - $ref: "#/components/parameters/CorrelationId"
         - $ref: "#/components/parameters/RequestId"
       requestBody:
@@ -1034,7 +1046,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: SOURCE_DELETING or FILE_REMOVAL_UNCONFIRMED (retryable).
+          description: SOURCE_DELETING or FILE_REMOVAL_UNCONFIRMED (retryable), or SOURCE_CONFLICT (stale operation).
           content:
             application/json:
               schema:
@@ -2530,6 +2542,14 @@ components:
       type: object
       additionalProperties: false
       required: [uploadId, fileId, generation, deleteFiles]
+      oneOf:
+        - properties:
+            fileId: { type: string, format: uuid }
+            generation: { type: integer, minimum: 1 }
+        - properties:
+            fileId: { type: "null" }
+            generation: { type: "null" }
+            deleteFiles: { const: false }
       properties:
         uploadId: { type: string, pattern: '^[A-Za-z0-9_-]{11}$' }
         fileId: { type: [string, "null"], format: uuid }
