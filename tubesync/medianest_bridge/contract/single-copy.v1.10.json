@@ -250,5 +250,44 @@
       "reason": null,
       "outcome": "verified"
     }
-  }
+  },
+  "detachWithoutFile": {
+    "uploadId": "YnX_FX-aB3s",
+    "fileId": null,
+    "generation": null,
+    "deleteFiles": false
+  },
+  "invalidDeleteWithoutFile": {
+    "uploadId": "YnX_FX-aB3s",
+    "fileId": null,
+    "generation": null,
+    "deleteFiles": true
+  },
+  "directAddSequence": [
+    {
+      "key": "add-1",
+      "afterDetach": false,
+      "status": 201
+    },
+    {
+      "key": "add-1",
+      "afterDetach": false,
+      "status": 200
+    },
+    {
+      "key": "add-1",
+      "afterDetach": true,
+      "status": 409
+    },
+    {
+      "key": "add-2",
+      "afterDetach": true,
+      "status": 201
+    },
+    {
+      "key": "add-1",
+      "afterDetach": true,
+      "status": 409
+    }
+  ]
 }

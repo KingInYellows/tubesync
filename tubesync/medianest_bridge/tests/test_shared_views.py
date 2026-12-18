@@ -12,6 +12,7 @@ from .. import acquisition, policy
 from ..models import ManagedUpload
 from .base import BridgeTransactionTestCase
 from .test_acquisition import item
+from .test_contract_conformance import CONTRACT_DIR
 from .test_endpoints import assert_matches_schema
 
 BASE = '/api/medianest/v1'
@@ -110,3 +111,159 @@ class ProtectedBridge(BridgeTransactionTestCase):
         assert_matches_schema(self, proof, 'SingleCopyRemoval')
         self.assertEqual(proof['outcome'], 'verified')
         self.assertEqual(remove(b, 'last').json(), proof)
+
+    def add(self, source, key, video='dQw4w9WgXcQ'):
+        headers = self.auth_header()
+        if key is not None:
+            headers['HTTP_IDEMPOTENCY_KEY'] = key
+        return self.client.post(
+            f'{BASE}/sources/{source.pk}/videos',
+            data=json.dumps({'videoId': video}),
+            content_type='application/json',
+            **headers,
+        )
+
+    def test_add_receipt_survives_removal_and_fresh_add(self):
+        from sync.models import Media
+
+        from ..models import SharedVideoAdd
+        from .test_videolists import make_videolist
+
+        self.activate()
+        self.enterContext(patch('common.models.TaskHistory.schedule'))
+        fetch = self.enterContext(patch('medianest_bridge.videolist._schedule_fetches'))
+        source = make_videolist()
+        for invalid in (None, ' ', 'x' * 256):
+            self.assertEqual(self.add(source, invalid).status_code, 400)
+        with patch.dict(os.environ, MEDIANEST_SINGLE_COPY='off'):
+            self.assertEqual(self.add(source, 'paused').status_code, 403)
+        self.assertFalse(Media.objects.exists())
+        steps = json.loads(
+            (CONTRACT_DIR / 'single-copy.v1.10.json').read_text(encoding='utf-8')
+        )['directAddSequence']
+
+        def run(step, detached=False):
+            self.assertIs(step['afterDetach'], detached)
+            response = self.add(source, step['key'])
+            self.assertEqual(response.status_code, step['status'], response.content)
+            return response.json()
+
+        original = run(steps[0])
+        self.assertEqual(run(steps[1])['id'], original['id'])
+        conflict = self.add(source, steps[0]['key'], 'DQw4w9WgXcQ')
+        self.assertEqual(conflict.status_code, 409)
+        fetch.assert_called_once()
+
+        # Use the real detach endpoint before the worker has claimed a file.
+        response = self.client.post(
+            f'{BASE}/sources/{source.pk}/media/{original["id"]}/removal',
+            data=json.dumps(
+                {
+                    'uploadId': original['youtubeKey'],
+                    'fileId': None,
+                    'generation': None,
+                    'deleteFiles': False,
+                }
+            ),
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY='detach',
+            **self.auth_header(),
+        )
+        self.assertEqual(response.json()['outcome'], 'detached')
+        self.assertEqual(run(steps[2], True)['code'], 'SOURCE_CONFLICT')
+        self.assertFalse(Media.objects.exists())
+        fresh = run(steps[3], True)
+        self.assertNotEqual(fresh['id'], original['id'])
+        self.assertEqual(run(steps[4], True)['code'], 'SOURCE_CONFLICT')
+        self.assertEqual(self.add(source, steps[3]['key']).json()['id'], fresh['id'])
+        self.assertEqual(str(Media.objects.get().pk), fresh['id'])
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(SharedVideoAdd.objects.count(), 2)
+
+    def test_add_does_not_revive_skips_or_detached_bindings(self):
+        from sync.models import Media, Source
+
+        from ..ownership import attach, detach
+
+        self.activate()
+        first = item(direct=True)
+        Source.objects.filter(pk=first.source_id).update(name='Other list')
+        second = item(direct=True)
+        for media in (first, second):
+            response = self.add(media.source, 'shared-key', video=media.key)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()['id'], str(media.pk))
+        attach(first)
+        detach(first.pk)
+        self.assertEqual(
+            self.add(first.source, 'shared-key', video=first.key).status_code, 409
+        )
+        Media.objects.filter(pk=second.pk).update(manual_skip=True, skip=True)
+        replay = self.add(second.source, 'shared-key', video=second.key)
+        self.assertEqual(replay.status_code, 200)
+        second.refresh_from_db()
+        self.assertTrue(second.manual_skip)
+
+    def test_concurrent_same_key_adds_commit_a_single_membership(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        from django.db import connections
+
+        from sync.models import Media
+
+        from .. import videolist
+        from ..models import SharedVideoAdd
+        from .test_videolists import make_videolist
+
+        self.activate()
+        self.enterContext(patch('common.models.TaskHistory.schedule'))
+        source = make_videolist()
+        barrier = Barrier(2)
+
+        def submit():
+            try:
+                barrier.wait(timeout=20)
+                media, _ = videolist.add_video(
+                    source, 'dQw4w9WgXcQ', idempotency_key='shared'
+                )
+                return media.pk
+            finally:
+                connections.close_all()
+
+        with (
+            patch.object(videolist, '_schedule_fetches') as fetch,
+            patch.object(videolist, '_schedule_metadata'),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            requests = [pool.submit(submit) for _ in range(2)]
+            received = {request.result() for request in requests}
+        media = Media.objects.get()
+        receipt = SharedVideoAdd.objects.get()
+        self.assertEqual(received, {media.pk})
+        self.assertEqual(receipt.media_uuid, media.pk)
+        self.assertTrue(receipt.scheduled)
+        fetch.assert_called_once()
+
+    def test_failed_enqueue_replays_only_original_media(self):
+        from sync.models import Media
+
+        from .. import videolist
+        from .test_videolists import make_videolist
+
+        self.activate()
+        self.enterContext(patch('common.models.TaskHistory.schedule'))
+        source = make_videolist()
+        args = (source, 'dQw4w9WgXcQ')
+        with (
+            patch.object(videolist, '_schedule_fetches', side_effect=RuntimeError),
+            self.assertRaises(RuntimeError),
+        ):
+            videolist.add_video(*args, idempotency_key='lost')
+        original = Media.objects.get()
+        with patch.object(videolist, '_schedule_metadata') as repair:
+            for _ in range(2):
+                replay, created = videolist.add_video(*args, idempotency_key='lost')
+                self.assertFalse(created)
+                self.assertEqual(replay.pk, original.pk)
+            repair.assert_called_once()
