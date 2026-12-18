@@ -1,9 +1,11 @@
 """Non-overwriting publication, restartable from a durable staging manifest."""
 
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 from django.conf import settings
@@ -23,6 +25,26 @@ def local(relative):
     ):
         raise OwnershipHold('UNSAFE_PATH')
     return target
+
+
+def require_publication_mount(stage, relative):
+    # Stage outside the Plex library. os.link cannot publish across devices
+    # or bind mounts, even on some filesystems with the same st_dev.
+    directory = local(relative).parent
+    while not directory.exists():
+        directory = directory.parent
+    if stage.stat().st_dev != directory.stat().st_dev:
+        raise OwnershipHold('PUBLICATION_MOUNT_MISMATCH')
+    # An empty hidden probe is never media, even on a cold restart.
+    probe = directory / f'.medianest-probe-{uuid4().hex}.json'
+    with NamedTemporaryFile(dir=stage) as empty:
+        try:
+            os.link(empty.name, probe)
+        except OSError as error:
+            if error.errno == errno.EXDEV:
+                raise OwnershipHold('PUBLICATION_MOUNT_MISMATCH') from error
+            raise
+        probe.unlink()
 
 
 def identity(path):
