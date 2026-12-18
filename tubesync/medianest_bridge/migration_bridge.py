@@ -8,6 +8,7 @@ import re
 import sqlite3
 import time
 
+from django.db import DatabaseError
 from django.http import JsonResponse
 
 from .views import BridgeView
@@ -244,11 +245,19 @@ class MigrationService:
                         evidence = self.inventory()
                         require(evidence['dataset'] == self.target['dataset'])
                         validate_prior(evidence, item)
-                    except (ValueError, KeyError, OSError, TypeError):
+                        proof = self.adapter.run(action, plan, item)
+                    except (
+                        ValueError,
+                        KeyError,
+                        OSError,
+                        TypeError,
+                        DatabaseError,
+                        sqlite3.Error,
+                    ):
                         # No file or owner effect has been attempted.
                         self.barrier.release(plan, upload, lease)
                         raise
-                if action != 'lockUndo':
+                elif action != 'lockUndo':
                     proof = self.adapter.run(action, plan, item)
                 if action in ('verify', 'verifyUndo'):
                     generation = fingerprint([scope, action, proof])

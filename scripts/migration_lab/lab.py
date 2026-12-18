@@ -1,6 +1,7 @@
 """Isolated test entry point. Run only with the provisional snapshot."""
 
 import os
+import secrets
 import json
 from pathlib import Path
 import sys
@@ -15,6 +16,7 @@ if __name__ == "__main__":
         if any(root.iterdir()):
             raise RuntimeError("New empty lab required")
         (root / ".synthetic").touch(exist_ok=False)
+        (root / ".synthetic").write_text(secrets.token_hex(12))
         for folder in ["library", "tasks", "static", "media", "recovery"]:
             (root / folder).mkdir()
     os.environ["DJANGO_SETTINGS_MODULE"] = "lab_settings"
@@ -28,5 +30,9 @@ if __name__ == "__main__":
         (root / "mounts.json").write_text(json.dumps({".": [st.st_dev, st.st_ino]}))
     elif sys.argv[1:] == ["inventory"]:
         print(json.dumps(synthetic.inventory_page()))
+    elif sys.argv[1:] == ["serve"]:
+        from server import serve
+
+        serve(root)
     else:
-        raise SystemExit("Use seed")
+        raise SystemExit("Use seed, inventory or serve")

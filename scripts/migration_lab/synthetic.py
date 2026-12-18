@@ -111,8 +111,8 @@ def seed():
                 uuid=UUID(int=i),
                 source=sources[source],
                 key=key,
-                media_file=path,
-                downloaded=True,
+                media_file=path if key != CONTROL else "",
+                downloaded=key != CONTROL,
                 title="One",
                 metadata=json.dumps(metadata(key)),
             )
