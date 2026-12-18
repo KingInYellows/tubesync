@@ -82,6 +82,17 @@ class AcquisitionTests(BridgeTransactionTestCase):
         self.assertEqual(len(self.final()), 2)
         self.assertEqual(CreatorEpisode.objects.count(), 2)
 
+    def test_native_file_route_does_not_serve_the_shared_bundle(self):
+        from django.test import RequestFactory
+        from sync.views.media import MediaContent
+
+        media = item()
+        self.assertEqual(acquisition.acquire(media), 'COMPLETE')
+        self.assertTrue(self.final()[0].exists())
+        response = MediaContent.as_view()(RequestFactory().get('/'), pk=media.pk)
+        self.assertEqual(response.status_code, 404)
+        self.assertNotIn('X-Accel-Redirect', response)
+
     def test_join_while_transferring_and_withdraw_first(self):
         a, b = item(), item(direct=True)
 
