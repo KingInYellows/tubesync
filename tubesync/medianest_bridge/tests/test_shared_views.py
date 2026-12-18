@@ -12,6 +12,7 @@ from .. import acquisition, policy
 from ..models import ManagedUpload
 from .base import BridgeTransactionTestCase
 from .test_acquisition import item
+from .test_contract_conformance import CONTRACT_DIR
 from .test_endpoints import assert_matches_schema
 
 BASE = '/api/medianest/v1'
@@ -137,13 +138,20 @@ class ProtectedBridge(BridgeTransactionTestCase):
         with patch.dict(os.environ, MEDIANEST_SINGLE_COPY='off'):
             self.assertEqual(self.add(source, 'paused').status_code, 403)
         self.assertFalse(Media.objects.exists())
-        result = self.add(source, 'first')
-        self.assertEqual(result.status_code, 201, result.content)
-        original = result.json()
-        replay = self.add(source, 'first')
-        self.assertEqual(replay.status_code, 200)
-        self.assertEqual(replay.json()['id'], original['id'])
-        self.assertEqual(self.add(source, 'first', 'DQw4w9WgXcQ').status_code, 409)
+        steps = json.loads(
+            (CONTRACT_DIR / 'single-copy.v1.10.json').read_text(encoding='utf-8')
+        )['directAddSequence']
+
+        def run(step, detached=False):
+            self.assertIs(step['afterDetach'], detached)
+            response = self.add(source, step['key'])
+            self.assertEqual(response.status_code, step['status'], response.content)
+            return response.json()
+
+        original = run(steps[0])
+        self.assertEqual(run(steps[1])['id'], original['id'])
+        conflict = self.add(source, steps[0]['key'], 'DQw4w9WgXcQ')
+        self.assertEqual(conflict.status_code, 409)
         fetch.assert_called_once()
 
         # Use the real detach endpoint before the worker has claimed a file.
@@ -162,16 +170,13 @@ class ProtectedBridge(BridgeTransactionTestCase):
             **self.auth_header(),
         )
         self.assertEqual(response.json()['outcome'], 'detached')
-        stale = self.add(source, 'first')
-        self.assertEqual(stale.status_code, 409)
-        self.assertEqual(stale.json()['code'], 'SOURCE_CONFLICT')
+        self.assertEqual(run(steps[2], True)['code'], 'SOURCE_CONFLICT')
         self.assertFalse(Media.objects.exists())
-        fresh = self.add(source, 'next')
-        self.assertEqual(fresh.status_code, 201)
-        self.assertNotEqual(fresh.json()['id'], original['id'])
-        self.assertEqual(self.add(source, 'first').status_code, 409)
-        self.assertEqual(self.add(source, 'next').json()['id'], fresh.json()['id'])
-        self.assertEqual(str(Media.objects.get().pk), fresh.json()['id'])
+        fresh = run(steps[3], True)
+        self.assertNotEqual(fresh['id'], original['id'])
+        self.assertEqual(run(steps[4], True)['code'], 'SOURCE_CONFLICT')
+        self.assertEqual(self.add(source, steps[3]['key']).json()['id'], fresh['id'])
+        self.assertEqual(str(Media.objects.get().pk), fresh['id'])
         self.assertEqual(fetch.call_count, 2)
         self.assertEqual(SharedVideoAdd.objects.count(), 2)
 
