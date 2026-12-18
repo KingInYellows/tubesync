@@ -1,0 +1,216 @@
+"""A checked transaction over existing TubeSync ownership and reservation tables."""
+
+import json
+from pathlib import Path
+from uuid import NAMESPACE_URL, uuid5
+
+from django.db import transaction
+from django.db.models import Q
+
+from sync.models import Media
+
+from .migration_bridge import fingerprint, require
+from .migration_catalog import _jobs
+from .migration_storage import journal, load
+from .models import VideoFileRemoval
+
+
+class Bindings:
+    def __init__(self, dataset, item):
+        try:
+            from sync.creator_episode import reserve_episode
+            from sync.models import CreatorEpisode, CreatorShow
+            from .models import ManagedUpload, UploadOccurrence, SharedRemoval
+        except ImportError as error:
+            raise ValueError('owner-unavailable') from error
+        self.owner = ManagedUpload.objects.filter(
+            dataset=dataset, upload_id=item['uploadId']
+        )
+        self.episode = CreatorEpisode.objects.filter(
+            show__dataset=dataset, upload_id=item['uploadId']
+        )
+        self.show = CreatorShow.objects.filter(
+            dataset=dataset, channel_id=item['creatorId']
+        )
+        self.dataset = dataset
+        self.item = item
+        self.reserve = reserve_episode
+        self.ids = [row['mediaId'] for row in item['occurrences']]
+        self.media = Media.objects.filter(pk__in=self.ids)
+        self.links = UploadOccurrence.objects.filter(
+            Q(media_uuid__in=self.ids) | Q(upload__in=self.owner)
+        )
+        self.shared = SharedRemoval.objects
+        self.link_model = UploadOccurrence
+
+    def reserve_slot(self):
+        slot = self.reserve(
+            dataset=self.dataset,
+            upload_id=self.item['uploadId'],
+            metadata=self.item['metadata'],
+            extension=Path(self.item['selected']).suffix[1:],
+            expected_channel_id=self.item['creatorId'],
+        )
+        require(slot.relative_path == self.item['destination'])
+        return slot
+
+    def snapshot(self):
+        key = self.item['uploadId']
+        require(
+            all(job['mediaId'] and job['mediaId'] not in self.ids for job in _jobs())
+        )
+        require(
+            not VideoFileRemoval.objects.filter(
+                Q(media_uuid__in=self.ids) | Q(video_id=key)
+            ).exists()
+        )
+        require(
+            not self.shared.filter(
+                Q(request__uploadId=key) | Q(request__occurrenceId__in=self.ids)
+            ).exists()
+        )
+        require(
+            set(
+                str(pk)
+                for pk in Media.objects.filter(key=key).values_list('pk', flat=True)
+            )
+            == set(self.ids)
+        )
+        rows = list(
+            self.media.order_by('pk').values(
+                'pk',
+                'source_id',
+                'key',
+                'media_file',
+                'downloaded',
+                'skip',
+                'manual_skip',
+                'download_date',
+                'downloaded_filesize',
+                'metadata',
+                'new_metadata__value',
+            )
+        )
+        require(
+            [dict(mediaId=str(r['pk']), sourceId=str(r['source_id'])) for r in rows]
+            == self.item['occurrences']
+        )
+        require(
+            all(
+                r['key'] == key and not r['manual_skip'] and not r['skip'] for r in rows
+            )
+        )
+        owners = list(self.owner.values())
+        links = list(self.links.order_by('pk').values())
+        if owners:
+            owner = owners[0]
+            require(
+                owner['state'] == 'complete'
+                and owner['relative_path'] == self.item['destination']
+                and owner['creator_id'] == self.item['creatorId']
+                and not owner['claim_token']
+                and not owner['lease_until']
+            )
+        for link in links:
+            require(
+                owners
+                and link['attached']
+                and link['upload_id'] == owner['id']
+                and link['generation'] == owner['generation']
+                and dict(
+                    mediaId=str(link['media_uuid']), sourceId=str(link['source_uuid'])
+                )
+                in self.item['occurrences']
+            )
+        slots = list(
+            self.episode.values(
+                'identity',
+                'show_id',
+                'show__title',
+                'show__directory',
+                'show__channel_id',
+                'aired',
+                'day_index',
+                'number',
+                'title',
+                'relative_path',
+            )
+        )
+        # Metadata never leaves this process. Store only the digest and fields we change.
+        digest = fingerprint(
+            json.loads(json.dumps([rows, owners, links, slots], default=str))
+        )
+        return dict(
+            digest=digest,
+            episode=bool(slots),
+            owner=str(owners[0]['id']) if owners else None,
+            links=[str(link['media_uuid']) for link in links],
+            paths=[
+                dict(
+                    id=str(row['pk']),
+                    path=row['media_file'],
+                    downloaded=row['downloaded'],
+                )
+                for row in rows
+            ],
+        )
+
+    def commit(self, scope, before, after_path, manifest, fault):
+        with transaction.atomic():
+            list(self.media.select_for_update())
+            current = self.snapshot()
+            if after_path.exists() and current == load(after_path):
+                return
+            require(current == before)
+            slot = self.reserve_slot()
+            if before['owner']:
+                owner = self.owner.select_for_update().get()
+                for name, stamp in owner.manifest['files'].items():
+                    require(manifest['files'][name] == stamp)
+            else:
+                owner = self.owner.create(
+                    id=uuid5(NAMESPACE_URL, scope),
+                    dataset=self.dataset,
+                    upload_id=self.item['uploadId'],
+                    trigger_media_uuid=self.ids[0],
+                    state='complete',
+                    relative_path=slot.relative_path,
+                    creator_id=slot.show.channel_id,
+                    size_bytes=manifest['files'][slot.relative_path]['size'],
+                    manifest=manifest,
+                )
+            for row in self.item['occurrences']:
+                if row['mediaId'] not in before['links']:
+                    self.link_model.objects.create(
+                        media_uuid=row['mediaId'],
+                        source_uuid=row['sourceId'],
+                        upload=owner,
+                        generation=owner.generation,
+                    )
+            self.media.update(media_file='', downloaded=False)
+            journal(after_path, self.snapshot())
+            fault('before-owner')
+        fault('after-owner')
+
+    def reverse(self, before, after_path, created_show, fault):
+        with transaction.atomic():
+            list(self.media.select_for_update())
+            current = self.snapshot()
+            if current == before:
+                return
+            require(current == load(after_path))
+            self.links.exclude(media_uuid__in=before['links']).delete()
+            if not before['owner']:
+                self.owner.delete()
+            for row in before['paths']:
+                self.media.filter(pk=row['id']).update(
+                    media_file=row['path'], downloaded=row['downloaded']
+                )
+            if not before['episode']:
+                self.episode.delete()
+            if created_show:
+                require(not self.show.filter(creatorepisode__isnull=False).exists())
+                self.show.delete()
+            require(self.snapshot() == before)
+            fault('before-unbind')
+        fault('after-unbind')
