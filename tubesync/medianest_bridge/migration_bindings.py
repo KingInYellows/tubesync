@@ -10,7 +10,7 @@ from django.db.models import Q
 from sync.models import Media
 
 from .migration_bridge import fingerprint, require
-from .migration_catalog import _jobs
+from .migration_catalog import _jobs, jobs_clear
 from .migration_storage import journal, load
 from .models import VideoFileRemoval
 
@@ -57,7 +57,9 @@ class Bindings:
     def snapshot(self):
         key = self.item['uploadId']
         require(
-            all(job['mediaId'] and job['mediaId'] not in self.ids for job in _jobs())
+            jobs_clear(
+                _jobs(), self.ids, {row['sourceId'] for row in self.item['occurrences']}
+            )
         )
         require(
             not VideoFileRemoval.objects.filter(

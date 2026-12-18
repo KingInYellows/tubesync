@@ -23,6 +23,12 @@ def private(path):
     )
 
 
+def private_directory(path):
+    path.mkdir(mode=0o700, exist_ok=True)
+    private(path)
+    _sync(path.parent)
+
+
 def local(root, name):
     require(relative(name))
     path = root / name
@@ -128,11 +134,70 @@ def validate_copy(path, original):
     return current
 
 
-def shift(source, target, expected, fault, phase):
-    """Each replay accepts exactly one verified location for this inode."""
-    if not target.exists():
-        require(proof(source) == expected)
-        fault('before-' + phase)
-        move(source, target)
-        fault('after-' + phase)
-    require(not source.exists() and proof(target) == expected)
+class Moves:
+    """Track the current generation per inode, including all its hard links.
+
+    A rename advances ctime. Persist its intent before moving and its new
+    generation before another transition. Only an interrupted rename can
+    explain a changed generation at the corresponding target.
+    """
+
+    def __init__(self, vault):
+        self.vault = vault
+        self.generations = {}
+        self.pending = None
+        self.index = 0
+        for intent in sorted(vault.glob('intent-*.json')):
+            require(intent == self._file('intent') and self.pending is None)
+            self.pending = load(intent)
+            if self._file('moved').exists():
+                self._record(load(self._file('moved')))
+
+    def _file(self, kind):
+        return self.vault / f'{kind}-{self.index:06d}.json'
+
+    def _record(self, receipt):
+        require(receipt['intent'] == fingerprint(self.pending))
+        self.generations[self.pending['inode']] = receipt['generation']
+        self.index += 1
+        self.pending = None
+
+    def _complete(self, generation):
+        receipt = dict(intent=fingerprint(self.pending), generation=generation)
+        journal(self._file('moved'), receipt)
+        self._record(receipt)
+
+    def check(self, path, expected, initial):
+        require(proof(path) == expected)
+        key = f'{expected["dev"]}:{expected["ino"]}'
+        actual = _generation(path.lstat())
+        if self.pending and self.pending['inode'] == key:
+            target = self.pending['target']
+            source = self.pending['source']
+            if fingerprint(str(path)) == target:
+                self._complete(actual)
+            elif fingerprint(str(path)) == source:
+                require(actual == self.pending['generation'])
+                self._complete(actual)
+            else:
+                # Another alias may be visited before the interrupted move.
+                return
+        require(actual == self.generations.setdefault(key, initial))
+
+    def shift(self, source, target, expected, fault, phase):
+        if not target.exists():
+            key = f'{expected["dev"]}:{expected["ino"]}'
+            fault('before-' + phase)
+            self.check(source, expected, None)
+            self.pending = dict(
+                inode=key,
+                source=fingerprint(str(source)),
+                target=fingerprint(str(target)),
+                generation=self.generations[key],
+            )
+            journal(self._file('intent'), self.pending)
+            move(source, target)
+            self.check(target, expected, None)
+            fault('after-' + phase)
+        require(not source.exists())
+        self.check(target, expected, None)

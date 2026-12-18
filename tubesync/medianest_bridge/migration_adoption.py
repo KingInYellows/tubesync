@@ -1,6 +1,7 @@
 """Offline single-copy adoption. Called only under the migration service fence."""
 
 import hashlib
+import os
 import re
 import stat
 from collections import Counter
@@ -18,7 +19,8 @@ from .migration_storage import (
     private,
     proof,
     save,
-    shift,
+    private_directory,
+    Moves,
     validate_copy,
 )
 from .migration_walk import _generation
@@ -133,7 +135,22 @@ class _Operation:
     def _staged(self, path):
         return self.work / ('new-' + fingerprint(path))
 
+    def _siblings(self, allowed):
+        # Include files Plex might associate by stem, even if their extension
+        # is unknown to TubeSync or they were created after inventory.
+        videos = [
+            path for path, row in self.originals.items() if row['kind'] == 'video'
+        ]
+        for name in set(videos + [self.destination]):
+            path = self._original(name)
+            if path.parent.exists():
+                stem = path.stem.casefold()
+                for sibling in path.parent.iterdir():
+                    if sibling.name.casefold().startswith((stem + '.', stem + '-')):
+                        require(str(sibling.relative_to(self.root)) in allowed)
+
     def _preflight(self):
+        self._siblings(self.originals)
         require(self.root.stat().st_dev == self.root.parent.stat().st_dev)
         db = self.db.snapshot()
         require(bool(db['owner']) == self.reuse)
@@ -148,6 +165,7 @@ class _Operation:
             require(_generation(info) == row['generation'])
             require(info.st_dev == self.identity[0] and info.st_mode & 0o400)
             require(not stat.S_IMODE(info.st_mode) & 0o7000)
+            require((info.st_uid, info.st_gid) == (os.geteuid(), os.getegid()))
             entry = proof(path)
             require(
                 entry['size'] == row['sizeBytes'] and entry['sha256'] == row['sha256']
@@ -188,10 +206,8 @@ class _Operation:
 
     def _stage(self):
         state = self._preflight()
-        self.vault.mkdir(mode=0o700, exist_ok=True)
-        self.work.mkdir(mode=0o700, exist_ok=True)
-        private(self.vault)
-        private(self.work)
+        private_directory(self.vault)
+        private_directory(self.work)
         journal(self.before, state)
         for name, expected in state['originals'].items():
             backup = self._backup(name)
@@ -246,6 +262,7 @@ class _Operation:
                 )
                 publish[dest] = (self._backup(name), state['originals'][name]['mode'])
         stamps = {}
+        generations = {}
         for dest, (source, mode) in publish.items():
             require(not self._original(dest).exists())
             staged = self._staged(dest)
@@ -258,7 +275,9 @@ class _Operation:
                 else hashlib.sha256(source).hexdigest()
             )
             require(stamp['mode'] == mode and stamp['sha256'] == expected)
+            require((stamp['uid'], stamp['gid']) == (os.geteuid(), os.getegid()))
             stamps[dest] = stamp
+            generations[dest] = _generation(staged.lstat())
         if not self.reuse:
             require(self._media(self._staged(self.destination)) == state['probe'])
         journal(
@@ -266,6 +285,8 @@ class _Operation:
             dict(
                 keep=keep,
                 publish=stamps,
+                generations=generations,
+                sharedGeneration=_generation(show.lstat()) if shared else None,
                 shared=shared,
                 show=show_path,
                 createdShow=created_show,
@@ -274,6 +295,8 @@ class _Operation:
 
     def _check(self, state, layout):
         """Preflight the *entire* item before changing any path in either direction."""
+        self._siblings(self.originals.keys() | layout['publish'].keys())
+        self.moves = Moves(self.vault)
         current = self.db.snapshot()
         require(
             current == state['db']
@@ -281,36 +304,50 @@ class _Operation:
             and current == load(self.after)
         )
         if layout['shared']:
-            require(proof(self._original(layout['show'])) == layout['shared'])
+            self.moves.check(
+                self._original(layout['show']),
+                layout['shared'],
+                layout['sharedGeneration'],
+            )
         for name, expected in state['originals'].items():
             on_disk = self._original(name)
             parked = self._parked(name)
             if name in layout['keep']:
-                require(not parked.exists() and proof(on_disk) == expected)
+                require(not parked.exists() and on_disk.exists())
             else:
                 require(on_disk.exists() != parked.exists())
-                require(proof(on_disk if on_disk.exists() else parked) == expected)
+            self.moves.check(
+                on_disk if on_disk.exists() else parked,
+                expected,
+                self.originals[name]['generation'],
+            )
         for name, expected in layout['publish'].items():
             on_disk = self._original(name)
             staged = self._staged(name)
             require(on_disk.exists() != staged.exists())
-            require(proof(on_disk if on_disk.exists() else staged) == expected)
+            self.moves.check(
+                on_disk if on_disk.exists() else staged,
+                expected,
+                layout['generations'][name],
+            )
+        require(self.moves.pending is None)
 
     def _adopt(self, state, layout):
         self._check(state, layout)
         for name, expected in state['originals'].items():
             if name not in layout['keep']:
-                shift(
+                self.moves.shift(
                     self._original(name),
                     self._parked(name),
                     expected,
                     self.fault,
                     'park',
                 )
+        self._siblings(self.originals.keys() | layout['publish'].keys())
         for name in sorted(
             layout['publish'], key=lambda path: path == self.destination
         ):
-            shift(
+            self.moves.shift(
                 self._staged(name),
                 self._original(name),
                 layout['publish'][name],
@@ -328,6 +365,7 @@ class _Operation:
             name: {k: stamp[k] for k in ('dev', 'ino', 'size', 'mtime_ns', 'sha256')}
             for name, stamp in bundle.items()
         }
+        self._check(state, layout)
         self.db.commit(
             self.scope, state['db'], self.after, dict(files=files), self.fault
         )
@@ -365,7 +403,7 @@ class _Operation:
         for name in sorted(
             layout['publish'], key=lambda path: path != self.destination
         ):
-            shift(
+            self.moves.shift(
                 self._original(name),
                 self._staged(name),
                 layout['publish'][name],
@@ -374,7 +412,7 @@ class _Operation:
             )
         for name, stamp in state['originals'].items():
             if name not in layout['keep']:
-                shift(
+                self.moves.shift(
                     self._parked(name),
                     self._original(name),
                     stamp,

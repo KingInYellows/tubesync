@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import skipUnless
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.apps import apps
@@ -297,3 +298,103 @@ class AdoptionTests(TestCase):
         self.assertRaises(ValueError, self.step, 'undo')
         self.assertTrue(self.target.exists())
         self.assertTrue((self.target.parent.parent / 'tvshow.nfo').exists())
+
+    def test_late_source_or_unscopable_task_holds(self):
+        from .test_mapping import make_download_task
+
+        self.prepare()
+        self.step('stage')
+        for task in ('sync.tasks.rename_all_media_for_source', 'unknown'):
+            job = make_download_task(
+                Media.objects.get(), name=task, task_params=[[self.sources[0]], '{}']
+            )
+            self.assertRaises(ValueError, self.step, 'adopt')
+            self.assertTrue(self.asset.exists())
+            job.delete()
+
+    def test_unexpected_source_sidecar_before_stage_is_not_ignored(self):
+        self.prepare()
+        late = self.asset.with_suffix('.fr.srt')
+        late.write_bytes(b'later')
+        self.assertRaises(ValueError, self.step, 'prepare')
+        self.assertRaises(ValueError, self.step, 'stage')
+        self.assertEqual(late.read_bytes(), b'later')
+
+    def test_unplanned_creator_sidecar_blocks_placement(self):
+        self.prepare()
+        self.step('stage')
+        self.target.parent.mkdir(parents=True)
+        self.target.with_suffix('.fr.srt').write_bytes(b'later')
+        self.assertRaises(ValueError, self.step, 'adopt')
+        self.assertTrue(self.asset.exists())
+
+    def test_late_sibling_blocks_verification_and_undo(self):
+        self.prepare()
+        self.step('stage')
+        self.step('adopt')
+        for file in (self.target, self.asset):
+            late = file.with_suffix('.fr.srt')
+            late.write_bytes(b'later')
+            self.assertRaises(ValueError, self.step, 'verify')
+            self.assertRaises(ValueError, self.step, 'undo')
+            self.assertTrue(self.target.exists())
+            self.assertEqual(late.read_bytes(), b'later')
+            late.rename(late.parent / 'unrelated.srt')
+        self.step('undo')
+
+    def test_same_bytes_generation_change_after_placement_intent(self):
+        self.prepare()
+        self.step('stage')
+        self.assertRaises(InterruptedError, self.step, 'adopt', 'before-park')
+        info = self.asset.stat()
+        self.asset.chmod(0o400)
+        self.asset.chmod(info.st_mode)
+        self.assertRaises(ValueError, self.step, 'adopt')
+        self.assertTrue(self.asset.exists())
+
+    def test_rename_lost_receipt_reconciles_by_exact_inode(self):
+        self.prepare()
+        self.step('stage')
+        from ..migration_storage import Moves
+
+        with patch.object(Moves, '_complete', side_effect=InterruptedError):
+            self.assertRaises(InterruptedError, self.step, 'adopt')
+        self.step('adopt')
+        self.step('undo')
+        self.assertTrue(self.asset.exists())
+
+    def test_changed_published_generation_blocks_undo_even_after_metadata_reset(self):
+        self.prepare()
+        self.step('stage')
+        self.step('adopt')
+        info = self.target.stat()
+        self.target.chmod(0o400)
+        self.target.chmod(info.st_mode)
+        self.assertRaises(ValueError, self.step, 'undo')
+        self.assertTrue(self.target.exists())
+
+    def test_owner_group_must_be_representable(self):
+        self.prepare()
+        for func in ('geteuid', 'getegid'):
+            with patch('os.' + func, return_value=-1):
+                self.assertRaises(ValueError, self.step, 'prepare')
+
+    def test_stage_flushes_both_private_directory_entries(self):
+        from ..migration_storage import _sync
+
+        self.prepare()
+        with patch('medianest_bridge.migration_storage._sync', wraps=_sync) as sync:
+            self.step('stage')
+        sync.assert_any_call(self.base)
+        sync.assert_any_call(self.vault)
+
+    def test_sibling_after_partial_parking_stops_replay(self):
+        self.prepare()
+        self.step('stage')
+        self.assertRaises(InterruptedError, self.step, 'adopt', 'after-park')
+        late = self.asset.with_suffix('.fr.srt')
+        late.write_bytes(b'later')
+        self.assertRaises(ValueError, self.step, 'adopt')
+        self.assertRaises(ValueError, self.step, 'undo')
+        self.assertFalse(self.target.exists())
+        self.assertEqual(late.read_bytes(), b'later')
