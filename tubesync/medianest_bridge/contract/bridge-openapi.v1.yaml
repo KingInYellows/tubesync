@@ -1020,6 +1020,10 @@ paths:
         SOURCE_INVALID when the source is not a video list, 409
         SOURCE_DELETING while the source is being deleted, or
         FILE_REMOVAL_UNCONFIRMED while a prior file removal is pending.
+        On a protected dataset with singleCopy true and singleCopyWrites
+        false, a valid request returns 403 PROVIDER_READ_ONLY without
+        creating or reactivating a membership, recording an add operation
+        or scheduling work. Never fall through to legacy scheduling.
         When singleCopyWrites is true, require Idempotency-Key (1 to 255
         characters). Bind the source UUID and key to this exact upload and
         occurrence for the lifetime of the dataset. A retry of the live
@@ -1764,7 +1768,10 @@ components:
           description: Managed video bytes counted once including retained files. Excludes legacy media.
         sources:
           type: array
-          description: Sources with zero waiting videos and no active downloads are omitted. Count each shared job under one source only.
+          description: >-
+            Omit empty groups. Charge each shared job exactly once to its
+            primary source. sharedQueue identifies eligible alternatives
+            for consumers whose live links exclude that primary.
           items:
             type: object
             required: [sourceId, waiting, active]
@@ -1787,13 +1794,67 @@ components:
                     title:
                       type: string
 
+        sharedQueue:
+          type: object
+          description: >-
+            Protected datasets only. Include every overlapping managed job
+            once. These are associations for jobs already included in sources,
+            never extra jobs. Active work supersedes waiting work for the same
+            upload. Each list starts with the primary counted in sources and
+            continues with distinct eligible sources in stable order. After
+            resolving live links, attribute to the first linked source only,
+            using its own title and occurrence ID. Omit if none are linked.
+            Never count a waiting bucket twice or expose an unlinked title.
+          required: [waiting, active]
+          properties:
+            waiting:
+              type: array
+              description: Group waiting jobs by their ordered source IDs.
+              items:
+                type: object
+                required: [sourceIds, count]
+                properties:
+                  sourceIds:
+                    type: array
+                    minItems: 2
+                    uniqueItems: true
+                    items: { type: string, format: uuid }
+                  count: { type: integer, minimum: 1 }
+            active:
+              type: array
+              items:
+                type: object
+                required: [occurrences]
+                properties:
+                  occurrences:
+                    type: array
+                    minItems: 2
+                    uniqueItems: true
+                    items:
+                      type: object
+                      required: [sourceId, id, title]
+                      properties:
+                        sourceId: { type: string, format: uuid }
+                        id: { type: string, format: uuid }
+                        title: { type: string }
+
     Capabilities:
       type: object
       description: >-
         Slice-1 subset of the full capability surface defined in
         SUCCESS-SPEC §5.2. Only capabilities exercised by this contract are
-        listed; the remainder default to false until later phases implement
-        them.
+        listed. The single-copy flags are an atomic pair, including when
+        either is false. Only legacy responses may omit both.
+      dependentRequired:
+        singleCopy: [singleCopyWrites]
+        singleCopyWrites: [singleCopy]
+      if:
+        required: [singleCopyWrites]
+        properties:
+          singleCopyWrites: { const: true }
+      then:
+        properties:
+          singleCopy: { const: true }
       required:
         - health
         - readSources
@@ -1846,12 +1907,10 @@ components:
           type: boolean
         singleCopy:
           type: boolean
-          default: false
           description: Reads protected single-copy state and household policy.
         singleCopyWrites:
           type: boolean
-          default: false
-          description: Requires singleCopy and explicit writer activation. Absent means false.
+          description: Requires singleCopy and explicit writer activation. Emit false while paused.
         readDownloadQueue:
           type: boolean
           default: false
@@ -2588,6 +2647,13 @@ components:
     SingleCopyRemoval:
       type: object
       required: [sourceId, occurrenceId, uploadId, fileId, generation, outcome, referenceCount, reason]
+      oneOf:
+        - properties:
+            fileId: { type: string }
+            generation: { type: integer }
+        - properties:
+            fileId: { type: "null" }
+            generation: { type: "null" }
       if:
         properties:
           outcome: { const: verified }
@@ -2597,6 +2663,13 @@ components:
           generation: { type: integer, minimum: 1 }
           referenceCount: { const: 0 }
           reason: { type: "null" }
+      else:
+        if:
+          properties:
+            outcome: { enum: [refused, pending] }
+        then:
+          properties:
+            reason: { type: string }
       properties:
         sourceId: { type: string, format: uuid }
         occurrenceId: { type: string, format: uuid }
