@@ -77,12 +77,15 @@ def sponsorblock_categories(source):
 
 def options_for(source):
     '''The switches as Source.settings reports them.'''
+    from .policy import current, protected
+    policy = current() if source.pk and protected() else {}
     return {
         'downloadSubtitles': bool(source.write_subtitles),
         'includeAutoSubtitles': bool(source.auto_subtitles),
         'subtitleLanguages': subtitle_languages(source),
         'sponsorBlock': bool(source.enable_sponsorblock),
         'sponsorBlockCategories': sponsorblock_categories(source),
+        **{k: v for k, v in policy.items() if k != 'version'},
     }
 
 

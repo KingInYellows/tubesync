@@ -277,6 +277,9 @@ class CreateSourceView(SourceLookupView):
         schema_errors = validate_create_source_request(body)
         if schema_errors:
             return _invalid(request_id, schema_errors)
+        from .policy import protected
+        if 'sponsorBlock' in body and protected():
+            return _invalid(request_id, ['Use the household SponsorBlock policy.'])
 
         contract_source_type = body['sourceType']
         canonical_key = body['canonicalKey']
