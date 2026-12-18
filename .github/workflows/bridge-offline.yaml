@@ -12,8 +12,8 @@ permissions:
 
 jobs:
   offline:
-    # Exercise draft stacks without dispatching the packaging workflow.
-    if: github.event.pull_request.draft
+    # The standard CI matrix only runs against main and test branches.
+    if: github.event.pull_request.draft || startsWith(github.base_ref, 'feat/med10')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
