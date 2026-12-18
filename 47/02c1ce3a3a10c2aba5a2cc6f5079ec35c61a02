@@ -1,0 +1,29 @@
+scripts/migration_lab/lab.py
+  s_b249865474ed1a::t_100fd7a0d7ce95 28-30
+tubesync/medianest_bridge/docs/migration-barrier.md
+  s_b249865474ed1a::t_983e2ff89e0c0a 7-10,27-28
+tubesync/medianest_bridge/migration_barrier.py
+  s_b249865474ed1a::t_6c6d7a7127987a 95-100,110-115,117,126-128,131-164,172,175,177,188-191
+tubesync/medianest_bridge/migration_bridge.py
+  s_b249865474ed1a::t_a70c42dd352aa9 124-125
+tubesync/medianest_bridge/tests/test_migration_barrier.py
+  s_b249865474ed1a::t_75e05c9fcb879d 14,118-154
+tubesync/medianest_bridge/tests/test_migration_bridge.py
+  s_b249865474ed1a::t_38d0d8bc0fcab9 73,175,243-245,266-271
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4702c1ce3a3a10c2aba5a2cc6f5079ec35c61a02",
+  "prompts": {},
+  "sessions": {
+    "s_b249865474ed1a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b3d-3512-7352-8655-d563bfc2e1d3",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
