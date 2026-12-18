@@ -31,6 +31,33 @@ class CaptionsTest(SimpleTestCase):
         self.assertEqual(plan(tracks, [item]), tracks)
         self.assertEqual(plan(tracks, []), tracks)
 
+    @patch('medianest_bridge.captions.MAX_TRACKS', 2)
+    def test_all_selector_does_not_use_track_budget(self):
+        item = SimpleNamespace(
+            source=SimpleNamespace(
+                write_subtitles=True,
+                sub_langs='all,ALL,en-US',
+                auto_subtitles=True,
+            )
+        )
+        self.assertEqual(
+            plan([], [item]),
+            [
+                {'language': 'en-US', 'automatic': auto, 'state': 'pending'}
+                for auto in (False, True)
+            ],
+        )
+
+    @patch('medianest_bridge.captions.yt_dlp.YoutubeDL')
+    def test_fetch_rejects_already_queued_all_selectors(self, ydl):
+        ydl.return_value.__enter__.return_value.download.return_value = 0
+        with TemporaryDirectory() as folder:
+            for lang in ('all', 'ALL'):
+                for auto in (False, True):
+                    track = {'language': lang, 'automatic': auto}
+                    self.assertIsNone(fetch_track('test', track, folder, []))
+        ydl.assert_not_called()
+
     def test_cut_cue_removed_crossing_clipped_and_unknown_refused(self):
         self.assertEqual(
             align_vtt(VTT, [[1000, 3000]]),
@@ -40,7 +67,7 @@ class CaptionsTest(SimpleTestCase):
             with self.assertRaises(ValueError):
                 align_vtt(VTT, cuts)
 
-    @patch('medianest_bridge.captions.get_yt_opts', return_value={})
+    @patch('medianest_bridge.captions.get_yt_opts', return_value={'allsubtitles': True})
     @patch('medianest_bridge.captions.yt_dlp.YoutubeDL')
     def test_only_subtitles_even_after_failure(self, ydl, opts):
         track = {'language': 'en', 'automatic': True}
@@ -50,6 +77,8 @@ class CaptionsTest(SimpleTestCase):
             self.assertIsNone(fetch_track('test', track, folder, []))
             self.assertTrue(ydl.call_args.args[0]['skip_download'])
             self.assertFalse(ydl.call_args.args[0]['writesubtitles'])
+            self.assertFalse(ydl.call_args.args[0]['allsubtitles'])
+            self.assertEqual(ydl.call_args.args[0]['subtitleslangs'], ['en'])
             Path(folder, 'captions.en.vtt').write_text(VTT)
             self.assertIn(b'ab', fetch_track('test', track, folder, []))
             download.return_value = 1
