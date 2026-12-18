@@ -197,9 +197,7 @@ def _index(db, root):
     for key, path, downloaded, size in _media_rows().iterator():
         if not VIDEO_ID_PATTERN.fullmatch(key):
             raise InventoryHold('LEGACY_INVENTORY_INCOMPLETE')
-        if not path or not downloaded:
-            _hold(db, {key})
-        elif Path(path).suffix.lower() not in VIDEO:
+        if not path or not downloaded or Path(path).suffix.lower() not in VIDEO:
             _hold(db, {key})
         else:
             db.execute('INSERT INTO media VALUES (?, ?, ?)', (path, key, size))
