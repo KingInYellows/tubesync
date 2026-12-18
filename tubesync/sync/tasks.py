@@ -706,6 +706,12 @@ def snapshot_running_task_ids(
 @db_task(priority=90, retries=2, retry_delay=150, queue=Val(TaskQueue.FS))
 @huey_lock_task('sync.tasks.cleanup_old_media', queue=Val(TaskQueue.FS))
 def cleanup_old_media(durable=True):
+    from medianest_bridge import policy
+
+    # This legacy retention query selects only downloaded source rows.
+    # Keep those references intact while the inventory is frozen.
+    if policy.protected():
+        return
     found_locked_media = False
     with atomic(durable=durable):
         for source in qs_gen(Source.objects.filter(delete_old_media=True, days_to_keep__gt=0)):
@@ -744,6 +750,7 @@ def cleanup_old_media(durable=True):
 
 @db_task(priority=90, queue=Val(TaskQueue.FS))
 def cleanup_removed_media(source_id, video_keys):
+    from django.db.models import Q
     try:
         source = Source.objects.get(pk=source_id)
     except Source.DoesNotExist as e:
@@ -757,6 +764,11 @@ def cleanup_removed_media(source_id, video_keys):
     ).filter(
         source=source,
     )
+    from medianest_bridge import policy
+    if policy.protected():
+        mqs = mqs.filter(downloaded=False).filter(
+            Q(media_file='') | Q(media_file__isnull=True)
+        )
     with atomic(durable=True):
         for media in qs_gen(mqs):
             if media.key not in video_keys:
@@ -1253,7 +1265,8 @@ def delete_media(media_id):
             # remove thumbnail from storage
             if media.thumb_file_exists:
                 # copy it before its gone
-                if media.media_file_exists:
+                from medianest_bridge import policy
+                if media.media_file_exists and not policy.protected():
                     media.copy_thumbnail()
                 media.thumb.delete(save=False)
             # intentionally not removing downloaded file here
@@ -2133,8 +2146,12 @@ def delete_all_media_for_source(source_id, source_name, source_directory):
             key=_with_affix(source.key, suffix='/deleted'),
             name=_with_affix(source.name, prefix='[Deleting] '),
         )
+    from medianest_bridge import policy
+
     directory_path = Path(source_directory)
-    remove = (
+    # An old queued cleanup can outlive its source or a keep-files choice.
+    protected = policy.protected()
+    remove = not protected and (
         (source and source.delete_removed_media) or
         (directory_path / '.to_be_removed').is_file()
     )
@@ -2148,7 +2165,7 @@ def delete_all_media_for_source(source_id, source_name, source_directory):
         # remove thumbnail from storage
         if media.thumb_file_exists:
             # copy it before its gone
-            if media.media_file_exists:
+            if not protected and media.media_file_exists:
                 media.copy_thumbnail()
             media.thumb.delete(save=False)
         # if requested, remove download from storage

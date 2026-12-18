@@ -16,6 +16,7 @@ from django.urls import reverse_lazy
 from django.db.models import Q
 from django.utils.translation import gettext_lazy as _
 from common.models import TaskHistory
+from medianest_bridge import policy
 from common.utils import append_uri_params, glob_quote
 from ..models import Source, Media, Metadata
 from ..utils import delete_file
@@ -283,6 +284,8 @@ class MediaRedownloadView(FormView, SingleObjectMixin):
         return super().dispatch(request, *args, **kwargs)
 
     def form_valid(self, form):
+        if policy.protected() and self.object.media_file:
+            return HttpResponse('Managed files are protected.', status=409)
         # Try to download manually, when can_download was true
         media = self.object
         if media.can_download:
@@ -398,6 +401,8 @@ class MediaSkipView(FormView, SingleObjectMixin):
         return super().dispatch(request, *args, **kwargs)
 
     def form_valid(self, form):
+        if policy.protected() and self.object.media_file:
+            return HttpResponse('Managed files are protected.', status=409)
         # If the media file exists on disk, delete it
         if self.object.media_file_exists:
             # Delete all files which contains filename

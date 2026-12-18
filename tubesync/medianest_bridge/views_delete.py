@@ -19,7 +19,7 @@ from common.logger import log
 from sync.models import Source
 from sync.source_delete import delete_source
 
-from . import deletion
+from . import deletion, policy
 from .errors import error_response
 from .views import BridgeView
 from .views_sources import SourceDetailView, _invalid_request, _source_not_found
@@ -42,6 +42,17 @@ def _parse_delete_files(request):
     return None, 'deleteFiles must be true or false.'
 
 
+def protected_conflict(request_id):
+    return error_response(
+        status=409,
+        code='SOURCE_CONFLICT',
+        title='Managed files are protected',
+        detail='Remove a membership or use generation-verified file removal.',
+        request_id=request_id,
+        retryable=False,
+    )
+
+
 class SourceDetailDeleteView(SourceDetailView):
     '''
         GET /sources/{sourceUuid} (inherited) + DELETE /sources/{sourceUuid}.
@@ -54,6 +65,8 @@ class SourceDetailDeleteView(SourceDetailView):
         delete_files, problem = _parse_delete_files(request)
         if problem:
             return _invalid_request(request_id, problem)
+        if policy.protected() and (delete_files or not policy.writable()):
+            return protected_conflict(request_id)
         parsed = deletion.parse_uuid(source_uuid)
         if parsed is None:
             return _source_not_found(request_id)
@@ -116,6 +129,8 @@ class FolderDeleteView(BridgeView):
 
     def delete(self, request, source_key, *args, **kwargs):
         request_id = request._bridge_request_id
+        if policy.protected():
+            return protected_conflict(request_id)
         if not deletion.valid_folder_key(source_key):
             return _invalid_request(
                 request_id,

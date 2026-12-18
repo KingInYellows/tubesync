@@ -56,7 +56,7 @@ class ManagedUpload(models.Model):
     manifest = models.JSONField(default=dict)
 
     class Meta:
-        constraints = [
+        constraints = (
             models.UniqueConstraint(
                 fields=['dataset', 'upload_id'], name='managed_dataset_upload'
             ),
@@ -64,7 +64,7 @@ class ManagedUpload(models.Model):
                 condition=models.Q(generation__gte=1, revision__gte=1),
                 name='managed_positive_versions',
             ),
-        ]
+        )
 
 
 class UploadOccurrence(models.Model):
@@ -87,3 +87,13 @@ class HouseholdPolicy(models.Model):
     version = models.PositiveBigIntegerField(default=1)
     sponsor_block = models.BooleanField(default=True)
     protected = models.BooleanField(default=False)
+
+
+class SharedRemoval(models.Model):
+    """Exact request and receipt survive occurrence and generation changes."""
+
+    key_hash = models.CharField(max_length=64, primary_key=True)
+    request = models.JSONField()
+    response = models.JSONField(null=True)
+    files = models.JSONField(default=dict)
+    directory_identity = models.JSONField(null=True)

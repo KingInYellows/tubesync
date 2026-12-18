@@ -1,7 +1,7 @@
 import json
 import os
 from pathlib import Path
-from django.core.management.base import BaseCommand, CommandError # noqa
+from django.core.management.base import BaseCommand, CommandError
 from common.logger import log
 from common.timestamp import timestamp_to_datetime
 from sync.choices import FileExtension
@@ -16,6 +16,9 @@ class Command(BaseCommand):
     extra_extensions = ('mp3', 'mp4', 'avi')
 
     def handle(self, *args, **options):
+        from medianest_bridge import policy
+        if policy.protected():
+            raise CommandError('Legacy file changes disabled on a protected dataset')
         log.info('Building directory to Source map...')
         dirmap = {}
         for s in Source.objects.all():

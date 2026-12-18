@@ -162,6 +162,9 @@ class Command(BaseCommand):
         return matches[0]
 
     def handle(self, *args, **options):
+        from medianest_bridge import policy
+        if options['apply'] and policy.protected():
+            raise CommandError('Legacy file changes disabled on a protected dataset')
         apply_changes = options['apply']
         show_title = options['show_title']
         if show_title is not None:

@@ -320,6 +320,9 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        from medianest_bridge import policy
+        if options['apply'] and policy.protected():
+            raise CommandError('Legacy file changes disabled on a protected dataset')
         if options['apply']:
             return self._run(options, apply_changes=True)
         with _shrink_old_metadata_off():

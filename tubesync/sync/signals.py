@@ -18,6 +18,7 @@ from .tasks import (
     make_source_directory, download_source_images, index_source,
     download_media_file, download_media_metadata, download_media_image,
 )
+from medianest_bridge import policy
 from .utils import delete_file
 from .filtering import filter_media
 from .thumb_key import sync_media_thumb_key_symlink
@@ -50,6 +51,8 @@ def source_pre_save(sender, instance, **kwargs):
     existing_dirpath = existing_source.directory_path.resolve(strict=True)
     new_dirpath = instance.directory_path.resolve(strict=False)
     if existing_dirpath != new_dirpath:
+        if policy.protected():
+            raise ValueError('Cannot move source folders in a protected dataset')
         path_name = lambda p: p.name
         relative_dir = existing_source.directory
         rd_parents = Path(relative_dir).parents
@@ -156,6 +159,15 @@ def source_pre_delete(sender, instance, **kwargs):
     # Triggered before a source is deleted, delete all media objects to trigger
     # the Media models post_delete signal
     source = instance
+    if policy.protected():
+        # Deletion moves Media rows to a temporary source before deleting
+        # this one. Detach by the original source UUID in the same commit.
+        from medianest_bridge.models import UploadOccurrence
+        from medianest_bridge.ownership import detach
+
+        bindings = UploadOccurrence.objects.filter(source_uuid=source.pk, attached=True)
+        for pk in bindings.order_by('upload_id').values_list('media_uuid', flat=True):
+            detach(pk)
     log.info(f'Deactivating source: {instance.name}')
     instance.deactivate()
 
@@ -297,7 +309,7 @@ def _adopt_videolist_file(media):
     '''
     from medianest_bridge.videolist import is_videolist
 
-    if media.media_file or not is_videolist(media.source):
+    if media.media_file or not is_videolist(media.source) or policy.protected():
         return False
     filepath = media.filepath
     try:
@@ -325,6 +337,9 @@ def _adopt_videolist_file(media):
 
 @receiver(pre_delete, sender=Media)
 def media_pre_delete(sender, instance, **kwargs):
+    if policy.protected():
+        from medianest_bridge.ownership import detach
+        detach(instance.pk)
     # Remove thumbnail file for deleted media
     if instance.thumb_file_exists:
         instance.thumb.delete(save=False)
@@ -357,7 +372,7 @@ def media_post_delete(sender, instance, **kwargs):
         instance.downloaded and
         instance.media_file
     )
-    if remove_files:
+    if remove_files and not policy.protected():
         video_path = Path(str(instance.media_file.path)).resolve(strict=False)
         instance.media_file.delete(save=False)
         # the other files we created have these known suffixes
