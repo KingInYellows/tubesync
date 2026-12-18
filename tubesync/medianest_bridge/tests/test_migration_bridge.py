@@ -288,3 +288,114 @@ class MigrationTests(BridgeTestCase):
             ['source:s'],
             'queued',
         )
+
+    def test_pending_prepare_can_only_undo_the_same_scope_after_expiry(self):
+        self.real_barrier()
+        self.assertRaises(ValueError, self.send, 'lockUndo')
+        self.adapter.run.side_effect = RuntimeError('process exit')
+        self.assertRaises(RuntimeError, self.send, 'prepare')
+        self.adapter.run.side_effect = None
+        self.now.return_value = 1000
+        self.body['expiresAtMs'] = 2000
+        self.assertRaises(ValueError, self.send, 'stage')
+        changed = self.body['item'] | dict(destination='other/video.mp4')
+        self.assertRaises(ValueError, self.send, 'lockUndo', item=changed)
+        for action in REVERSE:
+            self.send(action)
+        self.assertEqual(
+            [call.args[0] for call in self.adapter.run.call_args_list],
+            ['prepare', 'undo', 'verifyUndo', 'verifyUndo'],
+        )
+        self.assertRaises(ValueError, self.send, 'prepare')
+        self.assertRaises(ValueError, self.send, 'stage')
+        self.barrier.acquire('another-plan', 'other', ['media:m'], 2000)
+
+    def test_release_and_finish_undo_recheck_recovery_under_the_fence(self):
+        self.real_barrier()
+        copy = self.base / 'recovery'
+        copy.write_bytes(b'synthetic')
+
+        def adapter(action, plan, item):
+            if action in ('verify', 'verifyUndo'):
+                return dict(recoveryVerified=copy.read_bytes() == b'synthetic')
+            return {}
+
+        self.adapter.run.side_effect = adapter
+        for series in (FORWARD, REVERSE):
+            for step in series[:-1]:
+                self.send(step)
+            action = series[-1]
+            copy.write_bytes(b'tampered')
+            self.assertRaises(ValueError, self.send, action)
+            self.assertRaisesRegex(
+                ValueError,
+                'writer-conflict',
+                self.barrier.acquire,
+                'other-plan',
+                'another',
+                ['media:m'],
+                1000,
+            )
+            copy.write_bytes(b'synthetic')
+            with patch.object(self.barrier, 'release', side_effect=InterruptedError):
+                self.assertRaises(InterruptedError, self.send, action)
+            # A saved verification marker does not authorize another drop
+            # while the same lease is still active.
+            copy.write_bytes(b'tampered')
+            self.assertRaises(ValueError, self.send, action)
+            self.assertRaisesRegex(
+                ValueError,
+                'writer-conflict',
+                self.barrier.acquire,
+                'other-plan',
+                'another',
+                ['media:m'],
+                1000,
+            )
+            copy.write_bytes(b'synthetic')
+            self.send(action)
+
+    def test_reconcile_lost_drop_reply_after_expiry_preserves_new_work(self):
+        self.real_barrier()
+        drop = self.barrier.release
+
+        def lose_reply(*args):
+            drop(*args)
+            raise InterruptedError('lost')
+
+        for series in (FORWARD, REVERSE):
+            for step in series[:-1]:
+                self.send(step)
+            action = series[-1]
+            with patch.object(self.barrier, 'release', side_effect=lose_reply):
+                self.assertRaises(InterruptedError, self.send, action)
+            self.now.return_value = self.body['expiresAtMs']
+            self.body['expiresAtMs'] += 1000
+            competing = ('other-plan', 'other', ['media:m'], self.body['expiresAtMs'])
+            token = self.barrier.acquire(*competing)
+            self.adapter.run.side_effect = AssertionError('work already released')
+            receipt = self.send(action)
+            self.assertEqual(receipt, self.send(action))
+            self.assertEqual(token, self.barrier.check(*competing, token))
+            drop(*competing[:2], token)
+            self.adapter.run.side_effect = None
+
+    def test_unexplained_missing_fence_cannot_complete_release(self):
+        self.real_barrier()
+        for step in FORWARD[:-1]:
+            self.send(step)
+        self.barrier.release(self.body['planHash'], self.body['item']['uploadId'])
+        self.assertRaisesRegex(ValueError, 'lease-lost', self.send, 'release')
+        self.assertRaisesRegex(ValueError, 'lease-lost', self.send, 'release')
+
+    def test_retry_cannot_drop_a_replacement_fence_with_the_same_identity(self):
+        self.real_barrier()
+        for step in FORWARD[:-1]:
+            self.send(step)
+        with patch.object(self.barrier, 'release', side_effect=InterruptedError):
+            self.assertRaises(InterruptedError, self.send, 'release')
+        plan, upload = self.body['planHash'], self.body['item']['uploadId']
+        self.barrier.release(plan, upload)
+        token = self.barrier.acquire(plan, upload, ['media:m'], 1000)
+        self.assertRaisesRegex(ValueError, 'lease-lost', self.send, 'release')
+        self.barrier.check(plan, upload, ['media:m'], 1000, token)

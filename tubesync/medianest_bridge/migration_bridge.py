@@ -207,6 +207,41 @@ class MigrationService:
             )
         return lease
 
+    def _release(self, db, scope, args, item, action, steps):
+        plan, upload, resources, _ = args
+        verify = 'verify' if action == 'release' else 'verifyUndo'
+        expected = json.loads(steps[verify])['proof']
+        proof_hash = fingerprint(expected)
+        checked = db.execute(
+            'SELECT token,expiry FROM release_check JOIN fence USING(scope,token) '
+            'WHERE scope=? AND step=? AND proof_hash=?',
+            (scope, action, proof_hash),
+        ).fetchone()
+        if checked:
+            # A previous drop may have succeeded before the event receipt was
+            # saved. Never reacquire on top of work accepted after that drop.
+            token, expiry = checked
+            try:
+                self.barrier.check(plan, upload, resources, expiry, token)
+            except ValueError as error:
+                if str(error) == 'lease-lost':
+                    # Absent is idempotent. A replacement token still fails.
+                    self.barrier.release(plan, upload, token)
+                    return
+                if str(error) != 'lease-expired':
+                    raise
+
+        lease = self._lease(db, scope, args)
+        self.barrier.check(*args, lease)
+        require(fingerprint(self.adapter.run(verify, plan, item)) == proof_hash)
+        self.barrier.check(*args, lease)
+        with db:
+            db.execute(
+                'INSERT OR REPLACE INTO release_check VALUES(?,?,?,?)',
+                (scope, action, lease, proof_hash),
+            )
+        self.barrier.release(plan, upload, lease)
+
     def execute(self, body):
         require(all(self.features.get(k) is True for k in FEATURES))
         require(
@@ -241,6 +276,10 @@ class MigrationService:
             db.execute(
                 'CREATE TABLE IF NOT EXISTS fence(scope PRIMARY KEY,token,expiry)'
             )
+            db.execute(
+                'CREATE TABLE IF NOT EXISTS release_check('
+                'scope,step,token,proof_hash,PRIMARY KEY(scope,step))'
+            )
             steps = {}
             for prior, step, result in db.execute(
                 'SELECT scope,step,receipt FROM event WHERE plan=? AND upload=? ORDER BY rowid',
@@ -271,7 +310,9 @@ class MigrationService:
                 if index:
                     require(series[index - 1] in steps)
                 elif action == 'lockUndo':
-                    require(steps.get('prepare'))
+                    # A crash during prepare can leave only its intent and an
+                    # expired fence. Undo rechecks the untouched originals.
+                    require(steps.get('prepare') or steps == {'prepare': None})
                 with db:
                     db.execute(
                         'INSERT INTO event VALUES(?,?,?,?,NULL)',
@@ -299,11 +340,11 @@ class MigrationService:
                         'INSERT OR REPLACE INTO fence VALUES(?,?,?)',
                         (scope, lease, expires),
                     )
-            else:
-                lease = self._lease(db, scope, args)
             if action in ('release', 'finishUndo'):
-                self.barrier.release(plan, upload, lease)
+                self._release(db, scope, args, item, action, steps)
             else:
+                if action not in ('prepare', 'lockUndo'):
+                    lease = self._lease(db, scope, args)
                 self.barrier.check(*args, lease)
                 if action == 'prepare':
                     try:
@@ -322,7 +363,7 @@ class MigrationService:
                         # No file or owner effect has been attempted.
                         self.barrier.release(plan, upload, lease)
                         # A crash before this transaction leaves a pending
-                        # prepare. Retry it with the original approved scope.
+                        # prepare. Resume or undo with the original scope.
                         with db:
                             db.execute(
                                 "DELETE FROM event WHERE scope=? AND step='prepare' AND receipt IS NULL",
