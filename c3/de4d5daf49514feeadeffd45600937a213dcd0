@@ -1,0 +1,14 @@
+tubesync/medianest_bridge/legacy_inventory.py
+  h_12752a115bc0ea 200
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c3de4d5daf49514feeadeffd45600937a213dcd0",
+  "prompts": {},
+  "humans": {
+    "h_12752a115bc0ea": {
+      "author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
