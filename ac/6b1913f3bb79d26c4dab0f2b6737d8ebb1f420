@@ -1,0 +1,23 @@
+scripts/migration_lab/lab.py
+  s_b249865474ed1a::t_9f3a74ef8adddc 33,36
+scripts/migration_lab/server.py
+  s_b249865474ed1a::t_a040ca5cd9f723 33-38,50,61,64
+scripts/migration_lab/synthetic.py
+  s_b249865474ed1a::t_9c353e6e205e6d 71,73-76,96-98,170
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ac6b1913f3bb79d26c4dab0f2b6737d8ebb1f420",
+  "prompts": {},
+  "sessions": {
+    "s_b249865474ed1a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b3d-3512-7352-8655-d563bfc2e1d3",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
