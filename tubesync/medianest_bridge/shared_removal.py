@@ -112,7 +112,12 @@ def _prepare(receipt, owner):
     if target['deleteFiles']:
         if count > 1:
             return _finish(receipt, 'refused', count, 'SHARED_FILE')
-        if owner.state != 'complete' or owner.claim_token or owner.lease_until:
+        if (
+            owner.state != 'complete'
+            or owner.claim_token
+            or owner.lease_until
+            or owner.manifest.get('placing')
+        ):
             return _finish(receipt, 'refused', count, 'MEDIA_BUSY')
         try:
             receipt.files = _manifest(owner)

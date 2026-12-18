@@ -99,9 +99,11 @@ class AcquisitionTests(BridgeTransactionTestCase):
 
     def test_restart_after_transfer(self):
         a = item()
-        with patch.object(publication, 'stage_bundle', side_effect=OSError):
-            with self.assertRaises(OSError):
-                acquisition.acquire(a)
+        with (
+            patch.object(publication, 'stage_bundle', side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            acquisition.acquire(a)
         self.assertFalse(self.final())
         self.assertEqual(acquisition.acquire(a), 'COMPLETE')
         self.assertEqual(len(self.transfers), 1)
@@ -114,9 +116,11 @@ class AcquisitionTests(BridgeTransactionTestCase):
             publish(*args)
             raise RuntimeError('simulated commit interruption')
 
-        with patch.object(publication, 'publish', side_effect=fail):
-            with self.assertRaises(RuntimeError):
-                acquisition.acquire(a)
+        with (
+            patch.object(publication, 'publish', side_effect=fail),
+            self.assertRaises(RuntimeError),
+        ):
+            acquisition.acquire(a)
         inode = self.final()[0].stat().st_ino
         self.assertEqual(ManagedUpload.objects.get().state, 'staged')
         self.assertEqual(acquisition.acquire(a), 'COMPLETE')
@@ -208,9 +212,11 @@ class AcquisitionTests(BridgeTransactionTestCase):
             place(path, relative, stamp)
             raise RuntimeError('simulated worker exit')
 
-        with patch.object(publication, 'place', side_effect=interrupt):
-            with self.assertRaises(RuntimeError):
-                acquisition.acquire(a)
+        with (
+            patch.object(publication, 'place', side_effect=interrupt),
+            self.assertRaises(RuntimeError),
+        ):
+            acquisition.acquire(a)
         self.assertEqual(len(self.final()), 0)
         self.assertEqual(acquisition.acquire(a), 'COMPLETE')
         self.assertEqual(len(self.transfers), 1)
@@ -227,3 +233,79 @@ class AcquisitionTests(BridgeTransactionTestCase):
         self.assertFalse(self.final())
         self.assertEqual(acquisition.acquire(item()), 'COMPLETE')
         self.assertEqual(len(self.transfers), 1)
+
+    def test_caption_publication_is_replayed_after_link_and_rollback(self):
+        media = item(write_subtitles=True, sub_langs='en', auto_subtitles=False)
+        publish = publication.place
+
+        def crash_after_link(path, key, stamp):
+            publish(path, key, stamp)
+            if key.endswith('.vtt'):
+                raise RuntimeError('database unavailable after caption link')
+
+        with (
+            patch.object(
+                acquisition.captions, 'fetch_track', return_value=b'WEBVTT'
+            ) as fetch,
+            patch.object(acquisition, '_queue_captions') as queue,
+        ):
+            with (
+                patch.object(publication, 'place', side_effect=crash_after_link),
+                self.assertRaisesRegex(RuntimeError, 'database unavailable'),
+            ):
+                acquisition.acquire(media)
+            owner = ManagedUpload.objects.get()
+            self.assertIn('placing', owner.manifest)
+            track = self.final()[0].with_suffix('.en.vtt')
+            inode = track.stat().st_ino
+            queue.assert_called_once()
+            acquisition.continue_captions(str(owner.pk), owner.generation)
+            fetch.assert_called_once()
+        owner.refresh_from_db()
+        self.assertNotIn('placing', owner.manifest)
+        stamp = owner.manifest['files'][str(track.relative_to(self.downloads))]
+        self.assertEqual(stamp['ino'], inode)
+        self.assertEqual(owner.sidecars[0]['state'], 'ready')
+        self.assertEqual(len(self.transfers), 1)
+
+    def test_late_join_and_bounded_caption_continuation(self):
+        first = item(write_subtitles=True, sub_langs='en', auto_subtitles=False)
+        late = item(
+            write_subtitles=True, sub_langs='es,fr,de,it,nl', auto_subtitles=False
+        )
+        languages = []
+
+        def fetch_track(url, track, tmp, cuts):
+            if not languages:
+                self.assertEqual(acquisition.acquire(late), 'JOINING')
+            languages.append(track['language'])
+            return b'WEBVTT'
+
+        with (
+            patch.object(acquisition.captions, 'fetch_track', side_effect=fetch_track),
+            patch('common.models.TaskHistory.schedule') as queue,
+            patch('django_huey.get_queue', return_value=MemoryHuey()) as cooldown,
+        ):
+            self.assertEqual(acquisition.acquire(first), 'COMPLETE')
+            queue.assert_called_once()
+            task, key, generation = queue.call_args.args
+            self.assertEqual(task.s(key, generation).name, 'download_shared_captions')
+            # A delayed continuation cannot target another generation.
+            task.call_local(key, generation + 1)
+            self.assertEqual(languages, ['en'])
+            task.call_local(key, generation)
+            cooldown.assert_called()
+            self.assertEqual(len(languages), 5)
+            self.assertEqual(queue.call_count, 2)
+            task.call_local(key, generation)
+            self.assertCountEqual(languages, ['en', 'es', 'fr', 'de', 'it', 'nl'])
+            self.assertEqual(queue.call_count, 2)
+        self.assertEqual(len(self.transfers), 1)
+
+    def test_cross_mount_hold_before_transfer(self):
+        with patch.object(
+            publication.os, 'link', side_effect=OSError(errno.EXDEV, 'mount')
+        ):
+            self.assertEqual(acquisition.acquire(item()), 'PUBLICATION_MOUNT_MISMATCH')
+        self.assertEqual(ManagedUpload.objects.get().state, 'held')
+        self.transfer.assert_not_called()

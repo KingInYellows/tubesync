@@ -1733,6 +1733,13 @@ def on_complete_download_media_image(signal_name, task_obj, exception_obj=None, 
         huey.result(preserve=False, id=task_obj.id)
 
 
+@db_task(delay=60, priority=50, retries=2, retry_delay=300, queue=Val(TaskQueue.LIMIT))
+def download_shared_captions(file_id, generation):
+    from medianest_bridge.acquisition import continue_captions
+
+    continue_captions(file_id, generation)
+
+
 @db_task(delay=60, priority=70, timeout=max(0, settings.MAX_RUN_TIME-600), context=True, queue=Val(TaskQueue.LIMIT))
 def download_media_file(media_id, override=False, *, task=None):
     '''

@@ -12,7 +12,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.utils import timezone
 
-from sync.choices import YouTube_SourceType
+from sync.choices import TaskQueue, Val, YouTube_SourceType
 from sync.creator_episode import EpisodeHold, reserve_episode
 
 from . import captions, policy, publication
@@ -139,6 +139,7 @@ def _prepare(media, owner, episode, stage):
             raise OwnershipHold('UNCONFIRMED_VIDEO')
         with locked_upload(media.key) as current:
             _require_claim(current, owner.claim_token)
+        publication.require_publication_mount(stage, episode.relative_path)
         cuts = transfer(media, owner, target)
         publication.receipt(
             stage,
@@ -171,20 +172,67 @@ def _finish(owner, episode, stage):
         )
 
 
+def _queue_captions(owner):
+    from common.models import TaskHistory
+    from sync.tasks import download_shared_captions
+
+    TaskHistory.schedule(
+        download_shared_captions,
+        str(owner.pk),
+        owner.generation,
+        remove_duplicates=True,
+        vn_fmt='Fetching subtitles for "{}"',
+        vn_args=(owner.upload_id,),
+    )
+
+
+def _next_track(owner, media):
+    desired = captions.requested(media)
+    return next(
+        (
+            t
+            for t in owner.sidecars
+            if t['state'] == 'pending' and (t['language'], t['automatic']) in desired
+        ),
+        None,
+    )
+
+
+def _publish_caption(owner, stage):
+    """Replay the exact inode across a crash after link or before commit."""
+    with locked_upload(owner.upload_id) as current:
+        media = _require_claim(current, owner.claim_token)
+        pending = current.manifest.get('placing')
+        if not pending:
+            return
+        track = current.sidecars[pending['index']]
+        lang, auto = track['language'], track['automatic']
+        key = str(
+            Path(current.relative_path).with_suffix(
+                f'.{"auto." if auto else ""}{lang}.vtt'
+            )
+        )
+        stamp = pending['proof']
+        staged = stage / f'caption-{pending["index"]}.vtt'
+        final = publication.local(key)
+        if (lang, auto) in captions.requested(media) or final.exists():
+            publication.place(staged, key, stamp)
+            current.manifest['files'][key] = stamp
+            track['state'] = 'ready'
+        elif publication.matches(staged, stamp):
+            # The last requester withdrew before publication.
+            staged.unlink()
+        publication.sync_directory(stage)
+        del current.manifest['placing']
+        save_upload(current, sidecars=current.sidecars, manifest=current.manifest)
+
+
 def _captions(owner, stage):
+    _publish_caption(owner, stage)
     for _ in range(4):
         with locked_upload(owner.upload_id) as current:
             media = _require_claim(current, owner.claim_token)
-            desired = captions.requested(media)
-            track = next(
-                (
-                    t
-                    for t in current.sidecars
-                    if t['state'] == 'pending'
-                    and (t['language'], t['automatic']) in desired
-                ),
-                None,
-            )
+            track = _next_track(current, media)
             if not track:
                 return
             cuts = current.manifest.get('cuts')
@@ -194,26 +242,83 @@ def _captions(owner, stage):
                 state = 'ready' if content else 'unavailable'
             except Exception:  # noqa: BLE001 - optional captions cannot fail the video
                 content, state = None, 'failed'
-            with locked_upload(owner.upload_id) as current:
-                media = _require_claim(current, owner.claim_token)
-                lang, auto = track['language'], track['automatic']
-                if (lang, auto) not in captions.requested(media):
-                    return
-                if content:
-                    path = Path(tmp) / 'aligned.vtt'
-                    path.write_bytes(content)
-                    key = str(
-                        Path(current.relative_path).with_suffix(
-                            f'.{"auto." if auto else ""}{lang}.vtt'
-                        )
-                    )
-                    stamp = publication.proof(path)
-                    publication.place(path, key, stamp)
-                    current.manifest['files'][key] = stamp
-                current.sidecars[current.sidecars.index(track)]['state'] = state
-                save_upload(
-                    current, sidecars=current.sidecars, manifest=current.manifest
+        with locked_upload(owner.upload_id) as current:
+            media = _require_claim(current, owner.claim_token)
+            if (track['language'], track['automatic']) not in captions.requested(media):
+                continue
+            index = current.sidecars.index(track)
+            if not content:
+                current.sidecars[index]['state'] = state
+                save_upload(current, sidecars=current.sidecars)
+                continue
+            # Write into the private staging area and commit the proof
+            # BEFORE linking. Never truncate a potentially published inode.
+            path = stage / f'caption-{index}.vtt'
+            temp = stage / str(uuid4())
+            with temp.open('xb') as handle:
+                handle.write(content)
+            os.replace(temp, path)
+            current.manifest['placing'] = {
+                'index': index,
+                'proof': publication.proof(path),
+            }
+            publication.sync_directory(stage)
+            save_upload(current, manifest=current.manifest)
+        _publish_caption(owner, stage)
+    with locked_upload(owner.upload_id) as current:
+        more = _next_track(current, _require_claim(current, owner.claim_token))
+    if more:
+        _queue_captions(current)
+
+
+def continue_captions(file_id, generation):
+    """A delayed job can never claim a new video or generation."""
+    from sync.tasks import wait_for_errors
+
+    row = ManagedUpload.objects.filter(
+        pk=file_id, generation=generation, state='complete', dataset='default'
+    ).first()
+    if not row or not policy.writable() or not inventory_ready():
+        return
+    wait_for_errors(
+        row,
+        queue_name=Val(TaskQueue.LIMIT),
+        task_name='sync.tasks.download_shared_captions',
+    )
+    stage = publication.local(f'.medianest-staging/{row.pk}/{generation}')
+    with (stage / 'worker.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        token = uuid4()
+        with locked_upload(row.upload_id) as owner:
+            if (
+                owner.pk != row.pk
+                or owner.generation != generation
+                or owner.state != 'complete'
+                or not publication.matches(
+                    publication.local(owner.relative_path),
+                    owner.manifest['files'][owner.relative_path],
                 )
+            ):
+                return
+            if (
+                owner.claim_token
+                and owner.lease_until
+                and owner.lease_until > timezone.now()
+            ):
+                raise OwnershipHold('WORKER_BUSY')
+            media = eligible_media(owner)
+            if not media:
+                return
+            save_upload(
+                owner,
+                claim_token=token,
+                lease_until=timezone.now() + timedelta(seconds=settings.MAX_RUN_TIME),
+                sidecars=captions.plan(owner.sidecars, media),
+            )
+        try:
+            _captions(owner, stage)
+        finally:
+            _release(owner.upload_id, token, None)
 
 
 def _release(upload_id, token, reason):
@@ -256,6 +361,13 @@ def acquire(media, override=False):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            # If the video is already complete, the worker may have
+            # planned its last track before this new membership committed.
+            if (
+                owner.state == 'complete'
+                and captions.plan(owner.sidecars, [media]) != owner.sidecars
+            ):
+                _queue_captions(owner)
             return 'JOINING'
         try:
             claimed = _claim(media, token, owner.generation)
@@ -269,7 +381,12 @@ def acquire(media, override=False):
             if owner.state == 'acquiring':
                 _prepare(media, owner, episode, stage)
             _finish(owner, episode, stage)
-            _captions(owner, stage)
+            try:
+                _captions(owner, stage)
+            except Exception:
+                # Failed publication can be resumed without another transfer.
+                _queue_captions(owner)
+                raise
             return 'COMPLETE'
         except OwnershipHold as error:
             reason = error.reason
