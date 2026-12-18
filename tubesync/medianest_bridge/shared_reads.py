@@ -2,6 +2,7 @@
 
 import json
 import re
+from itertools import batched
 from pathlib import PurePosixPath
 
 from django.db.models import Count, Q
@@ -11,8 +12,13 @@ from sync.choices import YouTube_SourceType
 from sync.models import Media
 
 from . import policy, publication
-from .legacy_inventory import check_legacy, inventory_ready, pending_candidates
-from .models import UploadOccurrence
+from .legacy_inventory import (
+    check_legacy,
+    inventory_ready,
+    legacy_references,
+    pending_candidates,
+)
+from .models import ManagedUpload, UploadOccurrence
 from .ownership import OwnershipHold, eligible, is_managed_source
 from .videolist import VIDEO_ID_PATTERN
 
@@ -91,7 +97,9 @@ def _creator_fields(pks):
 def _verified_file(owner):
     try:
         path = owner.relative_path
-        if not _safe_path(path) or not owner.size_bytes:
+        if not all((owner.creator_id, owner.policy_version, owner.size_bytes)):
+            return False
+        if not _safe_path(path):
             return False
         expected = owner.manifest['files'][path]
         return expected['size'] == owner.size_bytes and publication.matches(
@@ -99,6 +107,72 @@ def _verified_file(owner):
         )
     except (OSError, OwnershipHold, KeyError, TypeError, RuntimeError):
         return False
+
+
+def managed_size_bytes(source=None):
+    """Count verified videos once. Retained files count only dataset-wide."""
+    if not inventory_ready():
+        return None
+    owners = ManagedUpload.objects.filter(dataset='default').exclude(state='removed')
+    if source is not None:
+        owners = owners.filter(
+            occurrences__source_uuid=source.pk,
+            occurrences__attached=True,
+        ).distinct()
+    owners = owners.filter(
+        Q(state__in=('complete', 'staged', 'missing', 'deleting'))
+        | Q(size_bytes__isnull=False)
+    ).only(
+        'state',
+        'size_bytes',
+        'manifest',
+        'relative_path',
+        'creator_id',
+        'policy_version',
+    )
+    total = 0
+    for owner in owners.iterator(chunk_size=500):
+        if owner.state != 'complete' or not _verified_file(owner):
+            return None
+        total += owner.size_bytes
+    return total
+
+
+def referenced_size_bytes(source):
+    """Include read-only legacy references, even without a local download."""
+    total = managed_size_bytes(source)
+    if total is None:
+        return None
+    bindings = UploadOccurrence.objects.filter(source_uuid=source.pk)
+    unbound = (
+        Media.objects.filter(source=source)
+        .exclude(pk__in=bindings.values('media_uuid'))
+        .only(
+            'key',
+            'source',
+            'downloaded',
+            'media_file',
+            'skip',
+            'manual_skip',
+            'published',
+        )
+    )
+    for batch in batched(unbound.iterator(chunk_size=500), 500):
+        required, keys = set(), set()
+        for media in batch:
+            media.source = source
+            if media.downloaded or media.media_file:
+                required.add(media.key)
+            elif eligible(media) and VIDEO_ID_PATTERN.fullmatch(media.key):
+                keys.add(media.key)
+        references = legacy_references(keys | required)
+        if references is None or not required.issubset(references):
+            return None
+        for evidence in references.values():
+            if not _safe_path(evidence.paths[0]):
+                return None
+            total += evidence.size_bytes
+    return total
 
 
 def _owned(media, binding, creator, ready):
@@ -136,11 +210,7 @@ def _owned(media, binding, creator, ready):
     if owner.state == 'complete':
         if not ready:
             return _state(media, 'held', 'MOUNT_UNVERIFIED', binding=binding)
-        if (
-            not owner.creator_id
-            or not owner.policy_version
-            or not _verified_file(owner)
-        ):
+        if not _verified_file(owner):
             return _state(media, 'missing', 'FILE_MISSING', binding=binding)
         outcome = 'new' if initiating else 'reused'
         if not binding.attached:

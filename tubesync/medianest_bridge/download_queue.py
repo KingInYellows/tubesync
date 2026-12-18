@@ -3,7 +3,7 @@ from collections import defaultdict
 from itertools import batched, chain
 from uuid import UUID
 
-from django.db.models import OuterRef, Subquery, Sum, TextField, Value
+from django.db.models import OuterRef, Subquery, TextField, Value
 from django.db.models.fields.json import KT
 from django.db.models.functions import Cast
 from django.utils import timezone
@@ -15,7 +15,7 @@ from sync.models import Media, Source
 from sync.tasks import get_running_tasks
 
 from . import policy, shared_reads
-from .legacy_inventory import inventory_ready, pending_candidates
+from .legacy_inventory import pending_candidates
 from .models import ManagedUpload
 from .ownership import is_managed_source
 from .mapping import _iso, _task_has_override
@@ -116,13 +116,7 @@ def download_queue_snapshot():
                 'pk', 'source_type', 'key', 'name', 'directory',
             ) if is_managed_source(source)
         }
-        uploads = ManagedUpload.objects.filter(dataset='default')
-        size = None
-        if inventory_ready() and not uploads.filter(state='deleting').exists():
-            size = uploads.filter(state='complete').aggregate(
-                total=Sum('size_bytes'),
-            )['total'] or 0
-        totals['physicalSizeBytes'] = size
+        totals['physicalSizeBytes'] = shared_reads.managed_size_bytes()
     for (
         media_id, source_id, title, key, downloaded, skip, manual_skip,
         can_download, source_downloads, published, cap, state,

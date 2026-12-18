@@ -25,7 +25,6 @@ from sync.tasks import get_error_message, get_running_tasks, get_source_index_ta
 from sync.tvshow_nfo import resolve_show_title
 
 from . import policy, shared_reads
-from .models import ManagedUpload
 from .ownership import is_managed_source
 from .error_sanitize import sanitize_error_message
 from .failure_kind import classify as classify_failure
@@ -219,18 +218,13 @@ def source_size_bytes(source):
         walk, so thumbnails and NFO files are not counted. A download
         without a recorded size counts as 0.
     '''
+    if is_managed_source(source) and policy.protected():
+        # The shared dataset total lives on DownloadQueue. This source
+        # references videos which may also appear under other sources.
+        return shared_reads.referenced_size_bytes(source)
     total = Media.objects.filter(
         source=source, downloaded=True,
     ).aggregate(total=Sum('downloaded_filesize'))['total']
-    if is_managed_source(source) and policy.protected():
-        # Per-source referenced bytes, including shared files. Only the
-        # dataset total on DownloadQueue may be used for physical storage.
-        owners = ManagedUpload.objects.filter(
-            dataset='default', state='complete',
-            occurrences__source_uuid=source.pk, occurrences__attached=True,
-        ).distinct()
-        shared = owners.aggregate(total=Sum('size_bytes'))['total']
-        return int(total or 0) + int(shared or 0)
     return int(total or 0)
 
 

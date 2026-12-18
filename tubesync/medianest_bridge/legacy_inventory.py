@@ -197,9 +197,7 @@ def _index(db, root):
     for key, path, downloaded, size in _media_rows().iterator():
         if not VIDEO_ID_PATTERN.fullmatch(key):
             raise InventoryHold('LEGACY_INVENTORY_INCOMPLETE')
-        if not path or not downloaded:
-            _hold(db, {key})
-        elif Path(path).suffix.lower() not in VIDEO:
+        if not path or not downloaded or Path(path).suffix.lower() not in VIDEO:
             _hold(db, {key})
         else:
             db.execute('INSERT INTO media VALUES (?, ?, ?)', (path, key, size))
@@ -262,6 +260,11 @@ def _lookup(index, root, upload_id):
             'SELECT path, stamp FROM evidence WHERE upload=? LIMIT ?',
             (upload_id, MAX_REFERENCES + 1),
         ).fetchall()
+    current = _media_rows().filter(key=upload_id)[: MAX_REFERENCES + 1]
+    return _verify_references(root, upload_id, rows, current)
+
+
+def _verify_references(root, upload_id, rows, current):
     if len(rows) > MAX_REFERENCES:
         raise InventoryHold('LEGACY_TOO_MANY_REFERENCES')
     references = {}
@@ -277,7 +280,6 @@ def _lookup(index, root, upload_id):
 
     # Even if an incompatible writer unexpectedly left a DB receipt after
     # the drain, never take an empty inventory result as permission.
-    current = _media_rows().filter(key=upload_id)[: MAX_REFERENCES + 1]
     for i, (key, path, downloaded, size) in enumerate(current):
         if i >= MAX_REFERENCES:
             raise InventoryHold('LEGACY_TOO_MANY_REFERENCES')
@@ -326,6 +328,49 @@ def check_legacy(*, upload_id, dataset='default'):
         return LegacyEvidence('held', str(error))
     except (OSError, ValueError, RuntimeError, TypeError, DatabaseError, sqlite3.Error):
         return LegacyEvidence('held', 'LEGACY_INVENTORY_UNAVAILABLE')
+
+
+def legacy_references(keys, *, dataset='default'):
+    """Display only. Verify one bounded page of legacy candidates in bulk.
+
+    Any ambiguous, missing or stale evidence makes the total unknown.
+    Writers must continue to use check_legacy immediately before a claim.
+    """
+    if not keys:
+        return {}
+    try:
+        index, receipt = _receipt(dataset)
+        root = Path(settings.DOWNLOAD_ROOT).absolute()
+        markers = ','.join('?' for _ in keys)
+        files = {}
+        with closing(sqlite3.connect(f'{index.as_uri()}?mode=ro', uri=True)) as db:
+            if db.execute(
+                f'SELECT 1 FROM held WHERE upload IN ({markers}) LIMIT 1', tuple(keys)
+            ).fetchone():
+                return None
+            for key, path, stamp in db.execute(
+                f'SELECT upload, path, stamp FROM evidence WHERE upload IN ({markers})',
+                tuple(keys),
+            ):
+                if key in files:
+                    return None
+                files[key] = (path, stamp)
+
+        current = {}
+        for row in _media_rows().filter(key__in=keys).iterator():
+            rows = current.setdefault(row[0], [])
+            if len(rows) >= MAX_REFERENCES or row[0] not in files:
+                return None
+            rows.append(row)
+        verified = {
+            key: _verify_references(root, key, [file], current.get(key, ()))
+            for key, file in files.items()
+        }
+        if _receipt(dataset)[1] == receipt:
+            return verified
+    except (OSError, ValueError, RuntimeError, TypeError, DatabaseError, sqlite3.Error):
+        pass
+    return None
 
 
 def pending_candidates(keys, *, dataset='default'):

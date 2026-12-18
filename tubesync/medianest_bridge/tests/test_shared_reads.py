@@ -166,6 +166,20 @@ class SharedReadTests(BridgeTestCase):
         self.assertEqual(missing['outcome'], 'missing')
         self.assertFalse(missing['complete'])
         self.assertIsNone(missing['relativePath'])
+        self.assertIsNone(self.get(source_url(first.source_id))['sizeBytes'])
+        self.assertIsNone(self.get(API + '/download-queue')['physicalSizeBytes'])
+
+    def test_changed_video_invalidates_totals_even_with_other_verified_files(self):
+        first = self.item()
+        video = self.complete(attach(first))
+        self.complete(attach(self.item(key=UPLOAD.lower())))
+        self.assertEqual(self.get(API + '/download-queue')['physicalSizeBytes'], 18)
+        replacement = video.with_suffix('.part')
+        replacement.write_bytes(b'different')
+        replacement.replace(video)
+        self.assertEqual(self.read(first)['singleCopy']['reason'], 'FILE_MISSING')
+        self.assertIsNone(self.get(source_url(first.source_id))['sizeBytes'])
+        self.assertIsNone(self.get(API + '/download-queue')['physicalSizeBytes'])
 
     def test_queue_coalesces_pending_and_active_without_merging_case(self):
         a, b = self.item(), self.item(direct=True)
@@ -192,10 +206,44 @@ class SharedReadTests(BridgeTestCase):
         self.assertEqual(self.control(item, 'retry').json()['code'], 'MEDIA_DOWNLOADED')
         self.assertEqual(self.get(API + '/download-queue')['sources'], [])
         self.assertEqual(self.get(API + '/download-queue')['physicalSizeBytes'], 0)
+        self.assertEqual(self.get(source_url(item.source_id))['sizeBytes'], 6)
         (self.root / 'video').rename(self.root / 'unmounted')
+        self.assertIsNone(self.get(source_url(item.source_id))['sizeBytes'])
+        self.assertIsNone(self.get(API + '/download-queue')['physicalSizeBytes'])
         self.assertFalse(self.get(API + '/capabilities')['singleCopyWrites'])
         self.assertEqual(self.read(item)['singleCopy']['outcome'], 'held')
         self.assertFalse(ManagedUpload.objects.exists())
+
+    def test_second_source_references_verified_legacy_bytes_without_adoption(self):
+        original, second = self.item(), self.item(direct=True)
+        video = self.root / 'video' / f'Concert [{UPLOAD}].mkv'
+        video.write_bytes(b'legacy')
+        Media.objects.filter(pk=original.pk).update(
+            downloaded=True,
+            media_file=str(video.relative_to(self.root)),
+            downloaded_filesize=6,
+        )
+        build_inventory(drained=True)
+        self.assertEqual(self.read(second)['singleCopy']['outcome'], 'legacy')
+        for item in (original, second):
+            self.assertEqual(self.get(source_url(item.source_id))['sizeBytes'], 6)
+        self.assertEqual(self.get(API + '/download-queue')['physicalSizeBytes'], 0)
+        video.write_bytes(b'changed')
+        for item in (original, second):
+            self.assertIsNone(self.get(source_url(item.source_id))['sizeBytes'])
+        self.assertFalse(ManagedUpload.objects.exists())
+
+    def test_ambiguous_legacy_reference_has_no_asserted_size(self):
+        media = self.item()
+        for name in ('Clip', 'Copy'):
+            path = self.root / 'video' / f'{name} [{UPLOAD}].mkv'
+            path.write_bytes(b'legacy')
+            path.with_suffix('.nfo').write_text(
+                f'<episodedetails><id>{UPLOAD}</id></episodedetails>'
+            )
+        build_inventory(drained=True)
+        self.assertEqual(self.read(media)['singleCopy']['outcome'], 'held')
+        self.assertIsNone(self.get(source_url(media.source_id))['sizeBytes'])
 
     def test_skip_retry_pause_resume_affect_only_one_occurrence(self):
         a, b = self.item(), self.item(direct=True)
