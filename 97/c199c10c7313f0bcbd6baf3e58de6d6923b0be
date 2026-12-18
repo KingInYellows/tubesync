@@ -1,0 +1,21 @@
+tubesync/medianest_bridge/captions.py
+  s_b249865474ed1a::t_606a15ad72d5a9 21-29,37,108,118
+tubesync/medianest_bridge/tests/test_captions.py
+  s_b249865474ed1a::t_117b02a53fbdd5 34-60,70,80-81
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "97c199c10c7313f0bcbd6baf3e58de6d6923b0be",
+  "prompts": {},
+  "sessions": {
+    "s_b249865474ed1a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b3d-3512-7352-8655-d563bfc2e1d3",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
