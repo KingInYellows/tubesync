@@ -40,8 +40,8 @@ this code cannot attest deployed worker behavior.
    be deduplicated by the serialized bridge journal. Re-enable normal dispatch
    only after checking queued targets against current authoritative state.
 
-Exercise the disposable implementation with
-`python manage.py test medianest_bridge.tests.test_migration_barrier`.
+Use the [isolated Django runner](../../../scripts/migration_lab/README.md)
+to exercise both the barrier and its bridge contract.
 
 ## Lost prepare replies
 
@@ -53,9 +53,20 @@ original plan, exact target epoch and source evidence available.
 | prepared | pending | Next step |
 | --- | --- | --- |
 | false | false | No confirmed prepare or open intent. Skip undo for this item. A rejected preflight reaches this state only after confirmed fence release. |
-| false | true | An intent has no receipt. Resume the original prepare explicitly under a valid grant before starting undo. The scope stays fenced while a lease exists. |
+| false | true | A prepare intent has no receipt. Resume it under a valid forward grant or request separately authorized lockUndo on this exact scope. A lone pending prepare cannot stage. |
 | true | false | Prepare was acknowledged. Continue from the coordinator journal or start separately approved undo. |
 
 A receipt confirms a past step only. Before advancing after a lost verification
 reply, replay the verification under the same scope and compare the observed
 result with the receipt. An expired lease needs an explicitly renewed grant.
+
+If the original window expired, a separately approved undo may supply a later
+expiry for the identical scope. The prepare lookup answers only the historical
+prepare question. Use the reverse journal to check whether undo is already
+complete. Never retry a forward step after reversal starts.
+
+Both release actions repeat the storage verification under the current lease.
+A durable check binds the proof digest to the token before dropping the fence.
+After a lost release response the bridge can recognize a completed drop without
+taking a new lease over intervening work. A different token, unverified proof
+or conflicting generation stops the operation.
