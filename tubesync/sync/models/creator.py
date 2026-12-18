@@ -37,7 +37,7 @@ class CreatorEpisode(models.Model):
     relative_path = models.TextField()
 
     class Meta:
-        constraints = [
+        constraints = (
             models.UniqueConstraint(
                 fields=['show', 'aired', 'day_index'], name='creator_episode_day'
             ),
@@ -45,7 +45,7 @@ class CreatorEpisode(models.Model):
                 condition=models.Q(day_index__range=(1, 9999)),
                 name='creator_episode_range',
             ),
-        ]
+        )
 
     @property
     def nfo_path(self):
