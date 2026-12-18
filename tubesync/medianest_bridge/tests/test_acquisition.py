@@ -1,0 +1,229 @@
+"""Real SQLite, legacy inventory and publication. Only the provider is fake."""
+
+import errno
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from uuid import uuid4
+
+from huey import MemoryHuey
+
+from sync.models import CreatorEpisode, Media
+from .. import acquisition, publication
+from ..legacy_inventory import build_inventory
+from ..models import HouseholdPolicy, ManagedUpload
+from ..ownership import attach, detach, reference_count
+from ..policy import update_policy
+from ..transfer import Timeline
+from .base import BridgeTransactionTestCase
+from .test_ownership import UPLOAD, occurrence
+
+
+def item(key=UPLOAD, **kwargs):
+    media = occurrence(key, **kwargs)
+    media.metadata = json.dumps(
+        dict(
+            id=key,
+            channel_id='UC' + 'A' * 22,
+            channel='Creator',
+            title='Concert',
+            upload_date='20260102',
+        )
+    )
+    Media.objects.filter(pk=media.pk).update(metadata=media.metadata)
+    return media
+
+
+class AcquisitionTests(BridgeTransactionTestCase):
+    def setUp(self):
+        super().setUp()
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.downloads = self.root / 'downloads'
+        (self.downloads / 'video').mkdir(parents=True)
+        self.enterContext(
+            self.settings(
+                CONFIG_BASE_DIR=self.root,
+                DOWNLOAD_ROOT=self.downloads,
+                SOURCE_DOWNLOAD_DIRECTORY_PREFIX=True,
+                DOWNLOAD_VIDEO_DIR='video',
+            )
+        )
+        self.enterContext(
+            patch(
+                'medianest_bridge.legacy_inventory.get_queue', return_value=MemoryHuey()
+            )
+        )
+        build_inventory(drained=True)
+        self.enable_bridge(MEDIANEST_BRIDGE_READ_ONLY='false')
+        self.enterContext(patch.dict(os.environ, MEDIANEST_SINGLE_COPY='enabled'))
+        HouseholdPolicy.objects.create(protected=True)
+        self.transfers = []
+        self.transfer = self.enterContext(
+            patch.object(acquisition, 'transfer', side_effect=self.write)
+        )
+
+    def write(self, media, owner, target):
+        self.transfers.append((media.key, owner.policy_version))
+        target.write_bytes(b'fixture')
+        return []
+
+    def final(self):
+        return list((self.downloads / 'video').rglob('*.mkv'))
+
+    def test_three_memberships_and_distinct_case(self):
+        for media in [item(), item(direct=True), item()]:
+            self.assertEqual(acquisition.acquire(media), 'COMPLETE')
+        self.assertEqual(reference_count(ManagedUpload.objects.get()), 3)
+        self.assertEqual(len(self.final()), 1)
+        self.assertEqual(self.transfers, [(UPLOAD, 1)])
+        self.assertEqual(acquisition.acquire(item(UPLOAD.swapcase())), 'COMPLETE')
+        self.assertEqual(len(self.final()), 2)
+        self.assertEqual(CreatorEpisode.objects.count(), 2)
+
+    def test_join_while_transferring_and_withdraw_first(self):
+        a, b = item(), item(direct=True)
+
+        def concurrent(media, owner, target):
+            self.assertEqual(acquisition.acquire(b), 'JOINING')
+            detach(a.pk)
+            update_policy(1, False)
+            return self.write(media, owner, target)
+
+        self.transfer.side_effect = concurrent
+        self.assertEqual(acquisition.acquire(a), 'COMPLETE')
+        self.assertEqual(self.transfers, [(UPLOAD, 1)])
+        self.assertEqual(reference_count(ManagedUpload.objects.get()), 1)
+        self.assertEqual(len(self.final()), 1)
+
+    def test_restart_after_transfer(self):
+        a = item()
+        with patch.object(publication, 'stage_bundle', side_effect=OSError):
+            with self.assertRaises(OSError):
+                acquisition.acquire(a)
+        self.assertFalse(self.final())
+        self.assertEqual(acquisition.acquire(a), 'COMPLETE')
+        self.assertEqual(len(self.transfers), 1)
+
+    def test_restart_after_placement_before_commit(self):
+        a = item()
+        publish = publication.publish
+
+        def fail(*args):
+            publish(*args)
+            raise RuntimeError('simulated commit interruption')
+
+        with patch.object(publication, 'publish', side_effect=fail):
+            with self.assertRaises(RuntimeError):
+                acquisition.acquire(a)
+        inode = self.final()[0].stat().st_ino
+        self.assertEqual(ManagedUpload.objects.get().state, 'staged')
+        self.assertEqual(acquisition.acquire(a), 'COMPLETE')
+        self.assertEqual(len(self.transfers), 1)
+        self.assertEqual(self.final()[0].stat().st_ino, inode)
+
+    def test_reject_stale_worker(self):
+        a = item()
+
+        def stale(media, owner, target):
+            ManagedUpload.objects.filter(pk=owner.pk).update(claim_token=uuid4())
+            return self.write(media, owner, target)
+
+        self.transfer.side_effect = stale
+        self.assertEqual(acquisition.acquire(a), 'STALE_WORKER')
+        self.assertFalse(self.final())
+        self.assertTrue(ManagedUpload.objects.get().claim_token)
+
+    def test_no_space_and_paused_rollback_never_fall_back(self):
+        a = item()
+        self.transfer.side_effect = OSError(errno.ENOSPC, 'full')
+        with self.assertRaises(OSError):
+            acquisition.acquire(a)
+        self.assertEqual(ManagedUpload.objects.get().reason, 'STORAGE_FULL')
+        with patch.dict(os.environ, MEDIANEST_SINGLE_COPY='off'):
+            self.assertTrue(acquisition.intercept(a))
+            self.assertEqual(acquisition.acquire(a), 'WRITER_PAUSED')
+        self.downloads.rename(self.root / 'unmounted')
+        self.assertEqual(acquisition.acquire(a), 'WRITER_PAUSED')
+        self.transfer.assert_called_once()
+
+    def test_late_captions_no_recut_or_video_retry(self):
+        a = item(write_subtitles=False)
+        acquisition.acquire(a)
+        b = item(write_subtitles=True, sub_langs='en,fr')
+        with patch.object(
+            acquisition.captions, 'fetch_track', side_effect=[b'WEBVTT', ValueError]
+        ) as fetch:
+            acquisition.acquire(b)
+            acquisition.acquire(a)
+            self.assertEqual(fetch.call_count, 2)
+        owner = ManagedUpload.objects.get()
+        self.assertEqual(owner.state, 'complete')
+        self.assertEqual([s['state'] for s in owner.sidecars], ['ready', 'failed'])
+        self.assertEqual(len(owner.manifest['files']), 3)
+        self.assertEqual(len(self.transfers), 1)
+
+    def test_cut_receipt_checks_actual_duration(self):
+        owner = attach(item())
+        owner.sponsor_block = True
+        owner.sponsor_block_categories = ['sponsor']
+        hook = Timeline(owner)
+        hook(
+            dict(
+                postprocessor='ModifyChapters',
+                status='started',
+                info_dict={'duration': 20},
+            )
+        )
+        event = dict(
+            postprocessor='ModifyChapters',
+            status='finished',
+            info_dict={
+                'duration': 18,
+                'sponsorblock_chapters': [
+                    dict(category='sponsor', start_time=1, end_time=4)
+                ],
+            },
+        )
+        hook(event)
+        self.assertIsNone(hook.cuts)
+        event['info_dict']['duration'] = 17
+        hook(event)
+        self.assertEqual(hook.cuts, [[1000, 4000]])
+
+    def test_expired_lease_before_network_and_mid_publication(self):
+        from datetime import timedelta
+        from django.utils import timezone
+
+        a = item()
+        owner = attach(a)
+        owner.claim_token = uuid4()
+        owner.lease_until = timezone.now() - timedelta(minutes=1)
+        owner.state = 'acquiring'
+        owner.save()
+        place = publication.place
+
+        def interrupt(path, relative, stamp):
+            place(path, relative, stamp)
+            raise RuntimeError('simulated worker exit')
+
+        with patch.object(publication, 'place', side_effect=interrupt):
+            with self.assertRaises(RuntimeError):
+                acquisition.acquire(a)
+        self.assertEqual(len(self.final()), 0)
+        self.assertEqual(acquisition.acquire(a), 'COMPLETE')
+        self.assertEqual(len(self.transfers), 1)
+
+    def test_losing_last_source_or_replacing_mount_blocks_publication(self):
+        a = item()
+
+        def cancel(media, owner, target):
+            detach(media.pk)
+            return self.write(media, owner, target)
+
+        self.transfer.side_effect = cancel
+        self.assertEqual(acquisition.acquire(a), 'NO_ELIGIBLE_SOURCE')
+        self.assertFalse(self.final())
+        self.assertEqual(acquisition.acquire(item()), 'COMPLETE')
+        self.assertEqual(len(self.transfers), 1)

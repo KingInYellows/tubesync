@@ -357,7 +357,7 @@ def download_media(
     info_json, sponsor_categories=None,
     embed_thumbnail=False, embed_metadata=False,
     skip_sponsors=True, write_subtitles=False,
-    auto_subtitles=False, sub_langs='en'
+    auto_subtitles=False, sub_langs='en', *, timeline_hook=None
 ):
     '''
         Downloads a YouTube URL to a file on disk.
@@ -488,6 +488,8 @@ def download_media(
         'temp': str(temp_dir_path),
     })
 
+    if timeline_hook is not None:
+        ytopts['postprocessor_hooks'].append(timeline_hook)
     postprocessor_hook_func = postprocessor_hook.get('function', None)
     if postprocessor_hook_func:
         ytopts['postprocessor_hooks'].append(postprocessor_hook_func)
