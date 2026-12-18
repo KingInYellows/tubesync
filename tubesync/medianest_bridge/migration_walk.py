@@ -132,8 +132,8 @@ def _shared_extents(fd):
     flags = [struct.unpack_from('=I', data, 32 + 56 * i + 40)[0] for i in range(count)]
     if any(value & 0x2000 for value in flags):
         return True
-    if flags and flags[-1] & 1 and not any(value & 6 for value in flags):
-        return False
+    # Delayed allocation can finish between pages with no generation
+    # change. A negative flag never proves independent physical storage.
     return None
 
 
