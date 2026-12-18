@@ -204,6 +204,47 @@ class ProtectedBridge(BridgeTransactionTestCase):
         second.refresh_from_db()
         self.assertTrue(second.manual_skip)
 
+    def test_concurrent_same_key_adds_commit_a_single_membership(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        from django.db import connections
+
+        from sync.models import Media
+
+        from .. import videolist
+        from ..models import SharedVideoAdd
+        from .test_videolists import make_videolist
+
+        self.activate()
+        self.enterContext(patch('common.models.TaskHistory.schedule'))
+        source = make_videolist()
+        barrier = Barrier(2)
+
+        def submit():
+            try:
+                barrier.wait(timeout=20)
+                media, _ = videolist.add_video(
+                    source, 'dQw4w9WgXcQ', idempotency_key='shared'
+                )
+                return media.pk
+            finally:
+                connections.close_all()
+
+        with (
+            patch.object(videolist, '_schedule_fetches') as fetch,
+            patch.object(videolist, '_schedule_metadata'),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            requests = [pool.submit(submit) for _ in range(2)]
+            received = {request.result() for request in requests}
+        media = Media.objects.get()
+        receipt = SharedVideoAdd.objects.get()
+        self.assertEqual(received, {media.pk})
+        self.assertEqual(receipt.media_uuid, media.pk)
+        self.assertTrue(receipt.scheduled)
+        fetch.assert_called_once()
+
     def test_failed_enqueue_replays_only_original_media(self):
         from sync.models import Media
 
