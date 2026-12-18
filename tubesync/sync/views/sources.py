@@ -330,6 +330,12 @@ class DeleteSourceView(DeleteView, FormMixin):
         source = self.get_object()
         delete_media_val = request.POST.get('delete_media', False)
         delete_media = delete_media_val is not False
+        from medianest_bridge import policy
+        if delete_media and policy.protected():
+            self.object = source
+            form = self.get_form()
+            form.add_error(None, _("Managed files are protected. Keep files to remove this source."))
+            return self.form_invalid(form)
         # fork delta (MED-657): the body moved to sync/source_delete.py so
         # the MediaNest bridge runs the same delete
         prepare_source_for_deletion(source, delete_files=delete_media)

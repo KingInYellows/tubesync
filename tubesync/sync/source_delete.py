@@ -60,6 +60,13 @@ def prepare_source_for_deletion(source, *, delete_files, keep_files=False, bridg
 
         Upstream's UI keeps its own behaviour (both False).
     '''
+    from medianest_bridge import policy
+
+    protected = policy.protected()
+    if protected:
+        # Never move a source tree, even for TubeSync's own UI. A
+        # source-level delete cannot prove ownership of individual files.
+        bridge, keep_files, delete_files = True, True, False
     if keep_files and delete_files:
         raise ValueError('keep_files and delete_files are mutually exclusive')
     if keep_files and not bridge:
@@ -115,7 +122,7 @@ def prepare_source_for_deletion(source, *, delete_files, keep_files=False, bridg
     if delete_media:
         mkdir_p(directory_path)
         (directory_path / '.to_be_removed').touch(exist_ok=True)
-    elif keep_files:
+    elif keep_files and not protected:
         (directory_path / '.to_be_removed').unlink(missing_ok=True)
     return media_source
 
