@@ -1,0 +1,31 @@
+tubesync/medianest_bridge/docs/migration-adoption.md
+  s_b249865474ed1a::t_3976b4bfd06ff5 47-51
+tubesync/medianest_bridge/migration_adoption.py
+  s_b249865474ed1a::t_54bc3fbab861a5 37,49,54-55,210,218,232,273,286,303,374-379,411-413
+tubesync/medianest_bridge/migration_bindings.py
+  s_b249865474ed1a::t_524881ed796940 160,167,196,199,206,221
+tubesync/medianest_bridge/migration_bridge.py
+  s_b249865474ed1a::t_b5e1ae5975d7e7 380-393
+tubesync/medianest_bridge/migration_storage.py
+  s_b249865474ed1a::t_29984e0985eb3c 98,100,110,147-148,202
+tubesync/medianest_bridge/tests/test_migration_adoption.py
+  s_b249865474ed1a::t_c88a146fba44b9 401-437
+tubesync/medianest_bridge/tests/test_migration_bridge.py
+  s_b249865474ed1a::t_9d213e19efa6ea 324,408-452
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "91f7d9739f64f75570a62ff725e7068c75787054",
+  "prompts": {},
+  "sessions": {
+    "s_b249865474ed1a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b3d-3512-7352-8655-d563bfc2e1d3",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
