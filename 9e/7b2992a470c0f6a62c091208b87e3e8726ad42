@@ -1,0 +1,25 @@
+tubesync/medianest_bridge/docs/legacy-inventory.md
+  s_73e22fe014e7a9::t_443835e2da1f38 1-51
+tubesync/medianest_bridge/legacy_inventory.py
+  s_73e22fe014e7a9::t_52f229c161894e 1-328
+tubesync/medianest_bridge/tests/test_legacy_inventory.py
+  s_73e22fe014e7a9::t_bcbea0fca06b8d 1-231
+tubesync/sync/management/commands/medianest_legacy_inventory.py
+  s_73e22fe014e7a9::t_b233900e169970 1-35
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9e7b2992a470c0f6a62c091208b87e3e8726ad42",
+  "prompts": {},
+  "sessions": {
+    "s_73e22fe014e7a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b1f-339e-7d11-b3e1-64355c44ec2e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
