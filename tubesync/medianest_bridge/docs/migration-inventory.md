@@ -62,3 +62,9 @@ Run `python manage.py test medianest_bridge.tests.test_migration_inventory`
 from the Django directory with disposable SQLite settings. The capability
 test exercises a real creator reservation when the provisional models exist,
 and checks the disabled state on the base branch.
+
+Read SQLite Huey queues only from a frozen, checkpointed offline copy.
+The normal worker connection initializes storage and can vacuum files, so
+the inventory opens those queue databases with SQLite immutable read-only
+mode. A nonempty WAL, rollback journal, missing store or changed stamp
+invalidates the snapshot. Never apply this mode to an active writer.

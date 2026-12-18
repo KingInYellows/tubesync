@@ -10,7 +10,7 @@ from uuid import uuid4
 from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
-from huey import MemoryHuey
+from huey import MemoryHuey, SqliteHuey
 
 from sync.choices import YouTube_SourceType
 from sync.models import Media, Source
@@ -184,6 +184,24 @@ class MigrationInventoryTests(TestCase):
             result['files'][0]['holds'], ['job-pending', 'removal-conflict']
         )
         self.assertTrue(result['removals'][0]['completed'])
+
+    def test_frozen_queue_read_does_not_create_wal_or_ignore_pending_writes(self):
+        path = self.home / 'isolated.db'
+        queue = SqliteHuey(filename=str(path))
+
+        @queue.task()
+        def queued():
+            self.fail('must never execute')
+
+        queue.enqueue(queued.s())
+        queue.storage.close()
+        with patch('medianest_bridge.migration_catalog.HUEY', queue):
+            before = path.read_bytes()
+            self.assertEqual(self.scan()['jobs'][0]['state'], 'queued')
+            self.assertEqual(path.read_bytes(), before)
+            self.assertFalse(Path(str(path) + '-shm').exists())
+            Path(str(path) + '-wal').write_bytes(b'pending')
+            self.assertEqual(self.scan()['errors'], ['queue-not-frozen'])
 
     def test_corrupt_queue_cannot_establish_absence(self):
         self.queue.storage.enqueue(b'unreadable-task')

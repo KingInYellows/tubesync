@@ -258,6 +258,10 @@ class MigrationService:
                         self.barrier.release(plan, upload, lease)
                         raise
                 elif action != 'lockUndo':
+                    if action == 'stage':
+                        evidence = self.inventory()
+                        require(evidence['dataset'] == self.target['dataset'])
+                        validate_prior(evidence, item)
                     proof = self.adapter.run(action, plan, item)
                 if action in ('verify', 'verifyUndo'):
                     generation = fingerprint([scope, action, proof])

@@ -1,6 +1,8 @@
 """Read only TubeSync catalog fields relevant to existing video migration."""
 
 import json
+import sqlite3
+from contextlib import closing
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,6 +12,7 @@ from django.apps import apps
 from django.db.models import F, Q
 from django_huey import get_queue
 from django_tasks_db.models import DBTaskResult
+from huey.storage import SqliteStorage
 from huey.contrib.djhuey import HUEY
 
 from common.models import TaskHistory
@@ -44,15 +47,46 @@ def _job(job_id, name, state, args):
     return dict(jobId=str(job_id), name=name, state=state, mediaId=media)
 
 
+def _messages(storage, state):
+    if not isinstance(storage, SqliteStorage):
+        reader = (
+            storage.enqueued_items if state == 'queued' else storage.scheduled_items
+        )
+        return reader(limit=4097)
+    # TubeSync's normal Huey connection may vacuum and create WAL/SHM files.
+    # Immutable reads are valid only for a drained, stable offline snapshot.
+    path = Path(storage.filename)
+
+    def stamp():
+        if path.resolve(strict=True) != path or any(
+            f.exists() and f.stat().st_size
+            for f in (Path(str(path) + suffix) for suffix in ('-wal', '-journal'))
+        ):
+            raise InventoryHold('queue-not-frozen')
+        info = path.stat()
+        return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns
+
+    start = stamp()
+    with closing(
+        sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)
+    ) as db:
+        sql = (
+            'SELECT data FROM task WHERE queue=? ORDER BY priority DESC,id LIMIT 4097'
+            if state == 'queued'
+            else 'SELECT data FROM schedule WHERE queue=? ORDER BY timestamp,id LIMIT 4097'
+        )
+        messages = [row[0] for row in db.execute(sql, (storage.name,))]
+    if start != stamp():
+        raise InventoryHold('queue-changed')
+    return messages
+
+
 def _jobs():
     # Avoid pending(), which silently drops undecodable tasks, and
     # is_revoked(), which can delete expired revocation markers.
     for queue in [HUEY, *(get_queue(name) for name in TaskQueue.values)]:
-        for state, reader in [
-            ('queued', queue.storage.enqueued_items),
-            ('scheduled', queue.storage.scheduled_items),
-        ]:
-            messages = reader(limit=4097)
+        for state in ('queued', 'scheduled'):
+            messages = _messages(queue.storage, state)
             if len(messages) > 4096:
                 raise InventoryHold('queue-limit')
             for msg in messages:
