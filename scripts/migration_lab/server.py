@@ -30,8 +30,12 @@ def approved(plan, item, expires, undo):
 urlpatterns = []
 
 
-def serve(root: Path):
-    from medianest_bridge.migration_adoption import Adoption
+def serve(root: Path, read_only=False):
+    adapter = None
+    if not read_only:
+        from medianest_bridge.migration_adoption import Adoption
+
+        adapter = Adoption(root / "library", root / "recovery", DATASET, probe)
 
     # Importing the pinned owner and reservation APIs is a prerequisite.
     from medianest_bridge.ownership import locked_upload
@@ -43,7 +47,7 @@ def serve(root: Path):
     token_file = root / ".lab-token"
     token_file.write_text(token)
     os.environ["MEDIANEST_BRIDGE_TOKEN_FILE"] = str(token_file)
-    os.environ["MEDIANEST_BRIDGE_READ_ONLY"] = "false"
+    os.environ["MEDIANEST_BRIDGE_READ_ONLY"] = "true" if read_only else "false"
     settings.ROOT_URLCONF = __name__
     target = dict(
         serverId="plex-test",
@@ -54,10 +58,10 @@ def serve(root: Path):
     service = MigrationService(
         root,
         target,
-        dict.fromkeys(FEATURES, True),
+        dict.fromkeys(FEATURES, True) | dict(migrationV1=not read_only),
         inventory_page,
         Barrier(root / "barrier.db"),
-        Adoption(root / "library", root / "recovery", DATASET, probe),
+        adapter,
         approved,
     )
     urlpatterns.append(

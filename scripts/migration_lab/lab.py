@@ -30,9 +30,9 @@ if __name__ == "__main__":
         (root / "mounts.json").write_text(json.dumps({".": [st.st_dev, st.st_ino]}))
     elif sys.argv[1:] == ["inventory"]:
         print(json.dumps(synthetic.inventory_page()))
-    elif sys.argv[1:] == ["serve"]:
+    elif sys.argv[1:] in (["serve"], ["inspect"]):
         from server import serve
 
-        serve(root)
+        serve(root, read_only=sys.argv[1] == "inspect")
     else:
         raise SystemExit("Use seed, inventory or serve")

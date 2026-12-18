@@ -68,11 +68,13 @@ def seed():
             directory=name,
             name=name,
             source_type=YouTube_SourceType.PLAYLIST
-            if i == 1
+            if i != 2
             else YouTube_SourceType.CHANNEL_ID,
-            key="PLsynthetic" if i == 1 else CREATOR,
+            key="PLsynthetic" + str(i) if i != 2 else CREATOR,
         )
-        for i, name in enumerate(["playlist", "channel"], 1)
+        for i, name in enumerate(
+            ["playlist", "channel", "solo", "variant-a", "variant-b"], 1
+        )
     ]
     Source.objects.bulk_create(sources)
     for src in sources:
@@ -91,9 +93,9 @@ def seed():
             (UPLOAD, 0, "playlist/one.mp4"),
             (UPLOAD, 1, "channel/one.mp4"),
             (CONTROL, 1, slot.relative_path),
-            (SINGLE, 1, "channel/single.mp4"),
-            (VARIANT, 0, "playlist/variant.mp4"),
-            (VARIANT, 1, "channel/variant.mp4"),
+            (SINGLE, 2, "solo/single.mp4"),
+            (VARIANT, 3, "variant-a/variant.mp4"),
+            (VARIANT, 4, "variant-b/variant.mp4"),
         ],
         11,
     ):
@@ -165,7 +167,7 @@ def inventory_page():
             settings.DOWNLOAD_ROOT,
             dataset=DATASET,
             expected_mounts=mounts,
-            bridge_sources={UUID(int=1), UUID(int=2)},
+            bridge_sources={UUID(int=n) for n in range(1, 6)},
             checkpoint=Path(checkpoint) / "inventory.db",
             probe=probe,
         )
