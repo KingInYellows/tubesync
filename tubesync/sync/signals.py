@@ -28,8 +28,6 @@ from .tvshow_nfo import _invalidate_show_title_cache
 @receiver(pre_save, sender=Source)
 def source_pre_save(sender, instance, **kwargs):
     args = ( str(instance.pk), )
-    # ruff: ignore[F841]
-    source = instance
     # Triggered before a source is saved, if the schedule has been updated recreate
     # its indexing task
     try:
