@@ -6,8 +6,8 @@ from lab_settings import *  # noqa: F403
 # need the application logger enabled, while the harness blocks network syslog.
 SOURCE_DOWNLOAD_DIRECTORY_PREFIX = True
 LOGGING = {
-    'version': 1,
-    'disable_existing_loggers': False,
-    'handlers': {'null': {'class': 'logging.NullHandler'}},
-    'root': {'handlers': ['null']},
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"null": {"class": "logging.NullHandler"}},
+    "root": {"handlers": ["null"]},
 }
