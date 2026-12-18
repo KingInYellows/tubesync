@@ -1,0 +1,19 @@
+.github/workflows/bridge-offline.yaml
+  s_73e22fe014e7a9::t_bf7f549c9adf20 30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "574ea68ac6b0a52eaabeff9f644b44d218a5a338",
+  "prompts": {},
+  "sessions": {
+    "s_73e22fe014e7a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b1f-339e-7d11-b3e1-64355c44ec2e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
