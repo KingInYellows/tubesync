@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 
 from sync.choices import TaskQueue, Val, YouTube_SourceType
@@ -74,23 +75,24 @@ def _reserve(media, owner):
     )
 
 
-def _claim(media, token, generation):
+def _claim(media, token, reservation):
+    """Called only while holding this owner's generation-specific worker.lock."""
     with locked_upload(media.key) as owner:
         if (
-            owner.generation != generation
+            owner.pk != reservation.pk
+            or owner.generation != reservation.generation
             or not owner.occurrences.filter(
-                pk=media.pk, attached=True, generation=generation
+                pk=media.pk, attached=True, generation=owner.generation
             ).exists()
         ):
             raise OwnershipHold('STALE_GENERATION')
         if owner.state in ('deleting', 'removed', 'missing'):
             raise OwnershipHold('OWNER_UNAVAILABLE')
-        if (
-            owner.claim_token
-            and owner.lease_until
-            and owner.lease_until > timezone.now()
-        ):
-            return None
+        # A retry can arrive before an interrupted worker's lease expires.
+        # The exclusive file lock rules out a live transfer. Retire any old
+        # token under the row lock, including when reservation now fails.
+        if owner.claim_token or owner.lease_until:
+            save_upload(owner, claim_token=None, lease_until=None)
         if not eligible_media(owner):
             raise OwnershipHold('NO_ELIGIBLE_SOURCE')
         try:
@@ -223,10 +225,11 @@ def _prepare(media, owner, episode, stage):
         save_upload(current, state='staged', manifest=manifest)
 
 
-def _finish(owner, episode, stage):
+def _finish(owner, episode, stage, on_published):
     with locked_upload(owner.upload_id) as current:
         media = _require_claim(current, owner.claim_token)
-        if current.state == 'staged':
+        publishing = current.state == 'staged'
+        if publishing:
             publication.publish(current, episode, stage)
         elif current.state != 'complete':
             raise OwnershipHold('STALE_WORKER')
@@ -237,6 +240,10 @@ def _finish(owner, episode, stage):
             size_bytes=size,
             sidecars=captions.plan(current.sidecars, media),
         )
+        # Notify only for the first committed publication. Subsequent caption
+        # work or a reuse of this generation must not rescan the library.
+        if publishing and on_published is not None:
+            transaction.on_commit(on_published, robust=True)
 
 
 def _queue_captions(owner):
@@ -367,12 +374,8 @@ def continue_captions(file_id, generation):
                 )
             ):
                 return
-            if (
-                owner.claim_token
-                and owner.lease_until
-                and owner.lease_until > timezone.now()
-            ):
-                raise OwnershipHold('WORKER_BUSY')
+            # As in _claim, the generation lock permits immediate takeover.
+            # Rotate the token before replaying any pending caption placement.
             media = eligible_media(owner)
             if not media:
                 return
@@ -402,7 +405,7 @@ def _release(upload_id, token, reason):
         )
 
 
-def acquire(media, override=False):
+def acquire(media, override=False, *, on_published=None):
     """Join before waiting. A second worker cannot publish an expired claim."""
     if not policy.writable() or not inventory_ready():
         return 'WRITER_PAUSED'
@@ -437,7 +440,7 @@ def acquire(media, override=False):
                 _queue_captions(owner)
             return 'JOINING'
         try:
-            claimed = _claim(media, token, owner.generation)
+            claimed = _claim(media, token, owner)
         except OwnershipHold as error:
             return error.reason
         if not claimed:
@@ -447,7 +450,7 @@ def acquire(media, override=False):
         try:
             if owner.state == 'acquiring':
                 _prepare(media, owner, episode, stage)
-            _finish(owner, episode, stage)
+            _finish(owner, episode, stage, on_published)
             try:
                 _captions(owner, stage)
             except Exception:
