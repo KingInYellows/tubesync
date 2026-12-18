@@ -153,6 +153,14 @@ class ProtectedBridge(BridgeTransactionTestCase):
             return response.json()
 
         original = run(steps[0])
+        assert_matches_schema(self, original, 'MediaItem')
+        state = original['singleCopy']
+        self.assertEqual(state['occurrenceId'], original['id'])
+        self.assertEqual(state['uploadId'], original['youtubeKey'])
+        self.assertIsNone(state['fileId'])
+        self.assertIsNone(state['generation'])
+        self.assertEqual(state['reason'], 'AWAITING_FILE_CLAIM')
+        self.assertFalse(state['complete'])
         self.assertEqual(run(steps[1])['id'], original['id'])
         conflict = self.add(source, steps[0]['key'], 'DQw4w9WgXcQ')
         self.assertEqual(conflict.status_code, 409)
