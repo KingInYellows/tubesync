@@ -375,7 +375,12 @@ class MetaView(BridgeView):
 class CapabilitiesView(BridgeView):
 
     def get(self, request, *args, **kwargs):
+        from . import policy, shared_reads
+
+        protected = policy.protected()
         body = {
+            'singleCopy': protected,
+            'singleCopyWrites': protected and shared_reads.writable(),
             'health': True,
             # T2: read endpoints. T3: validate/create/sync-now (both
             # channel and playlist go through the same SourceForm-based
@@ -395,7 +400,7 @@ class CapabilitiesView(BridgeView):
             # kept, and with files deleted plus DELETE /folders/{key}
             # (views_delete.py).
             'deleteSource': True,
-            'deleteSourceFiles': True,
+            'deleteSourceFiles': not protected,
             'syncSource': True,
             'readMedia': True,
             'readDownloadQueue': True,
