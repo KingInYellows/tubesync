@@ -1,0 +1,21 @@
+tubesync/medianest_bridge/tests/test_acquisition.py
+  s_73e22fe014e7a9::t_c9776bf83adeec 85-95
+tubesync/sync/views/media.py
+  s_73e22fe014e7a9::t_81a3d8110195f3 480-483
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "526dc15bf5f87803893b24eed2bf28657f18b747",
+  "prompts": {},
+  "sessions": {
+    "s_73e22fe014e7a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b1f-339e-7d11-b3e1-64355c44ec2e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
