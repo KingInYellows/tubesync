@@ -1,0 +1,21 @@
+tubesync/sync/creator_episode.py
+  s_73e22fe014e7a9::t_b386a135e27ecd 119,122-127
+tubesync/sync/tests/test_creator_episode.py
+  s_73e22fe014e7a9::t_d484ea0aca7d9f 88-103
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "074e74f1e5946496d55c703521e266def49d5594",
+  "prompts": {},
+  "sessions": {
+    "s_73e22fe014e7a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b1f-339e-7d11-b3e1-64355c44ec2e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
