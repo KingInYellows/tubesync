@@ -4,12 +4,15 @@ import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import patch
 from urllib.request import Request, urlopen
 
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import connections
 from django.test import LiveServerTestCase
 from huey import MemoryHuey
@@ -18,7 +21,6 @@ from sync.choices import YouTube_SourceType
 from sync.models import CreatorEpisode, Media, Source
 
 from .. import acquisition
-from ..legacy_inventory import build_inventory
 from ..models import HouseholdPolicy, ManagedUpload
 from ..ownership import reference_count
 from .base import BRIDGE_TOKEN, BridgeTestMixin
@@ -62,8 +64,16 @@ class SingleCopyHTTP(BridgeTestMixin, LiveServerTestCase):
             downloaded_filesize=8,
         )
         self.before = self.snapshot()
-        build_inventory(drained=True)
-        HouseholdPolicy.objects.create(protected=True)
+        with self.assertRaises(CommandError):
+            call_command('medianest_protect_dataset', '--writers-drained')
+        self.assertFalse(self.get('/capabilities')['singleCopyWrites'])
+        call_command(
+            'medianest_protect_dataset',
+            '--writers-drained',
+            '--compatible-readers',
+            stdout=StringIO(),
+        )
+        self.assertTrue(self.get('/capabilities')['singleCopyWrites'])
         self.requests = []
         self.transfer = self.enterContext(
             patch.object(acquisition, 'transfer', side_effect=self.write)
@@ -143,6 +153,12 @@ class SingleCopyHTTP(BridgeTestMixin, LiveServerTestCase):
             caps = self.get('/capabilities')
             self.assertTrue(caps['singleCopy'])
             self.assertFalse(caps['singleCopyWrites'])
+            self.assertTrue(HouseholdPolicy.objects.get().protected)
+            self.assertTrue(acquisition.intercept(self.sources[0]))
+            for pk in ids:
+                state = self.get(f'/sources/{pk}/media')['data'][0]['singleCopy']
+                self.assertTrue(state['complete'])
+                self.assertEqual(state['fileId'], states[0]['fileId'])
             self.assertEqual(
                 acquisition.acquire(item(UPLOAD.swapcase())), 'WRITER_PAUSED'
             )
