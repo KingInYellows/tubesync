@@ -1,6 +1,7 @@
 """Isolated test entry point. Run only with the provisional snapshot."""
 
 import os
+import json
 from pathlib import Path
 import sys
 
@@ -23,5 +24,9 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["seed"]:
         call_command("migrate", verbosity=0, interactive=False)
         synthetic.seed()
+        st = (root / "library").stat()
+        (root / "mounts.json").write_text(json.dumps({".": [st.st_dev, st.st_ino]}))
+    elif sys.argv[1:] == ["inventory"]:
+        print(json.dumps(synthetic.inventory_page()))
     else:
         raise SystemExit("Use seed")

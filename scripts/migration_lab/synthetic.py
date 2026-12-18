@@ -1,5 +1,6 @@
 """Generate a tiny silent, decodable fixture without a network or worker."""
 
+import hashlib
 import json
 import os
 from uuid import UUID
@@ -117,6 +118,8 @@ def seed():
             )
         )
     Media.objects.bulk_create(rows)
+    control = root / slot.relative_path
+    st = control.stat()
     owner = ManagedUpload.objects.create(
         dataset=DATASET,
         upload_id=CONTROL,
@@ -124,7 +127,18 @@ def seed():
         creator_id=CREATOR,
         relative_path=slot.relative_path,
         size_bytes=(root / slot.relative_path).stat().st_size,
-        state="available",
+        state="complete",
+        manifest={
+            "files": {
+                slot.relative_path: dict(
+                    dev=st.st_dev,
+                    ino=st.st_ino,
+                    mtime_ns=st.st_mtime_ns,
+                    size=st.st_size,
+                    sha256=hashlib.sha256(control.read_bytes()).hexdigest(),
+                )
+            }
+        },
     )
     UploadOccurrence.objects.create(
         media_uuid=rows[2].pk, source_uuid=sources[1].pk, upload=owner
@@ -136,3 +150,22 @@ def seed():
     (retired / "old [Retained_01].nfo").write_text(
         "<episodedetails><id>Retained_01</id></episodedetails>"
     )
+
+
+def inventory_page():
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+
+    from medianest_bridge.migration_inventory import inventory
+
+    base = settings.CONFIG_BASE_DIR
+    mounts = json.loads((base / "mounts.json").read_text())
+    with TemporaryDirectory(dir=base) as checkpoint:
+        return inventory(
+            settings.DOWNLOAD_ROOT,
+            dataset=DATASET,
+            expected_mounts=mounts,
+            bridge_sources={UUID(int=1), UUID(int=2)},
+            checkpoint=Path(checkpoint) / "inventory.db",
+            probe=probe,
+        )
