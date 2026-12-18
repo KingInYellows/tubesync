@@ -155,7 +155,7 @@ def _reserve_transfer(owner, stage, target):
         save_upload(current, manifest={'attempt': slot})
 
 
-def _prepare(media, owner, episode, stage):
+def _stage_video(media, owner, episode, stage):
     """Never infer successful postprocessing from a filename alone."""
     target = stage / Path(episode.relative_path).name
     marker = stage / 'transfer.json'
@@ -185,6 +185,38 @@ def _prepare(media, owner, episode, stage):
                 'cuts': cuts,
             },
         )
+    return cuts
+
+
+def _prepare(media, owner, episode, stage):
+    try:
+        cuts = _stage_video(media, owner, episode, stage)
+    except OwnershipHold as error:
+        if error.reason == 'INVALID_VIDEO':
+            # Only a definitive rejection invalidates a probe receipt. A
+            # timeout or interrupted probe retries the same attested video.
+            probe = stage / 'probe.json'
+            target = stage / Path(episode.relative_path).name
+            with locked_upload(owner.upload_id) as current:
+                _require_claim(current, owner.claim_token)
+                if (
+                    current.generation == owner.generation
+                    and current.state == 'acquiring'
+                    and not (stage / 'transfer.json').exists()
+                    and not probe.is_symlink()
+                    and probe.is_file()
+                ):
+                    data = json.loads(probe.read_text())
+                    if (
+                        data['token'] == str(owner.pk)
+                        and data['generation'] == owner.generation
+                        and publication.matches(target, data['video'])
+                    ):
+                        # The next paced attempt still has to pass every
+                        # scratch-file check before replacing the output.
+                        probe.unlink()
+                        publication.sync_directory(stage)
+        raise
     manifest = publication.stage_bundle(stage, episode, media, cuts)
     with locked_upload(media.key) as current:
         _require_claim(current, owner.claim_token)

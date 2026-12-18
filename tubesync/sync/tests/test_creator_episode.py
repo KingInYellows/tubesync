@@ -85,6 +85,22 @@ class CreatorEpisodeTests(TestCase):
                 self.assertEqual(previous.read_bytes(), b'preserved')
                 self.assertFalse(Source.objects.exists())
 
+    def test_prefix_changes_apply_only_to_new_creators(self):
+        original = reserve()
+        with self.settings(SOURCE_DOWNLOAD_DIRECTORY_PREFIX=False):
+            self.assertEqual(reserve().relative_path, original.relative_path)
+            sibling = reserve(UPLOAD.lower())
+            self.assertEqual(sibling.show_nfo_path, original.show_nfo_path)
+            self.assertTrue(
+                sibling.relative_path.startswith(original.show.directory + '/')
+            )
+            new = reserve('AbCdEf012_A', channel_id=OTHER)
+            self.assertEqual(new.show.directory, f'creator-{OTHER}')
+        with self.settings(DOWNLOAD_VIDEO_DIR='../invalid'):
+            self.assertEqual(reserve().relative_path, original.relative_path)
+            with self.assertRaisesRegex(EpisodeHold, 'INVALID_VIDEO_DIRECTORY'):
+                reserve('AbCdEf012_B', channel_id='UC' + 'B' * 22)
+
     def test_no_identity_from_labels_handles_or_playlist(self):
         for change in (
             {'channel_id': None, 'uploader_id': CHANNEL, **PLAYLIST},

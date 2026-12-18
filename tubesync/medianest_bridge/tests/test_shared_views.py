@@ -136,7 +136,11 @@ class ProtectedBridge(BridgeTransactionTestCase):
         for invalid in (None, ' ', 'x' * 256):
             self.assertEqual(self.add(source, invalid).status_code, 400)
         with patch.dict(os.environ, MEDIANEST_SINGLE_COPY='off'):
-            self.assertEqual(self.add(source, 'paused').status_code, 403)
+            paused = self.add(source, 'paused')
+            self.assertEqual(paused.status_code, 403)
+            self.assertEqual(paused.json()['code'], 'PROVIDER_READ_ONLY')
+            self.assertFalse(SharedVideoAdd.objects.exists())
+            fetch.assert_not_called()
         self.assertFalse(Media.objects.exists())
         steps = json.loads(
             (CONTRACT_DIR / 'single-copy.v1.10.json').read_text(encoding='utf-8')

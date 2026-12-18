@@ -6,8 +6,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from django.utils import timezone
 from huey import MemoryHuey
 
+from sync.choices import IndexSchedule
 from sync.models import Media
 
 from ..legacy_inventory import build_inventory
@@ -191,6 +193,150 @@ class SharedReadTests(BridgeTestCase):
         groups = self.get(API + '/download-queue')['sources']
         self.assertEqual(sum(g['waiting'] for g in groups), 1)
         self.assertEqual(sum(len(g['active']) for g in groups), 1)
+
+    def test_queue_alternate_links_survive_unlinked_primary_without_double_count(self):
+        # Only MediaNest knows which of these two source IDs it has linked.
+        first, other = sorted(
+            [self.item(), self.item(direct=True)], key=lambda item: item.source_id
+        )
+        ids = [str(first.source_id), str(other.source_id)]
+        Media.objects.bulk_create(
+            [
+                Media(
+                    source=item.source,
+                    key=UPLOAD.lower(),
+                    can_download=True,
+                    published=timezone.now(),
+                )
+                for item in (other, first)
+            ]
+        )
+        Media.objects.filter(pk=first.pk).update(title='First title')
+        Media.objects.filter(pk=other.pk).update(title=' Other title ')
+        result = self.get(API + '/download-queue')
+        self.assertEqual(
+            result['sources'],
+            [
+                {'sourceId': ids[0], 'waiting': 2, 'active': []},
+            ],
+        )
+        self.assertEqual(
+            result['sharedQueue'],
+            {
+                'waiting': [{'sourceIds': ids, 'count': 2}],
+                'active': [],
+            },
+        )
+
+        # The running job takes priority even if it sorts last. Its waiting
+        # alternate must have the linked occurrence's own ID and title.
+        make_download_task(other)
+        result = self.get(API + '/download-queue')
+        running = {'id': str(other.pk), 'title': 'Other title'}
+        self.assertEqual(
+            result['sources'],
+            [
+                {'sourceId': ids[0], 'waiting': 1, 'active': []},
+                {'sourceId': ids[1], 'waiting': 0, 'active': [running]},
+            ],
+        )
+        self.assertEqual(
+            result['sharedQueue'],
+            {
+                'waiting': [{'sourceIds': ids, 'count': 1}],
+                'active': [
+                    {
+                        'occurrences': [
+                            {'sourceId': ids[1], **running},
+                            {
+                                'sourceId': ids[0],
+                                'id': str(first.pk),
+                                'title': 'First title',
+                            },
+                        ]
+                    }
+                ],
+            },
+        )
+
+    def test_queue_excludes_native_and_ineligible_alternates_even_on_override(self):
+        @self.queue.task()
+        def download_media_file(media_id, override=False):
+            raise AssertionError('Reading a queue must not start work')
+
+        primary, manual = self.item(), self.item(download_media=False)
+        native = self.item(name='Native')
+        paused = self.item(index_schedule=IndexSchedule.NEVER)
+        skipped, complete, detached = self.item(), self.item(), self.item()
+        Media.objects.filter(pk=skipped.pk).update(manual_skip=True)
+        Media.objects.filter(pk=complete.pk).update(downloaded=True)
+        attach(primary)
+        attach(detached)
+        detach(detached.pk)
+        terminal = self.item()
+        now = timezone.now()
+        make_download_task(
+            terminal,
+            start_at=now - timezone.timedelta(minutes=1),
+            end_at=now,
+            failed_at=now,
+        )
+        for item in (manual, paused, skipped, complete, detached):
+            self.queue.enqueue(download_media_file.s(str(item.pk), override=True))
+        result = self.get(API + '/download-queue')
+        ids = sorted([str(primary.source_id), str(manual.source_id)])
+        self.assertEqual(
+            result['sharedQueue'],
+            {
+                'waiting': [{'sourceIds': ids, 'count': 1}],
+                'active': [],
+            },
+        )
+        self.assertCountEqual(
+            result['sources'],
+            [
+                {'sourceId': ids[0], 'waiting': 1, 'active': []},
+                {'sourceId': str(native.source_id), 'waiting': 1, 'active': []},
+            ],
+        )
+
+    def test_queue_active_keeps_attached_manual_pick_and_excludes_creator_conflict(
+        self,
+    ):
+        running = self.item()
+        manual = self.item(download_media=False)
+        conflict = self.item()
+        attach(running)
+        attach(manual, override=True)
+        owner = attach(conflict)
+        save_upload(owner, state='acquiring', creator_id=CREATOR)
+        Media.objects.filter(pk=conflict.pk).update(
+            metadata=json.dumps({'channel_id': CREATOR.lower(), 'id': conflict.key})
+        )
+        make_download_task(running)
+        result = self.get(API + '/download-queue')
+        active = result['sharedQueue']['active']
+        self.assertEqual(len(active), 1)
+        self.assertEqual(
+            [row['id'] for row in active[0]['occurrences']],
+            [str(running.pk), str(manual.pk)],
+        )
+        self.assertEqual(sum(group['waiting'] for group in result['sources']), 0)
+
+    def test_queue_omits_blocked_owners_even_with_a_stale_running_task(self):
+        a, b = self.item(), self.item(direct=True)
+        attach(a)
+        owner = attach(b)
+        make_download_task(a)
+        for state in ('held', 'failed', 'missing', 'complete', 'deleting'):
+            with self.subTest(state=state):
+                save_upload(owner, state=state)
+                result = self.get(API + '/download-queue')
+                self.assertEqual(result['sources'], [])
+                self.assertEqual(result['sharedQueue'], {'waiting': [], 'active': []})
+        self.policy.protected = False
+        self.policy.save()
+        self.assertNotIn('sharedQueue', self.get(API + '/download-queue'))
 
     def test_legacy_is_read_only_and_unavailable_storage_holds_claims(self):
         item = self.item()

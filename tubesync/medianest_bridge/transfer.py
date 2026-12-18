@@ -98,5 +98,7 @@ def verify_video(target):
         timeout=60,
         check=False,
     )
+    if probe.returncode < 0:
+        raise OwnershipHold('PROBE_INTERRUPTED')
     if probe.returncode or probe.stdout.strip() != b'video':
         raise OwnershipHold('INVALID_VIDEO')

@@ -170,6 +170,38 @@ class AcquisitionTests(BridgeTransactionTestCase):
         self.transfer.assert_called_once()
         self.assertEqual(self.final()[0].read_bytes(), b'provider result')
 
+    def test_rejected_probe_allows_a_fresh_paced_attempt(self):
+        from ..transfer import transfer
+
+        media = item()
+
+        def download(url, fmt, ext, path, *args, **kwargs):
+            Path(path).write_bytes(b'no video')
+            return 0
+
+        self.transfer.side_effect = transfer
+        with (
+            patch.object(Media, 'get_format_str', return_value='best'),
+            patch(
+                'medianest_bridge.transfer.download_media', side_effect=download
+            ) as provider,
+            patch('medianest_bridge.transfer.verify_video', side_effect=TimeoutError),
+            self.assertRaises(TimeoutError),
+        ):
+            acquisition.acquire(media)
+        with patch.object(
+            acquisition,
+            'verify_video',
+            side_effect=acquisition.OwnershipHold('INVALID_VIDEO'),
+        ):
+            self.assertEqual(acquisition.acquire(media), 'INVALID_VIDEO')
+        provider.assert_called_once()
+        self.transfer.assert_called_once()
+        self.assertFalse(self.final())
+        self.transfer.side_effect = self.write
+        self.assertEqual(acquisition.acquire(media), 'COMPLETE')
+        self.assertEqual(self.final()[0].read_bytes(), b'fixture')
+
     def test_restart_after_transfer(self):
         a = item()
         with (

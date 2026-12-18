@@ -1,26 +1,37 @@
-'''Read a snapshot of the download backlog without invoking the scheduler.'''
-from collections import defaultdict
+"""Read a snapshot of the download backlog without invoking the scheduler."""
+
+from collections import Counter, defaultdict
 from itertools import batched, chain
+from typing import NamedTuple
 from uuid import UUID
 
-from django.db.models import OuterRef, Subquery, TextField, Value
+from django.db.models import Case, Exists, F, OuterRef, Subquery, TextField, Value, When
 from django.db.models.fields.json import KT
 from django.db.models.functions import Cast
 from django.utils import timezone
 from django_huey import get_queue
 
 from common.models import TaskHistory
-from sync.choices import TaskQueue, Val
-from sync.models import Media, Source
+from sync.choices import TaskQueue, Val, YouTube_SourceType
+from sync.models import Media
 from sync.tasks import get_running_tasks
 
 from . import policy, shared_reads
 from .legacy_inventory import pending_candidates
-from .models import ManagedUpload
-from .ownership import is_managed_source
+from .models import ManagedUpload, UploadOccurrence
+from .ownership import eligible, is_managed_source
+from .videolist import VIDEO_ID_PATTERN
 from .mapping import _iso, _task_has_override
 
 DOWNLOAD_TASK = 'sync.tasks.download_media_file'
+PENDING_STATES = ('new', 'acquiring', 'staged')
+
+
+class _Occurrence(NamedTuple):
+    waiting: bool
+    source_id: UUID
+    media_id: UUID
+    title: str
 
 
 def _media_id(args):
@@ -44,19 +55,28 @@ def _waiting_jobs():
             continue
         media_id = _media_id(task.args)
         if media_id is not None and not queue.is_revoked(task, peek=True):
-            jobs[media_id] = jobs.get(media_id, False) or task.kwargs.get('override') is True
+            jobs[media_id] = (
+                jobs.get(media_id, False) or task.kwargs.get('override') is True
+            )
     return jobs
 
 
 def _terminal_failures(media_ids):
-    '''A newer attempt supersedes a failed attempt, including retries of the same task.'''
+    """A newer attempt supersedes a failed attempt, including retries of the same task."""
     failed = set()
-    attempts = TaskHistory.objects.filter(
-        name=DOWNLOAD_TASK, start_at__isnull=False,
-    ).annotate(media_id=Cast(KT('task_params__0__0'), TextField())).order_by('-start_at', '-pk')
+    attempts = (
+        TaskHistory.objects.filter(
+            name=DOWNLOAD_TASK,
+            start_at__isnull=False,
+        )
+        .annotate(media_id=Cast(KT('task_params__0__0'), TextField()))
+        .order_by('-start_at', '-pk')
+    )
     for batch in batched(media_ids, 500):
         remaining = {str(media_id): media_id for media_id in batch}
-        relevant = attempts.filter(media_id__in=remaining).values_list('media_id', 'start_at', 'failed_at')
+        relevant = attempts.filter(media_id__in=remaining).values_list(
+            'media_id', 'start_at', 'failed_at'
+        )
         for media_id, started_at, failed_at in relevant.iterator():
             candidate = remaining.pop(media_id, None)
             if candidate is not None and failed_at and failed_at >= started_at:
@@ -67,22 +87,56 @@ def _terminal_failures(media_ids):
 
 
 def _media_rows(task_media_ids, protected):
-    state = Value(None, output_field=TextField())
-    if protected:
-        state = Subquery(ManagedUpload.objects.filter(
-            dataset='default', upload_id=OuterRef('key'),
-        ).values('state')[:1])
-    rows = Media.objects.annotate(owner_state=state).values_list(
-        'pk', 'source_id', 'title', 'key', 'downloaded', 'skip', 'manual_skip',
-        'can_download', 'source__download_media', 'published', 'source__download_cap',
-        'owner_state',
+    rows = Media.objects.select_related('source').only(
+        'pk',
+        'title',
+        'key',
+        'downloaded',
+        'skip',
+        'manual_skip',
+        'can_download',
+        'published',
+        'media_file',
+        'source__source_type',
+        'source__key',
+        'source__name',
+        'source__directory',
+        'source__index_schedule',
+        'source__download_media',
+        'source__download_cap',
     )
-    eligible = rows.filter(
-        can_download=True, downloaded=False, skip=False, manual_skip=False,
+    if protected:
+        owners = ManagedUpload.objects.filter(
+            dataset='default',
+            upload_id=OuterRef('key'),
+        ).annotate(
+            status=Case(
+                When(reason__isnull=False, then=Value('held')),
+                default=F('state'),
+            )
+        )
+        bindings = UploadOccurrence.objects.filter(pk=OuterRef('pk'))
+        stale = bindings.exclude(
+            attached=True,
+            source_uuid=OuterRef('source_id'),
+            upload__dataset='default',
+            upload__upload_id=OuterRef('key'),
+            generation=F('upload__generation'),
+        )
+        rows = rows.annotate(
+            owner_state=Subquery(owners.values('status')[:1]),
+            stale_binding=Exists(stale),
+            owner_creator=Subquery(owners.values('creator_id')[:1]),
+        )
+    automatic = rows.filter(
+        can_download=True,
+        downloaded=False,
+        skip=False,
+        manual_skip=False,
         source__download_media=True,
     )
-    for row in eligible.iterator():
-        task_media_ids.discard(row[0])
+    for row in automatic.iterator():
+        task_media_ids.discard(row.pk)
         yield row
     # A queued or active job can outlive a change to the media's flags.
     # Keep each lookup within SQLite's parameter limit.
@@ -90,13 +144,63 @@ def _media_rows(task_media_ids, protected):
         yield from rows.filter(pk__in=batch).iterator()
 
 
+def _count_shared(groups, owners, expected, failed, sources):
+    # A conflicting creator is held for this occurrence only. Read identity
+    # metadata in bounded batches, and only for jobs that have a known owner.
+    for batch in batched(expected, 500):
+        creators = shared_reads._creator_fields(batch)
+        failed.update(pk for pk in batch if creators.get(pk) != expected[pk])
+
+    # TubeSync cannot know which sources have live MediaNest links. Count
+    # the first occurrence once and supply alternatives only for overlaps.
+    candidates = owners | pending_candidates(groups.keys() - owners)
+    buckets = Counter()
+    active = []
+    for key, group in groups.items():
+        if key not in candidates:
+            continue
+        # Media is unique per (source, key). Active transfers sort first,
+        # then source UUID keeps each waiting set in a deterministic bucket.
+        rows = sorted(row for row in group if row.media_id not in failed)
+        if not rows:
+            continue
+        waiting, primary, media_id, title = rows[0]
+        if waiting:
+            sources[primary]['waiting'] += 1
+            if len(rows) > 1:
+                buckets[tuple(str(row.source_id) for row in rows)] += 1
+        else:
+            sources[primary]['active'].append({'id': str(media_id), 'title': title})
+            if len(rows) > 1:
+                active.append(
+                    {
+                        'occurrences': [
+                            {'sourceId': str(source_id), 'id': str(pk), 'title': name}
+                            for _, source_id, pk, name in rows
+                        ]
+                    }
+                )
+    return {
+        'waiting': [
+            {'sourceIds': list(ids), 'count': count}
+            for ids, count in sorted(buckets.items())
+        ],
+        'active': active,
+    }
+
+
 def download_queue_snapshot():
     now = timezone.now()
     jobs = _waiting_jobs()
     running = {}
-    tasks = get_running_tasks(now).filter(name=DOWNLOAD_TASK).exclude(
-        verbose_name__startswith='[revoked] ',
-    ).only('task_params')
+    tasks = (
+        get_running_tasks(now)
+        .filter(name=DOWNLOAD_TASK)
+        .exclude(
+            verbose_name__startswith='[revoked] ',
+        )
+        .only('task_params')
+    )
     for task in tasks:
         media_id = _recorded_media_id(task.task_params)
         if media_id is not None:
@@ -104,77 +208,100 @@ def download_queue_snapshot():
 
     sources = defaultdict(lambda: {'waiting': 0, 'active': []})
     waiting = {}
-    managed = set()
-    pending_owners = set()
-    work = {}
-    active = set()
+    owners = set()
+    expected = {}
+    manual = set()
+    groups = defaultdict(list)
     totals = {}
     protected = policy.protected()
+    writable = protected and shared_reads.writable()
     if protected:
-        managed = {
-            source.pk for source in Source.objects.only(
-                'pk', 'source_type', 'key', 'name', 'directory',
-            ) if is_managed_source(source)
-        }
         totals['physicalSizeBytes'] = shared_reads.managed_size_bytes()
-    for (
-        media_id, source_id, title, key, downloaded, skip, manual_skip,
-        can_download, source_downloads, published, cap, state,
-    ) in _media_rows(jobs.keys() | running.keys(), protected):
-        if source_id in managed:
-            if state in ('complete', 'missing', 'deleting'):
-                continue
-            if state in ('failed', 'held') and (
-                media_id not in jobs and media_id not in running
+    if writable:
+        # A manual selection on an index-only source can join a transfer
+        # and finish its own task while the other source is still active.
+        manual = set(
+            UploadOccurrence.objects.filter(
+                upload__dataset='default',
+                upload__state__in=PENDING_STATES,
+                attached=True,
+                override=True,
+            ).values_list('pk', flat=True)
+        )
+    for row in _media_rows(jobs.keys() | running.keys() | manual, protected):
+        media_id, source_id = row.pk, row.source_id
+        title = (row.title or '').strip() or row.key
+        if protected and is_managed_source(row.source):
+            if (
+                not writable
+                or row.downloaded
+                or row.media_file
+                or row.stale_binding
+                or not VIDEO_ID_PATTERN.fullmatch(row.key)
+                or row.owner_state not in (None, 'removed', *PENDING_STATES)
             ):
                 continue
-            if state and state != 'removed':
-                pending_owners.add(key)
-            work[media_id] = key
-        if media_id in running and (not downloaded or running[media_id]):
-            if source_id in managed:
-                if key in active:
-                    continue
-                active.add(key)
-            sources[source_id]['active'].append({'id': str(media_id), 'title': (title or '').strip() or key})
+            override = running.get(media_id, jobs.get(media_id, False))
+            if not eligible(row, override or media_id in manual):
+                continue
+            if row.owner_state in PENDING_STATES:
+                owners.add(row.key)
+                if row.owner_creator:
+                    if (
+                        row.source.source_type == YouTube_SourceType.CHANNEL_ID
+                        and row.source.key != row.owner_creator
+                    ):
+                        continue
+                    expected[media_id] = (row.key, row.owner_creator)
+            queued = media_id not in running
+            groups[row.key].append(_Occurrence(queued, source_id, media_id, title))
+            if queued:
+                waiting[media_id] = None
+            continue
+        if media_id in running and (not row.downloaded or running[media_id]):
+            sources[source_id]['active'].append({'id': str(media_id), 'title': title})
             continue
         if jobs.get(media_id):
             waiting[media_id] = source_id
             continue
-        if downloaded or skip or manual_skip or not source_downloads:
+        if (
+            row.downloaded
+            or row.skip
+            or row.manual_skip
+            or not row.source.download_media
+        ):
             continue
         # The worker checks source/skip/cap when a job starts. can_download
         # is a prerequisite for automatic scheduling, not for an existing job.
-        if not can_download and media_id not in jobs:
+        if not row.can_download and media_id not in jobs:
             continue
-        if cap > 0 and published and published <= now - timezone.timedelta(seconds=cap):
+        cap = row.source.download_cap
+        if (
+            cap > 0
+            and row.published
+            and row.published <= now - timezone.timedelta(seconds=cap)
+        ):
             continue
         waiting[media_id] = source_id
 
     failed = _terminal_failures(waiting.keys() - jobs.keys())
-    # An active transfer wins over every waiting occurrence, independent
-    # of the order in which the database returned the source rows.
-    candidates = set()
-    if work and shared_reads.writable():
-        candidates = pending_candidates(set(work.values()) - pending_owners)
-        candidates.update(pending_owners)
-        candidates.difference_update(active)
     for media_id, source_id in waiting.items():
-        if media_id in failed:
-            continue
-        if media_id in work:
-            key = work[media_id]
-            if key not in candidates:
-                continue
-            candidates.remove(key)
-        sources[source_id]['waiting'] += 1
+        if source_id is not None and media_id not in failed:
+            sources[source_id]['waiting'] += 1
+    if protected:
+        totals['sharedQueue'] = _count_shared(groups, owners, expected, failed, sources)
 
     return {
         'checkedAt': _iso(now),
         **totals,
         'sources': [
-            {'sourceId': str(source_id), 'waiting': group['waiting'],
-             'active': sorted(group['active'], key=lambda item: (item['title'], item['id']))}
+            {
+                'sourceId': str(source_id),
+                'waiting': group['waiting'],
+                'active': sorted(
+                    group['active'], key=lambda item: (item['title'], item['id'])
+                ),
+            }
             for source_id, group in sorted(sources.items())
         ],
     }
