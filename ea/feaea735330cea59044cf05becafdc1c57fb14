@@ -1,0 +1,22 @@
+tubesync/medianest_bridge/ownership.py
+  s_73e22fe014e7a9::t_48699023a49f6f 1-194
+  s_73e22fe014e7a9::t_d74631378a6a25 195-198
+tubesync/medianest_bridge/tests/test_ownership.py
+  s_73e22fe014e7a9::t_052935fc24d959 1-205
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "eafeaea735330cea59044cf05becafdc1c57fb14",
+  "prompts": {},
+  "sessions": {
+    "s_73e22fe014e7a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b1f-339e-7d11-b3e1-64355c44ec2e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
