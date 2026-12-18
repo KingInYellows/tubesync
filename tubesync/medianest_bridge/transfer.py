@@ -5,6 +5,7 @@ import subprocess
 from common.errors import NoFormatException
 from sync.youtube import download_media
 
+from . import publication
 from .ownership import OwnershipHold
 
 
@@ -63,6 +64,23 @@ def transfer(media, owner, target):
     )
     if result != 0 or not target.is_file() or target.is_symlink():
         raise OwnershipHold('TRANSFER_FAILED')
+    # Persist the successful provider result before a fallible ffprobe.
+    # A timeout can then retry validation without repeating the transfer.
+    publication.receipt(
+        target.parent,
+        {
+            'token': str(owner.pk),
+            'generation': owner.generation,
+            'video': publication.proof(target),
+            'cuts': timeline.cuts,
+        },
+        name='probe.json',
+    )
+    verify_video(target)
+    return timeline.cuts
+
+
+def verify_video(target):
     probe = subprocess.run(
         [
             'ffprobe',
@@ -82,4 +100,3 @@ def transfer(media, owner, target):
     )
     if probe.returncode or probe.stdout.strip() != b'video':
         raise OwnershipHold('INVALID_VIDEO')
-    return timeline.cuts

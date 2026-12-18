@@ -83,13 +83,13 @@ def sync_directory(path):
         os.close(fd)
 
 
-def receipt(stage, data):
+def receipt(stage, data, name='transfer.json'):
     tmp = stage / str(uuid4())
     with tmp.open('x') as handle:
         json.dump(data, handle)
         handle.flush()
         os.fsync(handle.fileno())
-    os.replace(tmp, stage / 'transfer.json')
+    os.replace(tmp, stage / name)
     sync_directory(stage)
 
 

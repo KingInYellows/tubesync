@@ -140,6 +140,24 @@ class LegacyInventoryTests(TestCase):
         build_inventory(drained=True)
         self.assertEqual(check_legacy(upload_id=OLD).reason, 'LEGACY_UNVERIFIED')
 
+    def test_noncanonical_sidecars_are_evidence_and_rechecked(self):
+        item = self.legacy()
+        item = item.rename(item.with_suffix('.MKV'))
+        nfo = item.with_suffix('.nfo').rename(item.with_suffix('.NFO'))
+        before = snapshot(self.root)
+        build_inventory(drained=True)
+        self.assertEqual(check_legacy(upload_id=OLD).outcome, 'legacy')
+        self.assertEqual(before, snapshot(self.root))
+        nfo.write_text(nfo.read_text().replace(OLD, NEW))
+        self.assertEqual(check_legacy(upload_id=OLD).outcome, 'held')
+        build_inventory(drained=True)
+        for key in (OLD, NEW):
+            self.assertEqual(check_legacy(upload_id=key).outcome, 'held')
+        item.with_suffix('.nFo').write_bytes(nfo.read_bytes())
+        with self.assertRaises(InventoryHold):
+            build_inventory(drained=True)
+        self.assertFalse(inventory_ready())
+
     def test_conflicting_ids_hold_both(self):
         item = self.legacy()
         nfo = item.with_suffix('.nfo')

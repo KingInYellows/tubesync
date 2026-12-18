@@ -97,6 +97,79 @@ class AcquisitionTests(BridgeTransactionTestCase):
         self.assertEqual(reference_count(ManagedUpload.objects.get()), 1)
         self.assertEqual(len(self.final()), 1)
 
+    def test_interruption_before_receipt_only_retries_private_output(self):
+        media = item()
+
+        def interrupted(media, owner, target):
+            target.write_bytes(b'unverified')
+            raise RuntimeError('interrupted')
+
+        self.transfer.side_effect = interrupted
+        with self.assertRaises(RuntimeError):
+            acquisition.acquire(media)
+        self.assertFalse(self.final())
+        owner = ManagedUpload.objects.get()
+        staged = self.downloads / owner.staging_path / Path(owner.relative_path).name
+        retained = self.downloads / 'retained.mkv'
+        os.link(staged, retained)
+        self.assertEqual(acquisition.acquire(media), 'UNCONFIRMED_VIDEO')
+        self.assertEqual(retained.read_bytes(), b'unverified')
+        retained.unlink()
+
+        def retry(media, owner, target):
+            self.assertFalse(target.exists())
+            return self.write(media, owner, target)
+
+        self.transfer.side_effect = retry
+        self.assertEqual(acquisition.acquire(media), 'COMPLETE')
+        self.assertEqual(self.final()[0].read_bytes(), b'fixture')
+        self.assertEqual(len(self.transfers), 1)
+
+    def test_private_file_without_attempt_is_never_overwritten(self):
+        media = item()
+        owner = attach(media)
+        episode = acquisition._reserve(media, owner)
+        stage = (
+            self.downloads
+            / '.medianest-staging'
+            / str(owner.pk)
+            / str(owner.generation)
+        )
+        stage.mkdir(parents=True)
+        target = stage / Path(episode.relative_path).name
+        target.write_bytes(b'unknown')
+        self.assertEqual(acquisition.acquire(media), 'UNCONFIRMED_VIDEO')
+        self.transfer.assert_not_called()
+        self.assertEqual(target.read_bytes(), b'unknown')
+        self.assertFalse(self.final())
+
+    def test_probe_timeout_reuses_attested_transfer(self):
+        from ..transfer import transfer
+
+        media = item()
+
+        def download(url, fmt, ext, path, *args, **kwargs):
+            Path(path).write_bytes(b'provider result')
+            return 0
+
+        self.transfer.side_effect = transfer
+        with (
+            patch.object(Media, 'get_format_str', return_value='best'),
+            patch(
+                'medianest_bridge.transfer.download_media', side_effect=download
+            ) as provider,
+            patch('medianest_bridge.transfer.verify_video', side_effect=TimeoutError),
+            self.assertRaises(TimeoutError),
+        ):
+            acquisition.acquire(media)
+        self.assertFalse(self.final())
+        provider.assert_called_once()
+        with patch.object(acquisition, 'verify_video') as verify:
+            self.assertEqual(acquisition.acquire(media), 'COMPLETE')
+            verify.assert_called_once()
+        self.transfer.assert_called_once()
+        self.assertEqual(self.final()[0].read_bytes(), b'provider result')
+
     def test_restart_after_transfer(self):
         a = item()
         with (
