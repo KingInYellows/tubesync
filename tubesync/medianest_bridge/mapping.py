@@ -24,6 +24,9 @@ from sync.models import Media
 from sync.tasks import get_error_message, get_running_tasks, get_source_index_task
 from sync.tvshow_nfo import resolve_show_title
 
+from . import policy, shared_reads
+from .models import ManagedUpload
+from .ownership import is_managed_source
 from .error_sanitize import sanitize_error_message
 from .failure_kind import classify as classify_failure
 from .next_check import next_check_at
@@ -219,6 +222,15 @@ def source_size_bytes(source):
     total = Media.objects.filter(
         source=source, downloaded=True,
     ).aggregate(total=Sum('downloaded_filesize'))['total']
+    if is_managed_source(source) and policy.protected():
+        # Per-source referenced bytes, including shared files. Only the
+        # dataset total on DownloadQueue may be used for physical storage.
+        owners = ManagedUpload.objects.filter(
+            dataset='default', state='complete',
+            occurrences__source_uuid=source.pk, occurrences__attached=True,
+        ).distinct()
+        shared = owners.aggregate(total=Sum('size_bytes'))['total']
+        return int(total or 0) + int(shared or 0)
     return int(total or 0)
 
 
@@ -474,7 +486,7 @@ def _is_stale_given_current_media_state(media, task, *, is_running):
     return not _task_has_override(task)
 
 
-def serialize_media(media, *, download_task=_MISSING):
+def serialize_media(media, *, download_task=_MISSING, snapshot=_MISSING):
     if download_task is _MISSING:
         task = get_relevant_media_download_task(str(media.pk))
     else:
@@ -512,7 +524,7 @@ def serialize_media(media, *, download_task=_MISSING):
         relative_path = media.media_file.name
         filename = relative_path.rsplit('/', 1)[-1] if relative_path else None
 
-    return {
+    item = {
         'id': str(media.pk),
         'sourceId': str(media.source_id),
         'youtubeKey': media.key,
@@ -553,3 +565,6 @@ def serialize_media(media, *, download_task=_MISSING):
             if error_message is not None else None
         ),
     }
+    if snapshot is _MISSING:
+        snapshot = shared_reads.snapshots([media]).get(media.pk)
+    return shared_reads.project(item, media, snapshot)

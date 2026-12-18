@@ -326,3 +326,28 @@ def check_legacy(*, upload_id, dataset='default'):
         return LegacyEvidence('held', str(error))
     except (OSError, ValueError, RuntimeError, TypeError, DatabaseError, sqlite3.Error):
         return LegacyEvidence('held', 'LEGACY_INVENTORY_UNAVAILABLE')
+
+
+def pending_candidates(keys, *, dataset='default'):
+    """Queue display only. The writer must still use check_legacy per claim."""
+    from itertools import batched
+
+    eligible = set(keys)
+    if not eligible:
+        return eligible
+    try:
+        index, receipt = _receipt(dataset)
+        with closing(sqlite3.connect(f'{index.as_uri()}?mode=ro', uri=True)) as db:
+            for batch in batched(tuple(eligible), 500):
+                markers = ','.join('?' for _ in batch)
+                for table in ('held', 'evidence'):
+                    rows = db.execute(
+                        f'SELECT upload FROM {table} WHERE upload IN ({markers})',
+                        batch,
+                    )
+                    eligible.difference_update(row[0] for row in rows)
+        if _receipt(dataset)[1] == receipt:
+            return eligible
+    except (OSError, ValueError, RuntimeError, TypeError, sqlite3.Error):
+        return set()
+    return set()

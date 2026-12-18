@@ -1,0 +1,28 @@
+# Shared media reads (MED-1056)
+
+`singleCopy` reports dataset protection. `singleCopyWrites` additionally
+requires explicit enablement, writable authenticated bridge configuration
+and a current [legacy inventory receipt](legacy-inventory.md). Pausing the
+writer preserves protected reads and never restores the older folder-delete
+capability.
+
+The media page and single-link responses share one serializer. An existing
+download keeps its original fields. A new, unclaimed occurrence has no
+provisional file ID. One proven historical reference is read-only. Multiple
+historical paths yield a hold, even when all paths are valid. A current
+managed binding reports the owner generation, revision and cut. Before
+reporting completion, TubeSync checks the occurrence's creator and the
+stored file identity. It never infers a Plex match. A skipped or paused
+source retains its membership but cannot transfer an upload.
+
+Source `sizeBytes` is a referenced size. Adding those numbers can count
+the same video several times. Use `DownloadQueue.physicalSizeBytes` for
+the managed total from durable completion receipts, including retained
+files and excluding legacy, staging and sidecars. A missing total means
+unprotected mode. Null means an unavailable inventory or pending deletion.
+The queue groups managed work by exact upload ID and gives active work
+precedence over waiting occurrences.
+
+Run `python manage.py test medianest_bridge.tests.test_shared_reads`
+against a disposable database. These are authenticated bridge tests with
+synthetic storage and a local memory queue.

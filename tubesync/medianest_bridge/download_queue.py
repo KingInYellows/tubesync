@@ -3,7 +3,7 @@ from collections import defaultdict
 from itertools import batched, chain
 from uuid import UUID
 
-from django.db.models import TextField
+from django.db.models import OuterRef, Subquery, Sum, TextField, Value
 from django.db.models.fields.json import KT
 from django.db.models.functions import Cast
 from django.utils import timezone
@@ -11,9 +11,13 @@ from django_huey import get_queue
 
 from common.models import TaskHistory
 from sync.choices import TaskQueue, Val
-from sync.models import Media
+from sync.models import Media, Source
 from sync.tasks import get_running_tasks
 
+from . import policy, shared_reads
+from .legacy_inventory import inventory_ready, pending_candidates
+from .models import ManagedUpload
+from .ownership import is_managed_source
 from .mapping import _iso, _task_has_override
 
 DOWNLOAD_TASK = 'sync.tasks.download_media_file'
@@ -62,10 +66,16 @@ def _terminal_failures(media_ids):
     return failed
 
 
-def _media_rows(task_media_ids):
-    rows = Media.objects.values_list(
+def _media_rows(task_media_ids, protected):
+    state = Value(None, output_field=TextField())
+    if protected:
+        state = Subquery(ManagedUpload.objects.filter(
+            dataset='default', upload_id=OuterRef('key'),
+        ).values('state')[:1])
+    rows = Media.objects.annotate(owner_state=state).values_list(
         'pk', 'source_id', 'title', 'key', 'downloaded', 'skip', 'manual_skip',
         'can_download', 'source__download_media', 'published', 'source__download_cap',
+        'owner_state',
     )
     eligible = rows.filter(
         can_download=True, downloaded=False, skip=False, manual_skip=False,
@@ -94,11 +104,44 @@ def download_queue_snapshot():
 
     sources = defaultdict(lambda: {'waiting': 0, 'active': []})
     waiting = {}
+    managed = set()
+    pending_owners = set()
+    work = {}
+    active = set()
+    totals = {}
+    protected = policy.protected()
+    if protected:
+        managed = {
+            source.pk for source in Source.objects.only(
+                'pk', 'source_type', 'key', 'name', 'directory',
+            ) if is_managed_source(source)
+        }
+        uploads = ManagedUpload.objects.filter(dataset='default')
+        size = None
+        if inventory_ready() and not uploads.filter(state='deleting').exists():
+            size = uploads.filter(state='complete').aggregate(
+                total=Sum('size_bytes'),
+            )['total'] or 0
+        totals['physicalSizeBytes'] = size
     for (
         media_id, source_id, title, key, downloaded, skip, manual_skip,
-        can_download, source_downloads, published, cap,
-    ) in _media_rows(jobs.keys() | running.keys()):
+        can_download, source_downloads, published, cap, state,
+    ) in _media_rows(jobs.keys() | running.keys(), protected):
+        if source_id in managed:
+            if state in ('complete', 'missing', 'deleting'):
+                continue
+            if state in ('failed', 'held') and (
+                media_id not in jobs and media_id not in running
+            ):
+                continue
+            if state and state != 'removed':
+                pending_owners.add(key)
+            work[media_id] = key
         if media_id in running and (not downloaded or running[media_id]):
+            if source_id in managed:
+                if key in active:
+                    continue
+                active.add(key)
             sources[source_id]['active'].append({'id': str(media_id), 'title': (title or '').strip() or key})
             continue
         if jobs.get(media_id):
@@ -115,12 +158,26 @@ def download_queue_snapshot():
         waiting[media_id] = source_id
 
     failed = _terminal_failures(waiting.keys() - jobs.keys())
+    # An active transfer wins over every waiting occurrence, independent
+    # of the order in which the database returned the source rows.
+    candidates = set()
+    if work and shared_reads.writable():
+        candidates = pending_candidates(set(work.values()) - pending_owners)
+        candidates.update(pending_owners)
+        candidates.difference_update(active)
     for media_id, source_id in waiting.items():
-        if media_id not in failed:
-            sources[source_id]['waiting'] += 1
+        if media_id in failed:
+            continue
+        if media_id in work:
+            key = work[media_id]
+            if key not in candidates:
+                continue
+            candidates.remove(key)
+        sources[source_id]['waiting'] += 1
 
     return {
         'checkedAt': _iso(now),
+        **totals,
         'sources': [
             {'sourceId': str(source_id), 'waiting': group['waiting'],
              'active': sorted(group['active'], key=lambda item: (item['title'], item['id']))}

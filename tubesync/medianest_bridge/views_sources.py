@@ -27,7 +27,7 @@ from django.http import JsonResponse
 
 from sync.models import Media, Source
 
-from . import deletion, mapping
+from . import deletion, mapping, shared_reads
 from .errors import error_response
 from .views import BridgeView
 
@@ -188,10 +188,12 @@ class SourceMediaView(BridgeView):
             download_tasks = mapping.batch_media_download_tasks(
                 [media.pk for media in media_rows],
             )
+            snapshots = shared_reads.snapshots(media_rows)
             items = [
                 mapping.serialize_media(
                     media,
                     download_task=download_tasks.get(str(media.pk), False),
+                    snapshot=snapshots.get(media.pk),
                 )
                 for media in media_rows
             ]
