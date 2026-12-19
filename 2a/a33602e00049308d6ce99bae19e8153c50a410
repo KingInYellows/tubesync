@@ -1,0 +1,21 @@
+tubesync/medianest_bridge/docs/shared-reads.md
+  s_8c7d6d8b8a16ff::t_f20a3d023d38b0 16-26
+tubesync/medianest_bridge/tests/test_shared_reads.py
+  s_8c7d6d8b8a16ff::t_145b9a86bb8d53 603-657
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2aa33602e00049308d6ce99bae19e8153c50a410",
+  "prompts": {},
+  "sessions": {
+    "s_8c7d6d8b8a16ff": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f809ccf5-055f-4190-9ea8-2ba9ddf10a5b",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
