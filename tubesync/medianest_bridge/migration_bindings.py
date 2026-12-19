@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import NAMESPACE_URL, uuid5
 
 from django.db import transaction
@@ -21,8 +22,11 @@ class Bindings:
             from sync.creator_episode import reserve_episode
             from sync.models import CreatorEpisode, CreatorShow
             from .models import ManagedUpload, UploadOccurrence, SharedRemoval
+            from .shared_removal import _manifest, _inspect
         except ImportError as error:
             raise ValueError('owner-unavailable') from error
+        self.removal_manifest = _manifest
+        self.inspect_removal = _inspect
         self.owner = ManagedUpload.objects.filter(
             dataset=dataset, upload_id=item['uploadId']
         )
@@ -42,6 +46,43 @@ class Bindings:
         )
         self.shared = SharedRemoval.objects
         self.link_model = UploadOccurrence
+
+    def preflight_manifest(self, assets, originals, reuse):
+        """Check serving names with the owner's own read-only validator."""
+        if reuse:
+            self.check_manifest(self.owner.get(), set(assets.values()))
+            return
+        destination = self.item['destination']
+        stem = str(Path(destination).with_suffix(''))
+        files = {
+            stem + suffix if suffix else destination: originals[name]
+            for suffix, name in assets.items()
+            if suffix.casefold() != '.nfo'
+        }
+        # No generated NFO exists yet. Supply just its schema here, never
+        # persist this projection or use it to attest to a physical file.
+        files[stem + '.nfo'] = dict.fromkeys(
+            ('dev', 'ino', 'size', 'mtime_ns', 'sha256')
+        )
+        self.removal_manifest(
+            SimpleNamespace(
+                relative_path=destination,
+                upload_id=self.item['uploadId'],
+                creator_id=self.item['creatorId'],
+                size_bytes=originals[self.item['selected']]['size'],
+                manifest=dict(files=files),
+            )
+        )
+
+    def check_manifest(self, owner, expected_paths):
+        files = self.removal_manifest(owner)
+        require(set(files) == expected_paths)
+        # The pinned removal service also requires a single link and a
+        # complete set of matching siblings. Only run its read-only check.
+        self.inspect_removal(
+            SimpleNamespace(files=files, directory_identity=None),
+            Path(owner.relative_path),
+        )
 
     def reserve_slot(self):
         slot = self.reserve(
@@ -188,6 +229,7 @@ class Bindings:
                     size_bytes=manifest['files'][slot.relative_path]['size'],
                     manifest=manifest,
                 )
+            self.check_manifest(owner, set(manifest['files']))
             for row in self.item['occurrences']:
                 if row['mediaId'] not in before['links']:
                     self.link_model.objects.create(

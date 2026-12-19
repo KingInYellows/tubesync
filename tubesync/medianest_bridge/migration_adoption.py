@@ -12,6 +12,7 @@ from django.db import transaction
 
 from .migration_bindings import Bindings
 from .migration_bridge import fingerprint, require
+from .migration_inventory import sidecar_stems
 from .migration_storage import (
     _sync,
     journal,
@@ -82,7 +83,9 @@ class _Operation:
         for path, row in self.originals.items():
             if row['kind'] == 'video':
                 require(row['sha256'] == self.selected['sha256'])
-                groups[str(Path(path).with_suffix(''))] = {'': path}
+                stem = str(Path(path).with_suffix(''))
+                require(stem not in groups)
+                groups[stem] = {'': path}
         for path, row in self.originals.items():
             if row['kind'] == 'video':
                 continue
@@ -91,9 +94,9 @@ class _Operation:
                 in ('caption', 'chat', 'metadata', 'nfo', 'thumbnail', 'artwork')
             )
             matching = [
-                stem
-                for stem in groups
-                if path.startswith((stem + '.', stem + '-poster.'))
+                str(stem)
+                for stem in sidecar_stems(Path(path), row['kind'])
+                if str(stem) in groups
             ]
             require(len(matching) == 1)
             stem = matching[0]
@@ -181,6 +184,7 @@ class _Operation:
             )
         target = self._original(self.destination)
         require(target.exists() == self.reuse)
+        self.db.preflight_manifest(self.assets, originals, self.reuse)
         if not self.reuse:
             require(not target.with_suffix('.nfo').exists())
             for suffix in self.assets:

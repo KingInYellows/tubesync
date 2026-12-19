@@ -91,7 +91,7 @@ class AdoptionTests(TestCase):
             path.hardlink_to(link)
         else:
             path.write_bytes(b'synthetic')
-        path.with_suffix('.en.srt').write_bytes(b'caption')
+        path.with_suffix('.en.vtt').write_bytes(b'caption')
         path.with_suffix('.jpg').write_bytes(b'thumbnail')
         path.with_suffix('.nfo').write_text(
             f'<episodedetails><id>{self.metadata["id"]}</id></episodedetails>'
@@ -173,7 +173,7 @@ class AdoptionTests(TestCase):
         self.assertEqual(receipt, self.step('adopt'))
         self.assertEqual(receipt, self.step('verify'))
         self.assertEqual(self.target.read_bytes(), b'synthetic')
-        self.assertEqual(self.target.with_suffix('.en.srt').read_bytes(), b'caption')
+        self.assertEqual(self.target.with_suffix('.en.vtt').read_bytes(), b'caption')
         self.assertIn(
             '<showtitle>First</showtitle>', self.target.with_suffix('.nfo').read_text()
         )
@@ -256,9 +256,77 @@ class AdoptionTests(TestCase):
         self.assertRaises(ValueError, self.step, 'adopt')
         self.assertTrue(self.asset.exists())
 
+    def test_only_exact_stem_nfo_is_used_for_dotted_video(self):
+        other = self.seed('second')
+        # Overlapping caption stems really are ambiguous. NFO and thumbnail
+        # association is exact, even when both stems share one directory.
+        for video in (self.asset, other):
+            video.with_suffix('.en.vtt').unlink()
+        dotted = self.asset.with_name('one.alt.mp4')
+        for suffix in ('.mp4', '.nfo', '.jpg'):
+            other.with_suffix(suffix).rename(dotted.with_suffix(suffix))
+        Media.objects.filter(source_id=self.sources[1]).update(
+            media_file=str(dotted.relative_to(self.root))
+        )
+        ambiguous = dotted.with_suffix('.en.vtt')
+        ambiguous.write_bytes(b'caption')
+        self.assertRaises(ValueError, self.prepare)
+        ambiguous.unlink()
+        self.prepare()
+        self.step('stage')
+        self.step('adopt')
+        self.assertEqual(self.target.with_suffix('.jpg').read_bytes(), b'thumbnail')
+        self.step('undo')
+        self.assertTrue(self.asset.exists() and dotted.exists())
+
+    def test_incompatible_selected_sidecars_hold_before_staging(self):
+        for suffix in ('.en.srt', '.live_chat.json', '.vtt', '.info.json'):
+            with self.subTest(suffix=suffix):
+                file = self.asset.with_suffix(suffix)
+                file.write_bytes(json.dumps(self.metadata).encode())
+                self.assertRaises(ValueError, self.prepare)
+                self.assertTrue(file.exists() and self.asset.exists())
+                self.assertFalse(list(self.vault.iterdir()))
+                self.assertFalse(self.owner.objects.exists())
+                file.unlink()
+
+    def test_served_manifest_passes_the_pinned_removal_checks(self):
+        from types import SimpleNamespace
+        from ..shared_removal import _manifest, _inspect
+
+        self.prepare()
+        self.step('stage')
+        self.step('adopt')
+        files = _manifest(self.owner.objects.get())
+        self.assertEqual(
+            set(files),
+            {
+                str(Path(DEST).with_suffix(ext))
+                for ext in ('.mp4', '.nfo', '.jpg', '.en.vtt')
+            },
+        )
+        _, inspected = _inspect(
+            SimpleNamespace(files=files, directory_identity=None),
+            Path(DEST),
+            hash_content=True,
+        )
+        self.assertEqual(len(inspected), len(files))
+        self.assertTrue(self.target.exists())
+
+    def test_owner_validator_refusal_rolls_back_commit(self):
+        self.prepare()
+        self.step('stage')
+        self.assertRaises(InterruptedError, self.step, 'adopt', 'before-park')
+        with patch('medianest_bridge.shared_removal._manifest', side_effect=ValueError):
+            self.assertRaises(ValueError, self.step, 'adopt')
+        self.assertFalse(self.owner.objects.exists())
+        self.assertFalse(self.link.objects.exists())
+        self.step('undo')
+        self.assertTrue(self.asset.exists())
+
     def test_caption_conflict_refuses_entire_item(self):
         other = self.seed('playlist')
-        other.with_suffix('.en.srt').write_bytes(b'different timing')
+        other.with_suffix('.en.vtt').write_bytes(b'different timing')
         self.assertRaises(ValueError, self.prepare)
         self.assertTrue(self.asset.exists() and other.exists())
 
