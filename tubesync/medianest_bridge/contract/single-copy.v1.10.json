@@ -356,5 +356,133 @@
       "reason": "NOT_VERIFIED",
       "outcome": "verified"
     }
-  ]
+  ],
+  "validStateChanges": {
+    "reused": [
+      {
+        "outcome": "new"
+      },
+      {
+        "outcome": "joining"
+      }
+    ],
+    "legacy": [
+      {
+        "creatorId": null
+      }
+    ],
+    "new": [
+      {
+        "outcome": "retained"
+      }
+    ]
+  },
+  "invalidStateChanges": {
+    "new": [
+      {
+        "fileId": null,
+        "generation": null
+      },
+      {
+        "relativePath": "video/file.mkv"
+      },
+      {
+        "sizeBytes": 1
+      },
+      {
+        "outcome": "reused"
+      },
+      {
+        "outcome": "legacy",
+        "fileId": null,
+        "generation": null
+      }
+    ],
+    "joining": [
+      {
+        "fileId": null,
+        "generation": null
+      }
+    ],
+    "reused": [
+      {
+        "fileId": null,
+        "generation": null
+      },
+      {
+        "fileId": null
+      },
+      {
+        "generation": null
+      },
+      {
+        "policyVersion": null
+      },
+      {
+        "sponsorBlock": null
+      },
+      {
+        "policyVersion": null,
+        "sponsorBlock": null
+      },
+      {
+        "creatorId": null
+      },
+      {
+        "relativePath": null
+      },
+      {
+        "relativePath": "video/bad\u007f.mkv"
+      },
+      {
+        "sizeBytes": null
+      },
+      {
+        "sizeBytes": 0
+      },
+      {
+        "sizeBytes": 9007199254740992
+      },
+      {
+        "outcome": "legacy"
+      },
+      {
+        "outcome": "held",
+        "reason": "UNAVAILABLE"
+      },
+      {
+        "outcome": "missing",
+        "reason": "UNAVAILABLE"
+      },
+      {
+        "outcome": "failed",
+        "reason": "UNAVAILABLE"
+      },
+      {
+        "outcome": "removed",
+        "reason": "UNAVAILABLE"
+      }
+    ],
+    "retained": [
+      {
+        "fileId": null,
+        "generation": null
+      }
+    ],
+    "held": [
+      {
+        "reason": null
+      }
+    ],
+    "missing": [
+      {
+        "reason": null
+      }
+    ],
+    "failed": [
+      {
+        "reason": null
+      }
+    ]
+  }
 }
