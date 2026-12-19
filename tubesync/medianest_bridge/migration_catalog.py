@@ -37,8 +37,8 @@ def _rows(query, maximum=100000):
 
 # Only recognized tasks with a known argument contract can narrow a hold.
 # Huey names the function, TaskHistory and DBTaskResult use dotted paths.
+# index_source dispatches global cleanup_old_media before reading its source.
 _SOURCE_TASKS = {
-    'index_source',
     'scan_feed',
     'cleanup_removed_media',
     'delete_all_media_for_source',
@@ -80,14 +80,28 @@ def _job(job_id, name, state, args):
     )
 
 
-def jobs_clear(jobs, media_ids, source_ids):
-    """Reject conflicting or unscopable work across all queue backends."""
-    media_ids, source_ids = set(media_ids), set(source_ids)
+def job_scope(jobs):
+    """Index provable task targets. Ambiguous work applies to every upload."""
+    media_ids, source_ids = set(), set()
     for job in jobs:
         media, source = job.get('mediaId'), job.get('sourceId')
-        if bool(media) == bool(source) or media in media_ids or source in source_ids:
-            return False
-    return True
+        if bool(media) == bool(source):
+            return None
+        if media:
+            media_ids.add(media)
+        else:
+            source_ids.add(source)
+    return media_ids, source_ids
+
+
+def jobs_clear(jobs, media_ids, source_ids):
+    """Reject conflicting or unscopable work across all queue backends."""
+    scope = job_scope(jobs)
+    return (
+        scope is not None
+        and scope[0].isdisjoint(media_ids)
+        and scope[1].isdisjoint(source_ids)
+    )
 
 
 def _messages(storage, state):

@@ -332,6 +332,7 @@ def walk(root, checkpoint, binding, mounts, limit, probe, hash_rate, entry_rate)
         ).fetchone():
             return None
         files = []
+        trickplay = {}
         for name, stamp, payload in db.execute('SELECT * FROM entry ORDER BY name'):
             throttle()
             if not relative(name) and name != '.':
@@ -344,5 +345,17 @@ def walk(root, checkpoint, binding, mounts, limit, probe, hash_rate, entry_rate)
                 raise InventoryHold('stale-checkpoint')
             if payload:
                 files.append(json.loads(payload))
+            elif stat.S_ISDIR(info.st_mode) and name.casefold().endswith('.trickplay'):
+                trickplay.setdefault(name.casefold(), []).append(
+                    dict(relativePath=name, generation=stamp)
+                )
+        # Keep directories out of regular file and byte counts. Include even
+        # empty trickplay trees, using the same verified checkpoint generations.
+        for row in files:
+            if row['kind'] == 'video':
+                path = Path(row['relativePath']).with_suffix('.trickplay')
+                if siblings := trickplay.get(str(path).casefold()):
+                    row['unsupportedSidecars'] = siblings
+                    row['holds'].append('unsupported-trickplay')
         check_mounts(root, mounts)
         return files

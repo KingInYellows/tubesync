@@ -185,6 +185,110 @@ class MigrationInventoryTests(TestCase):
         )
         self.assertTrue(result['removals'][0]['completed'])
 
+    def test_source_job_holds_only_affected_upload_but_index_blocks_all(self):
+        first = self.seed()
+        second = self.seed('control', 'other/two.mp4', OTHER)
+        self.file('channel/one.mp4')
+        self.file('other/two.mp4')
+
+        @self.queue.task()
+        def rename_all_media_for_source(source_id):
+            self.fail('must never execute')
+
+        @self.queue.task()
+        def index_source(source_id):
+            self.fail('must never execute')
+
+        self.queue.enqueue(rename_all_media_for_source.s(str(first.source_id)))
+        rows = {f['uploadId']: f for f in self.scan()['files']}
+        self.assertEqual(rows[UPLOAD]['holds'], ['job-pending'])
+        self.assertEqual(rows[OTHER]['holds'], [])
+        self.queue.enqueue(index_source.s(str(second.source_id)))
+        after = self.scan(checkpoint=self.home / 'new.db')
+        self.assertEqual(len(after['files']), 2)
+        for row in after['files']:
+            self.assertEqual(row['holds'], ['job-pending'])
+
+    def test_completed_legacy_receipt_follows_upload_after_a_rename(self):
+        first = self.seed()
+        self.seed('control', 'other/two.mp4', OTHER)
+        self.file('channel/one.mp4')
+        self.file('other/two.mp4')
+        VideoFileRemoval.objects.create(
+            media_uuid=uuid4(),
+            source_uuid=first.source_id,
+            video_id=UPLOAD,
+            video_path=str(self.root / 'elsewhere/old.mp4'),
+            completed=True,
+            files=[],
+        )
+        rows = {f['uploadId']: f for f in self.scan()['files']}
+        self.assertEqual(rows[UPLOAD]['holds'], ['removal-conflict'])
+        self.assertEqual(rows[OTHER]['holds'], [])
+
+    def test_shared_receipts_match_by_upload_or_occurrence_even_if_complete(self):
+        first = self.seed()
+        self.seed('control', 'other/two.mp4', OTHER)
+        self.file('channel/one.mp4')
+        self.file('other/two.mp4')
+        for upload, media in ((UPLOAD, str(uuid4())), (None, str(first.pk))):
+            for completed in (True, False):
+                receipt = dict(uploadId=upload, mediaId=media, completed=completed)
+                with patch(
+                    'medianest_bridge.migration_catalog._managed',
+                    return_value=dict(
+                        managed=[],
+                        episodes=[],
+                        sharedRemovals=[receipt],
+                    ),
+                ):
+                    result = self.scan(checkpoint=self.home / str(uuid4()))
+                rows = {f['uploadId']: f for f in result['files']}
+                self.assertEqual(rows[UPLOAD]['holds'], ['removal-conflict'])
+                self.assertEqual(rows[OTHER]['holds'], [])
+
+    def test_source_art_is_never_attached_to_a_same_stem_video(self):
+        self.seed()
+        self.file('channel/one.mp4')
+        self.file('channel/one-poster.webp')
+        names = ['poster', 'season-poster', 'banner', 'background', 'thumbnail']
+        for stem in names:
+            self.file('channel/' + stem + '.mp4')
+            self.file('channel/' + stem + '.jpg')
+        files = {f['relativePath']: f for f in self.scan()['files']}
+        for stem in names:
+            video = files['channel/' + stem + '.mp4']
+            self.assertIn('source-artwork-conflict', video['holds'])
+            self.assertEqual(video['sidecars'], [])
+            self.assertEqual(files['channel/' + stem + '.jpg']['videoPaths'], [])
+        self.assertEqual(files['channel/one.mp4']['holds'], [])
+        self.assertEqual(
+            files['channel/one.mp4']['sidecars'], ['channel/one-poster.webp']
+        )
+
+    def test_empty_trickplay_directory_blocks_video_across_pages(self):
+        self.seed()
+        self.file('channel/one.mp4')
+        directory = self.root / 'channel/one.trickplay'
+        directory.mkdir()
+        first = self.scan()
+        self.assertTrue(first['complete'])
+        self.assertEqual(len(first['files']), 1)
+        video = first['files'][0]
+        self.assertEqual(video['holds'], ['unsupported-trickplay'])
+        (evidence,) = video['unsupportedSidecars']
+        self.assertEqual(evidence['relativePath'], 'channel/one.trickplay')
+        self.assertEqual(len(evidence['generation']), 64)
+        for _ in range(5):
+            page = self.scan(limit=1, checkpoint=self.home / 'resumed.db')
+            if page['complete']:
+                break
+        self.assertEqual(page, first)
+        (directory / 'frame.jpg').write_bytes(b'frame')
+        self.assertEqual(self.scan()['errors'], ['stale-checkpoint'])
+        fresh = self.scan(checkpoint=self.home / 'new.db')
+        self.assertIn('unsupported-trickplay', fresh['files'][0]['holds'])
+
     def test_frozen_queue_read_does_not_create_wal_or_ignore_pending_writes(self):
         path = self.home / 'isolated.db'
         queue = SqliteHuey(filename=str(path))

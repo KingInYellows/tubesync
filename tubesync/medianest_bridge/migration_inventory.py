@@ -7,7 +7,7 @@ from pathlib import Path
 from django.conf import settings
 from django.db import DatabaseError
 
-from .migration_catalog import CREATOR, UPLOAD, catalog, creator_id
+from .migration_catalog import CREATOR, UPLOAD, catalog, creator_id, job_scope
 from .migration_walk import InventoryHold, digest, walk
 
 
@@ -18,8 +18,45 @@ def _index(rows, key):
     return index
 
 
+def _source_art(path, kind):
+    # TubeSync's source-image worker owns these names. A matching episode
+    # stem cannot establish that one of these files belongs to the video.
+    return kind in ('thumbnail', 'artwork') and path.stem.casefold() in {
+        'poster',
+        'season-poster',
+        'thumbnail',
+        'banner',
+        'background',
+        'fanart',
+        'folder',
+    }
+
+
+def sidecar_stems(path, kind):
+    """Use the same exact, kind-aware candidates in inventory and adoption."""
+    if (
+        kind in ('unknown', 'partial')
+        or path.name.casefold() == 'tvshow.nfo'
+        or _source_art(path, kind)
+    ):
+        return
+    stem = path.stem
+    if kind in ('chat', 'metadata'):
+        stem = Path(stem).stem
+    if kind == 'artwork' and stem.endswith('-poster'):
+        stem = stem.removesuffix('-poster')
+    yield path.parent / stem
+    if kind == 'caption':
+        for _ in range(2):
+            if '.' not in stem:
+                break
+            stem = Path(stem).stem
+            yield path.parent / stem
+
+
 def _sidecars(files):
     by_stem = defaultdict(list)
+    source_art = set()
     videos = []
     for item in files:
         path = Path(item['relativePath'])
@@ -27,22 +64,15 @@ def _sidecars(files):
             videos.append(item)
             continue
         item['videoPaths'] = []
-        if item['kind'] in ('unknown', 'partial') or path.name == 'tvshow.nfo':
-            continue
-        stem = path.stem
-        if item['kind'] in ('chat', 'metadata'):
-            stem = Path(stem).stem
-        if item['kind'] == 'artwork' and stem.endswith('-poster'):
-            stem = stem.removesuffix('-poster')
-        by_stem[path.parent / stem].append(item)
-        if item['kind'] == 'caption':
-            for _ in range(2):
-                if '.' not in stem:
-                    break
-                stem = Path(stem).stem
-                by_stem[path.parent / stem].append(item)
+        if _source_art(path, item['kind']):
+            stem = str(path.with_suffix('')).casefold()
+            source_art.update((stem, stem.removesuffix('-poster')))
+        for stem in sidecar_stems(path, item['kind']):
+            by_stem[stem].append(item)
     for video in videos:
         name = video['relativePath']
+        if str(Path(name).with_suffix('')).casefold() in source_art:
+            video['holds'].append('source-artwork-conflict')
         siblings = by_stem[Path(name).with_suffix('')]
         video['sidecars'] = [s['relativePath'] for s in siblings]
         for sibling in siblings:
@@ -154,25 +184,32 @@ def reconcile(result):
             if files[path]['kind'] == 'video'
             else 'conflict'
         )
-    jobs = _index(result['jobs'], 'mediaId')
-    removals = _index(result['removals'], 'relativePath')
-    by_id = _index(result['removals'], 'mediaId')
+    jobs = job_scope(result['jobs'])
+    receipts = result['removals'] + result['sharedRemovals']
+    removal_paths = {r['relativePath'] for r in result['removals']}
+    removal_ids = {r['mediaId'] for r in receipts if r['mediaId']}
+    removal_uploads = {r['uploadId'] for r in receipts if r['uploadId']}
+    # Match every occurrence of the upload, including managed occurrences
+    # with no legacy path, using the same scope as bridge prepare.
+    pending_uploads = set()
+    for row in result['media']:
+        if jobs and (row['mediaId'] in jobs[0] or row['sourceId'] in jobs[1]):
+            pending_uploads.add(row['uploadId'])
+        if row['mediaId'] in removal_ids:
+            removal_uploads.add(row['uploadId'])
     aliases = defaultdict(list)
     for name in files:
         aliases[name.casefold()].append(name)
-    pending_removals = {
-        item['uploadId'] for item in result['sharedRemovals'] if not item['completed']
-    }
     videos = _sidecars(result['files'])
     for video in videos:
         name = video['relativePath']
         _identify(video, media[name], owners[name], episodes[name], files)
-        if any(jobs[mid] for mid in video['mediaIds']):
+        if jobs is None or not pending_uploads.isdisjoint(video['candidateIds']):
             video['holds'].append('job-pending')
         if (
-            video['uploadId'] in pending_removals
-            or removals[name]
-            or any(by_id[mid] for mid in video['mediaIds'])
+            name in removal_paths
+            or not removal_ids.isdisjoint(video['mediaIds'])
+            or not removal_uploads.isdisjoint(video['candidateIds'])
         ):
             video['holds'].append('removal-conflict')
         if len(aliases[name.casefold()]) > 1:

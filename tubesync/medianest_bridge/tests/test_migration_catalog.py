@@ -9,7 +9,6 @@ class MigrationCatalogJobTests(SimpleTestCase):
     def test_source_jobs_are_not_misclassified_as_media_jobs(self):
         media, source = str(uuid4()), str(uuid4())
         for name in (
-            'index_source',
             'sync.tasks.delete_all_media_for_source',
             'rename_all_media_for_source',
             'sync.tasks.cleanup_removed_media',
@@ -30,6 +29,8 @@ class MigrationCatalogJobTests(SimpleTestCase):
         for name, args in [
             ('foreign.tasks.delete_media', [str(uuid4())]),
             ('index_source', []),
+            ('index_source', [str(uuid4())]),
+            ('sync.tasks.index_source', [str(uuid4())]),
             ('rename_media', ['bad-id']),
             ('cleanup_old_media', [str(uuid4())]),
         ]:
