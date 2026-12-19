@@ -78,3 +78,12 @@ class UploadOccurrence(models.Model):
     )
     attached = models.BooleanField(default=True)
     override = models.BooleanField(default=False)
+
+
+class HouseholdPolicy(models.Model):
+    """One versioned preference per dataset. Protection survives rollback."""
+
+    dataset = ExactIdField(max_length=100, primary_key=True, default='default')
+    version = models.PositiveBigIntegerField(default=1)
+    sponsor_block = models.BooleanField(default=True)
+    protected = models.BooleanField(default=False)

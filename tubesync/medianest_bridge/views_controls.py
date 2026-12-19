@@ -80,6 +80,9 @@ class SourceDetailControlView(SourceDetailDeleteView):
         schema_errors = validate_update_source_request(body)
         if schema_errors:
             return _invalid(request_id, schema_errors)
+        from .policy import protected
+        if 'sponsorBlock' in body and protected():
+            return _invalid(request_id, ['Use the household SponsorBlock policy.'])
         source, error = _source_or_error(source_uuid, request_id)
         if error:
             return error

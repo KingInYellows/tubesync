@@ -109,6 +109,9 @@ def reapply_to_source(source, overlay, command):
     '''Applies `overlay` to one source. Returns one of OUTCOMES.'''
     from sync.management.commands.medianest_backfill_plex_sidecars import _PATH_FIELDS
 
+    from .policy import protected
+    if 'sponsorblock_categories' in overlay and protected():
+        overlay = {k: v for k, v in overlay.items() if k != 'sponsorblock_categories'}
     if not overlay:
         return 'unchanged'
     original = {field: getattr(source, field, None) for field in overlay}
