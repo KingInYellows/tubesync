@@ -1399,6 +1399,14 @@ paths:
         missing source rows and re-adds. A replay must never target a replacement.
         Only a verified receipt proves deletion of this exact file and sidecars.
         Never fall back to the legacy DELETE or folder endpoints.
+
+
+        The authenticated handler creates or loads the operation receipt before
+        looking up the occurrence. If its source or occurrence disappeared before
+        the first attempt, return 200 with a durable refused receipt. A 404
+        without this proof cannot establish success or refusal. Keep the original
+        operation and retry only against the same compatible, writable dataset.
+        A pending deletion can resume physical work on replay.
       parameters:
         - $ref: "#/components/parameters/SourceUuid"
         - $ref: "#/components/parameters/MediaId"
