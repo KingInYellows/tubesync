@@ -62,7 +62,7 @@ class SingleCopyContractTests(SimpleTestCase):
             self.examples['invalidDeleteWithoutFile']['deleteFiles'], required
         )
 
-    def _validator(self, name):
+    def _validator(self, name, *, check_formats=True):
         try:
             import yaml
             from jsonschema import Draft202012Validator
@@ -74,17 +74,54 @@ class SingleCopyContractTests(SimpleTestCase):
                 '$ref': f'#/components/schemas/{name}',
                 'components': doc['components'],
             },
-            format_checker=Draft202012Validator.FORMAT_CHECKER,
+            format_checker=(
+                Draft202012Validator.FORMAT_CHECKER if check_formats else None
+            ),
         )
+
+    def test_uuid_constraints_without_format_checker(self):
+        # JSON Schema format annotations alone cannot enforce UUID versions
+        # or variants. Require each identity field to enforce the same rules.
+        mixed = 'Abcdef12-3456-4789-aBCD-123456789abc'
+        maximum = 'ffffffff-ffff-ffff-ffff-ffffffffffff'
+        valid = (
+            mixed,
+            mixed.upper(),
+            '00000000-0000-0000-0000-000000000000',
+            maximum,
+            maximum.upper(),
+        )
+        for name, example, fields in (
+            (
+                'SingleCopyState',
+                self.examples['states']['new'],
+                ('occurrenceId', 'fileId'),
+            ),
+            (
+                'SingleCopyRemovalRequest',
+                self.examples['removalRequest'],
+                ('fileId',),
+            ),
+            (
+                'SingleCopyRemoval',
+                self.examples['removals']['verified'],
+                ('occurrenceId', 'sourceId', 'fileId'),
+            ),
+        ):
+            validator = self._validator(name, check_formats=False)
+            for field in fields:
+                for value in valid:
+                    with self.subTest(schema=name, field=field, valid=value):
+                        validator.validate(example | {field: value})
+                for value in self.examples['invalidUuids']:
+                    with self.subTest(schema=name, field=field, invalid=value):
+                        self.assertFalse(validator.is_valid(example | {field: value}))
 
     def test_snapshot_lifecycle_combinations(self):
         validator = self._validator('SingleCopyState')
         states = self.examples['states']
         for state in states.values():
             validator.validate(state)
-        for field in ('occurrenceId', 'fileId'):
-            invalid = {field: '22222222-2222-0222-8222-222222222222'}
-            self.assertFalse(validator.is_valid(states['new'] | invalid))
         for name, changes in self.examples['validStateChanges'].items():
             for change in changes:
                 with self.subTest(name=name, valid=change):
