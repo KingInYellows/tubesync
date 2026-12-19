@@ -1,0 +1,23 @@
+tubesync/medianest_bridge/docs/migration-adoption.md
+  s_b249865474ed1a::t_49a4ad6130c733 26-28,31-33,60-64,75-76
+tubesync/medianest_bridge/docs/migration-barrier.md
+  s_b249865474ed1a::t_9ac5f07fec8af0 50,66-67,76-77,85-109
+tubesync/medianest_bridge/docs/migration-inventory.md
+  s_b249865474ed1a::t_6f81354e09ea77 48,54-55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9c7ba1692dad8024ccb511f6971e3d16c4c09659",
+  "prompts": {},
+  "sessions": {
+    "s_b249865474ed1a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b3d-3512-7352-8655-d563bfc2e1d3",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
