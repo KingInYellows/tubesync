@@ -47,7 +47,7 @@ this code cannot attest deployed worker behavior.
 Use the [isolated Django runner](../../../scripts/migration_lab/README.md)
 to exercise both the barrier and its bridge contract.
 
-## Lost prepare replies
+## Lost prepare and stage replies
 
 The authenticated, read-only `GET migration?planHash=<digest>&uploadId=<id>`
 looks up one prepare intent without running an inventory or changing a lease.
@@ -60,13 +60,18 @@ original plan, exact target epoch and source evidence available.
 | false | true | A prepare intent has no receipt. Resume it under a valid forward grant or request separately authorized lockUndo on this exact scope. A lone pending prepare cannot stage. |
 | true | false | Prepare was acknowledged. Continue from the coordinator journal or start separately approved undo. |
 
+The optional `stage` field contains the exact committed recovery receipt for
+this plan and upload while reversal has not started. A pending stage earns
+no credit. Compare action, version, scope, plan, upload and recovery proof
+against the open intent before subtracting the booked allocation once.
+Never infer ownership of the copy from a drop in free space.
+
 A receipt confirms a past step only. Before advancing after a lost verification
 reply, replay the verification under the same scope and compare the observed
 result with the receipt. An expired lease needs an explicitly renewed grant.
 
 If the original window expired, a separately approved undo may supply a later
-expiry for the identical scope. The prepare lookup answers only the historical
-prepare question. Use the reverse journal to check whether undo is already
+expiry for the identical scope. Status describes historical receipts only. Use the reverse journal to check whether undo is already
 complete. Never retry a forward step after reversal starts.
 
 Both release actions repeat the storage verification under the current lease.

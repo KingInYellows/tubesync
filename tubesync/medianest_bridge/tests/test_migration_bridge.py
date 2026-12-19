@@ -126,6 +126,34 @@ class MigrationTests(BridgeTestCase):
         self.assertRaises(ValueError, self.send, 'adopt')
         self.assertEqual(self.barrier.release.call_count, 2)
 
+    def test_status_reports_only_a_committed_stage_without_writing(self):
+        self.enable_bridge()
+        params = dict(
+            planHash=self.body['planHash'], uploadId=self.body['item']['uploadId']
+        )
+
+        def lookup():
+            return self.client.get('/migration', params, **self.auth_header()).json()
+
+        self.send('prepare')
+        with patch.object(MigrationView, 'service', self.service()):
+            self.adapter.run.side_effect = InterruptedError('lost')
+            self.assertRaises(InterruptedError, self.send, 'stage')
+            self.assertNotIn('stage', lookup())
+            self.adapter.run.side_effect = None
+            self.adapter.run.return_value = dict(recoveryVerified=True)
+            receipt = self.send('stage')
+            before = {p.name: p.read_bytes() for p in self.base.iterdir()}
+            self.assertEqual(lookup()['stage'], receipt)
+            self.assertEqual(
+                {p.name: p.read_bytes() for p in self.base.iterdir()}, before
+            )
+            params['planHash'] = 'f' * 64
+            self.assertNotIn('stage', lookup())
+            params['planHash'] = self.body['planHash']
+            self.send('lockUndo')
+            self.assertNotIn('stage', lookup())
+
     def test_lost_adapter_reply_requires_reconciliation(self):
         self.send('prepare')
         self.adapter.run.side_effect = OSError('lost')

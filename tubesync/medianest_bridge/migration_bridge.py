@@ -163,7 +163,7 @@ class MigrationService:
         self.clock = clock
 
     def status(self, plan, upload):
-        """Read only the prepare intent. Never open a writer or renew its lease."""
+        """Read the prepare intent and any committed recovery receipt. Never open a writer or renew its lease."""
         require(re.fullmatch('[a-f0-9]{64}', plan))
         require(re.fullmatch('[A-Za-z0-9_-]{11}', upload))
         lock_path = self.directory / 'migration.lock'
@@ -173,22 +173,40 @@ class MigrationService:
         with lock_path.open('rb') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH)
             with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
-                row = db.execute(
-                    "SELECT receipt FROM event WHERE plan=? AND upload=? AND step='prepare'",
-                    (plan, upload),
-                ).fetchone()
+                steps = {
+                    step: (scope, receipt)
+                    for step, scope, receipt in db.execute(
+                        'SELECT step,scope,receipt FROM event WHERE plan=? AND upload=? '
+                        "AND step IN ('prepare','stage','lockUndo')",
+                        (plan, upload),
+                    )
+                }
+        row = steps.get('prepare')
         if not row:
             return dict(prepared=False, pending=False)
-        if row[0] is None:
+        if row[1] is None:
             return dict(prepared=False, pending=True)
-        reply = json.loads(row[0])
+        reply = json.loads(row[1])
         require(
             reply['planHash'] == plan
             and reply['uploadId'] == upload
             and reply['action'] == 'prepare'
             and reply['version'] == 1
         )
-        return dict(prepared=True, pending=False)
+        status = dict(prepared=True, pending=False)
+        stage = steps.get('stage')
+        if stage and stage[1] is not None and 'lockUndo' not in steps:
+            receipt = json.loads(stage[1])
+            require(
+                stage[0] == row[0] == reply['scope'] == receipt['scope']
+                and receipt['planHash'] == plan
+                and receipt['uploadId'] == upload
+                and receipt['action'] == 'stage'
+                and receipt['version'] == 1
+                and receipt['proof']['recoveryVerified'] is True
+            )
+            status['stage'] = receipt
+        return status
 
     def _lease(self, db, scope, args):
         expires = args[-1]
