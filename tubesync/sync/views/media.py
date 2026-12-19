@@ -477,6 +477,10 @@ class MediaContent(DetailView):
 
     def dispatch(self, request, *args, **kwargs):
         self.object = self.get_object()
+        # A shared occurrence has no private file. Only the authenticated
+        # bridge projects its owner, and Plex handles member playback.
+        if not self.object.media_file:
+            return HttpResponseNotFound()
         # development direct file stream - DO NOT USE PRODUCTIVLY
         if settings.DEBUG and 'runserver' in sys.argv:
             # get media URL

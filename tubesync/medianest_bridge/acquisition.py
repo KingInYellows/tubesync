@@ -1,0 +1,471 @@
+"""Single-copy branch of TubeSync's existing rate-limited download task."""
+
+import errno
+import fcntl
+import json
+import os
+from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+
+from sync.choices import TaskQueue, Val, YouTube_SourceType
+from sync.creator_episode import EpisodeHold, reserve_episode
+
+from . import captions, policy, publication
+from .legacy_inventory import check_legacy, inventory_ready
+from .models import ManagedUpload
+from .ownership import (
+    OwnershipHold,
+    attach,
+    eligible_media,
+    is_managed_source,
+    locked_upload,
+    save_upload,
+)
+from .transfer import transfer, verify_video
+
+
+def intercept(media):
+    return is_managed_source(media.source) and (
+        os.getenv('MEDIANEST_SINGLE_COPY') == 'enabled' or policy.protected()
+    )
+
+
+def _active():
+    if not policy.writable() or not inventory_ready():
+        raise OwnershipHold('WRITER_PAUSED')
+
+
+def _require_claim(owner, token):
+    if owner.claim_token != token:
+        raise OwnershipHold('STALE_WORKER')
+    _active()
+    media = [
+        item
+        for item in eligible_media(owner)
+        if item.loaded_metadata.get('channel_id') == owner.creator_id
+        and item.loaded_metadata.get('id') == owner.upload_id
+        and (
+            item.source.source_type != YouTube_SourceType.CHANNEL_ID
+            or item.source.key == owner.creator_id
+        )
+    ]
+    if not media:
+        raise OwnershipHold('NO_ELIGIBLE_SOURCE')
+    return media
+
+
+def _reserve(media, owner):
+    expected = owner.creator_id
+    if media.source.source_type == YouTube_SourceType.CHANNEL_ID:
+        if expected and media.source.key != expected:
+            raise EpisodeHold('CREATOR_CONFLICT')
+        expected = media.source.key
+    return reserve_episode(
+        dataset=owner.dataset,
+        upload_id=media.key,
+        metadata=media.loaded_metadata,
+        extension=media.source.extension,
+        expected_channel_id=expected,
+    )
+
+
+def _claim(media, token, reservation):
+    """Called only while holding this owner's generation-specific worker.lock."""
+    with locked_upload(media.key) as owner:
+        if (
+            owner.pk != reservation.pk
+            or owner.generation != reservation.generation
+            or not owner.occurrences.filter(
+                pk=media.pk, attached=True, generation=owner.generation
+            ).exists()
+        ):
+            raise OwnershipHold('STALE_GENERATION')
+        if owner.state in ('deleting', 'removed', 'missing'):
+            raise OwnershipHold('OWNER_UNAVAILABLE')
+        # A retry can arrive before an interrupted worker's lease expires.
+        # The exclusive file lock rules out a live transfer. Retire any old
+        # token under the row lock, including when reservation now fails.
+        if owner.claim_token or owner.lease_until:
+            save_upload(owner, claim_token=None, lease_until=None)
+        if not eligible_media(owner):
+            raise OwnershipHold('NO_ELIGIBLE_SOURCE')
+        try:
+            episode = _reserve(media, owner)
+        except EpisodeHold as error:
+            if owner.state not in ('staged', 'complete'):
+                save_upload(owner, state='held', reason=str(error))
+            return None
+        if owner.state == 'complete':
+            target = publication.local(owner.relative_path)
+            expected = owner.manifest['files'][owner.relative_path]
+            if not publication.matches(target, expected):
+                save_upload(owner, state='missing', reason='FILE_MISSING')
+                return None
+        elif owner.state != 'staged':
+            policy.freeze_policy(owner)
+            save_upload(
+                owner,
+                state='acquiring',
+                creator_id=episode.show.channel_id,
+                relative_path=episode.relative_path,
+            )
+        save_upload(
+            owner,
+            claim_token=token,
+            reason=None,
+            staging_path=f'.medianest-staging/{owner.pk}/{owner.generation}',
+            lease_until=timezone.now() + timedelta(seconds=settings.MAX_RUN_TIME),
+        )
+        return owner, episode
+
+
+def _reserve_transfer(owner, stage, target):
+    """Fence recovery to this generation's private, unpublished scratch file."""
+    directory = stage.stat()
+    slot = {
+        'generation': owner.generation,
+        'directory': [directory.st_dev, directory.st_ino],
+        'name': target.name,
+    }
+    with locked_upload(owner.upload_id) as current:
+        _require_claim(current, owner.claim_token)
+        if (
+            current.generation != owner.generation
+            or current.state != 'acquiring'
+            or current.relative_path != owner.relative_path
+            or publication.local(current.relative_path).exists()
+            or target.is_symlink()
+        ):
+            raise OwnershipHold('UNCONFIRMED_VIDEO')
+        if target.exists():
+            # An interrupted transfer never attested successful processing.
+            # Never unlink a final file, a shared inode or an unknown target.
+            if (
+                current.manifest != {'attempt': slot}
+                or not target.is_file()
+                or target.stat().st_nlink != 1
+            ):
+                raise OwnershipHold('UNCONFIRMED_VIDEO')
+            target.unlink()
+            publication.sync_directory(stage)
+        save_upload(current, manifest={'attempt': slot})
+
+
+def _stage_video(media, owner, episode, stage):
+    """Never infer successful postprocessing from a filename alone."""
+    target = stage / Path(episode.relative_path).name
+    marker = stage / 'transfer.json'
+    probe = stage / 'probe.json'
+    if marker.is_symlink() or probe.is_symlink():
+        raise OwnershipHold('STAGING_MISMATCH')
+    if marker.exists() or probe.exists():
+        data = json.loads((marker if marker.exists() else probe).read_text())
+        if data['token'] != str(owner.pk) or data['generation'] != owner.generation:
+            raise OwnershipHold('STAGING_MISMATCH')
+        if data['video'] != publication.proof(target):
+            raise OwnershipHold('STAGING_MISMATCH')
+        if not marker.exists():
+            verify_video(target)
+            publication.receipt(stage, data)
+        cuts = data['cuts']
+    else:
+        publication.require_publication_mount(stage, episode.relative_path)
+        _reserve_transfer(owner, stage, target)
+        cuts = transfer(media, owner, target)
+        publication.receipt(
+            stage,
+            {
+                'token': str(owner.pk),
+                'generation': owner.generation,
+                'video': publication.proof(target),
+                'cuts': cuts,
+            },
+        )
+    return cuts
+
+
+def _prepare(media, owner, episode, stage):
+    try:
+        cuts = _stage_video(media, owner, episode, stage)
+    except OwnershipHold as error:
+        if error.reason == 'INVALID_VIDEO':
+            # Only a definitive rejection invalidates a probe receipt. A
+            # timeout or interrupted probe retries the same attested video.
+            probe = stage / 'probe.json'
+            target = stage / Path(episode.relative_path).name
+            with locked_upload(owner.upload_id) as current:
+                _require_claim(current, owner.claim_token)
+                if (
+                    current.generation == owner.generation
+                    and current.state == 'acquiring'
+                    and not (stage / 'transfer.json').exists()
+                    and not probe.is_symlink()
+                    and probe.is_file()
+                ):
+                    data = json.loads(probe.read_text())
+                    if (
+                        data['token'] == str(owner.pk)
+                        and data['generation'] == owner.generation
+                        and publication.matches(target, data['video'])
+                    ):
+                        # The next paced attempt still has to pass every
+                        # scratch-file check before replacing the output.
+                        probe.unlink()
+                        publication.sync_directory(stage)
+        raise
+    manifest = publication.stage_bundle(stage, episode, media, cuts)
+    with locked_upload(media.key) as current:
+        _require_claim(current, owner.claim_token)
+        save_upload(current, state='staged', manifest=manifest)
+
+
+def _finish(owner, episode, stage, on_published):
+    with locked_upload(owner.upload_id) as current:
+        media = _require_claim(current, owner.claim_token)
+        publishing = current.state == 'staged'
+        if publishing:
+            publication.publish(current, episode, stage)
+        elif current.state != 'complete':
+            raise OwnershipHold('STALE_WORKER')
+        size = current.manifest['files'][current.relative_path]['size']
+        save_upload(
+            current,
+            state='complete',
+            size_bytes=size,
+            sidecars=captions.plan(current.sidecars, media),
+        )
+        # Notify only for the first committed publication. Subsequent caption
+        # work or a reuse of this generation must not rescan the library.
+        if publishing and on_published is not None:
+            transaction.on_commit(on_published, robust=True)
+
+
+def _queue_captions(owner):
+    from common.models import TaskHistory
+    from sync.tasks import download_shared_captions
+
+    TaskHistory.schedule(
+        download_shared_captions,
+        str(owner.pk),
+        owner.generation,
+        remove_duplicates=True,
+        vn_fmt='Fetching subtitles for "{}"',
+        vn_args=(owner.upload_id,),
+    )
+
+
+def _next_track(owner, media):
+    desired = captions.requested(media)
+    return next(
+        (
+            t
+            for t in owner.sidecars
+            if t['state'] == 'pending' and (t['language'], t['automatic']) in desired
+        ),
+        None,
+    )
+
+
+def _publish_caption(owner, stage):
+    """Replay the exact inode across a crash after link or before commit."""
+    with locked_upload(owner.upload_id) as current:
+        media = _require_claim(current, owner.claim_token)
+        pending = current.manifest.get('placing')
+        if not pending:
+            return
+        track = current.sidecars[pending['index']]
+        lang, auto = track['language'], track['automatic']
+        key = str(
+            Path(current.relative_path).with_suffix(
+                f'.{"auto." if auto else ""}{lang}.vtt'
+            )
+        )
+        stamp = pending['proof']
+        staged = stage / f'caption-{pending["index"]}.vtt'
+        final = publication.local(key)
+        if (lang, auto) in captions.requested(media) or final.exists():
+            publication.place(staged, key, stamp)
+            current.manifest['files'][key] = stamp
+            track['state'] = 'ready'
+        elif publication.matches(staged, stamp):
+            # The last requester withdrew before publication.
+            staged.unlink()
+        publication.sync_directory(stage)
+        del current.manifest['placing']
+        save_upload(current, sidecars=current.sidecars, manifest=current.manifest)
+
+
+def _captions(owner, stage):
+    _publish_caption(owner, stage)
+    for _ in range(4):
+        with locked_upload(owner.upload_id) as current:
+            media = _require_claim(current, owner.claim_token)
+            track = _next_track(current, media)
+            if not track:
+                return
+            cuts = current.manifest.get('cuts')
+        with TemporaryDirectory(dir=stage) as tmp:
+            try:
+                content = captions.fetch_track(media[0].url, track, tmp, cuts)
+                state = 'ready' if content else 'unavailable'
+            except Exception:  # noqa: BLE001 - optional captions cannot fail the video
+                content, state = None, 'failed'
+        with locked_upload(owner.upload_id) as current:
+            media = _require_claim(current, owner.claim_token)
+            if (track['language'], track['automatic']) not in captions.requested(media):
+                continue
+            index = current.sidecars.index(track)
+            if not content:
+                current.sidecars[index]['state'] = state
+                save_upload(current, sidecars=current.sidecars)
+                continue
+            # Write into the private staging area and commit the proof
+            # BEFORE linking. Never truncate a potentially published inode.
+            path = stage / f'caption-{index}.vtt'
+            temp = stage / str(uuid4())
+            with temp.open('xb') as handle:
+                handle.write(content)
+            os.replace(temp, path)
+            current.manifest['placing'] = {
+                'index': index,
+                'proof': publication.proof(path),
+            }
+            publication.sync_directory(stage)
+            save_upload(current, manifest=current.manifest)
+        _publish_caption(owner, stage)
+    with locked_upload(owner.upload_id) as current:
+        more = _next_track(current, _require_claim(current, owner.claim_token))
+    if more:
+        _queue_captions(current)
+
+
+def continue_captions(file_id, generation):
+    """A delayed job can never claim a new video or generation."""
+    from sync.tasks import wait_for_errors
+
+    row = ManagedUpload.objects.filter(
+        pk=file_id, generation=generation, state='complete', dataset='default'
+    ).first()
+    if not row or not policy.writable() or not inventory_ready():
+        return
+    wait_for_errors(
+        row,
+        queue_name=Val(TaskQueue.LIMIT),
+        task_name='sync.tasks.download_shared_captions',
+    )
+    stage = publication.local(f'.medianest-staging/{row.pk}/{generation}')
+    with (stage / 'worker.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        token = uuid4()
+        with locked_upload(row.upload_id) as owner:
+            if (
+                owner.pk != row.pk
+                or owner.generation != generation
+                or owner.state != 'complete'
+                or not publication.matches(
+                    publication.local(owner.relative_path),
+                    owner.manifest['files'][owner.relative_path],
+                )
+            ):
+                return
+            # As in _claim, the generation lock permits immediate takeover.
+            # Rotate the token before replaying any pending caption placement.
+            media = eligible_media(owner)
+            if not media:
+                return
+            save_upload(
+                owner,
+                claim_token=token,
+                lease_until=timezone.now() + timedelta(seconds=settings.MAX_RUN_TIME),
+                sidecars=captions.plan(owner.sidecars, media),
+            )
+        try:
+            _captions(owner, stage)
+        finally:
+            _release(owner.upload_id, token, None)
+
+
+def _release(upload_id, token, reason):
+    with locked_upload(upload_id) as current:
+        if current.claim_token != token:
+            return
+        state = current.state
+        if state == 'acquiring':
+            state = (
+                'failed' if reason in ('TRANSFER_FAILED', 'STORAGE_FULL') else 'held'
+            )
+        save_upload(
+            current, state=state, reason=reason, claim_token=None, lease_until=None
+        )
+
+
+def acquire(media, override=False, *, on_published=None):
+    """Join before waiting. A second worker cannot publish an expired claim."""
+    if not policy.writable() or not inventory_ready():
+        return 'WRITER_PAUSED'
+    if (
+        not ManagedUpload.objects.filter(dataset='default', upload_id=media.key)
+        .exclude(state='removed')
+        .exists()
+    ):
+        evidence = check_legacy(upload_id=media.key)
+        if evidence.outcome != 'new':
+            return evidence.reason or 'LEGACY_REFERENCE'
+    try:
+        owner = attach(media, override=override)
+    except OwnershipHold as error:
+        return error.reason
+    token = uuid4()
+    stage = publication.local(f'.medianest-staging/{owner.pk}/{owner.generation}')
+    stage.mkdir(parents=True, exist_ok=True)
+    # A slow but live transfer retains this OS lock past a lease timeout.
+    # Process exit releases the lock. The durable token also fences stale
+    # workers after a storage interruption or manual recovery.
+    with (stage / 'worker.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            # If the video is already complete, the worker may have
+            # planned its last track before this new membership committed.
+            if (
+                owner.state == 'complete'
+                and captions.plan(owner.sidecars, [media]) != owner.sidecars
+            ):
+                _queue_captions(owner)
+            return 'JOINING'
+        try:
+            claimed = _claim(media, token, owner)
+        except OwnershipHold as error:
+            return error.reason
+        if not claimed:
+            return 'JOINING_OR_HELD'
+        owner, episode = claimed
+        reason = None
+        try:
+            if owner.state == 'acquiring':
+                _prepare(media, owner, episode, stage)
+            _finish(owner, episode, stage, on_published)
+            try:
+                _captions(owner, stage)
+            except Exception:
+                # Failed publication can be resumed without another transfer.
+                _queue_captions(owner)
+                raise
+            return 'COMPLETE'
+        except OwnershipHold as error:
+            reason = error.reason
+            return reason
+        except OSError as error:
+            reason = 'STORAGE_FULL' if error.errno == errno.ENOSPC else 'STORAGE_ERROR'
+            raise
+        except Exception:
+            reason = 'TRANSFER_FAILED'
+            raise
+        finally:
+            _release(media.key, token, reason)

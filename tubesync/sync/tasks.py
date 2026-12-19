@@ -1335,6 +1335,9 @@ def upgrade_media(media_id):
         # Task triggered but the media no longer exists, do nothing
         raise CancelExecution(_('no such media'), retry=False) from e
     else:
+        from medianest_bridge.acquisition import intercept
+        if intercept(media):
+            raise CancelExecution(_('shared uploads cannot be recut'), retry=False)
         if not media.downloaded:
             raise CancelExecution(_('media not downloaded'))
         format_str = media.get_format_str()
@@ -1717,6 +1720,13 @@ def on_complete_download_media_image(signal_name, task_obj, exception_obj=None, 
         huey.result(preserve=False, id=task_obj.id)
 
 
+@db_task(delay=60, priority=50, retries=2, retry_delay=300, queue=Val(TaskQueue.LIMIT))
+def download_shared_captions(file_id, generation):
+    from medianest_bridge.acquisition import continue_captions
+
+    continue_captions(file_id, generation)
+
+
 @db_task(delay=60, priority=70, timeout=max(0, settings.MAX_RUN_TIME-600), context=True, queue=Val(TaskQueue.LIMIT))
 def download_media_file(media_id, override=False, *, task=None):
     '''
@@ -1755,7 +1765,9 @@ def download_media_file(media_id, override=False, *, task=None):
             log.info(f'Not downloading media: {media} (UUID: {media.pk}), '
                      'it was skipped while the task waited')
             return
-        filepath = media.filepath
+        from medianest_bridge.acquisition import acquire, intercept
+        shared = intercept(media)
+        filepath = None if shared else media.filepath
         container = format_str = None
         log.info(f'Downloading media: {media} (UUID: {media.pk}) to: "{filepath}"')
         worker_pid = os.getpid()
@@ -1772,6 +1784,12 @@ def download_media_file(media_id, override=False, *, task=None):
             delay=terminate_queue_worker.settings.get('delay', 60 * 60),
         )
         try:
+            if shared:
+                result = acquire(
+                    media, override=override, on_published=schedule_media_servers_update,
+                )
+                log.info('Shared acquisition %s: %s', media.pk, result)
+                return
             format_str, container = media.download_media()
         except FormatUnavailableError as e:
             media.failed_format(e.format, cause=e.exc, exc=e)
