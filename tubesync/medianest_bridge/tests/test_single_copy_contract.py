@@ -94,6 +94,22 @@ class SingleCopyContractTests(SimpleTestCase):
                 with self.subTest(name=name, invalid=change):
                     self.assertFalse(validator.is_valid(states[name] | change))
 
+    def test_integer_limits_match_the_consumer(self):
+        maximum = 2**53 - 1
+        policy = self.examples['policy']
+        refused = self.examples['removals']['refused']
+        for name, example, field in (
+            ('SingleCopyRemovalRequest', self.examples['removalRequest'], 'generation'),
+            ('SingleCopyRemoval', refused, 'generation'),
+            ('SingleCopyRemoval', refused, 'referenceCount'),
+            ('SingleCopyPolicy', policy, 'version'),
+            ('SingleCopyPolicyUpdate', {'sponsorBlock': True}, 'version'),
+        ):
+            with self.subTest(schema=name, field=field):
+                schema = self._validator(name)
+                schema.validate(example | {field: maximum})
+                self.assertFalse(schema.is_valid(example | {field: maximum + 1}))
+
     def test_protected_items_require_a_matching_kind_and_snapshot(self):
         media = self._validator('MediaItem')
         protected = self._validator('ProtectedMediaItem')
@@ -126,6 +142,15 @@ class SingleCopyContractTests(SimpleTestCase):
             'filename': None,
             'sizeBytes': None,
         }
+        add = self._validator('AddVideoResult')
+        protected_add = self._validator('ManagedAddResult')
+        add.validate(plain)
+        add.validate(managed)
+        protected_add.validate(managed)
+        self.assertFalse(protected_add.is_valid(plain))
+        for invalid in (historical, unclaimed, plain | {'singleCopyKind': 'managed'}):
+            self.assertFalse(add.is_valid(invalid))
+            self.assertFalse(protected_add.is_valid(invalid))
         for valid in (managed, historical, unclaimed):
             protected.validate(valid)
         for invalid in (
