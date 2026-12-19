@@ -2629,6 +2629,14 @@ components:
           type: string
           pattern: "^[A-Za-z0-9_-]{11}$"
 
+    SingleCopyUuidOrNull:
+      description: UUIDs compare by value regardless of hex case. Null denotes an unbound file only.
+      type: [string, "null"]
+      format: uuid
+      minLength: 36
+      maxLength: 36
+      pattern: '^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$'
+
     SingleCopyState:
       type: object
       description: >-
@@ -2694,15 +2702,9 @@ components:
               sizeBytes: { type: "null" }
               outcome: { not: { enum: [reused, legacy] } }
       properties:
-        occurrenceId:
-          type: string
-          format: uuid
-          pattern: '^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$'
+        occurrenceId: { type: string, $ref: "#/components/schemas/SingleCopyUuidOrNull" }
         uploadId: { type: string, pattern: '^[A-Za-z0-9_-]{11}$' }
-        fileId:
-          type: [string, "null"]
-          format: uuid
-          pattern: '^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$'
+        fileId: { type: [string, "null"], $ref: "#/components/schemas/SingleCopyUuidOrNull" }
         generation: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
         revision: { type: integer, minimum: 1, maximum: 9007199254740991 }
         creatorId: { type: [string, "null"], pattern: '^UC[A-Za-z0-9_-]{22}$' }
@@ -2756,7 +2758,7 @@ components:
       required: [uploadId, fileId, generation, deleteFiles]
       oneOf:
         - properties:
-            fileId: { type: string, format: uuid }
+            fileId: { type: string }
             generation: { type: integer, minimum: 1, maximum: 9007199254740991 }
         - properties:
             fileId: { type: "null" }
@@ -2764,7 +2766,7 @@ components:
             deleteFiles: { const: false }
       properties:
         uploadId: { type: string, pattern: '^[A-Za-z0-9_-]{11}$' }
-        fileId: { type: [string, "null"], format: uuid }
+        fileId: { type: [string, "null"], $ref: "#/components/schemas/SingleCopyUuidOrNull" }
         generation: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
         deleteFiles:
           type: boolean
@@ -2786,7 +2788,7 @@ components:
           outcome: { const: verified }
       then:
         properties:
-          fileId: { type: string, format: uuid }
+          fileId: { type: string }
           generation: { type: integer, minimum: 1, maximum: 9007199254740991 }
           referenceCount: { const: 0 }
           reason: { type: "null" }
@@ -2798,10 +2800,10 @@ components:
           properties:
             reason: { type: string }
       properties:
-        sourceId: { type: string, format: uuid }
-        occurrenceId: { type: string, format: uuid }
+        sourceId: { type: string, $ref: "#/components/schemas/SingleCopyUuidOrNull" }
+        occurrenceId: { type: string, $ref: "#/components/schemas/SingleCopyUuidOrNull" }
         uploadId: { type: string, pattern: '^[A-Za-z0-9_-]{11}$' }
-        fileId: { type: [string, "null"], format: uuid }
+        fileId: { type: [string, "null"], $ref: "#/components/schemas/SingleCopyUuidOrNull" }
         generation: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
         outcome:
           type: string
