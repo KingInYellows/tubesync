@@ -11,6 +11,7 @@ from ._migrations import (
 # then the classes that depend on them follow.
 
 from .media_server import MediaServer
+from .creator import CreatorShow, CreatorEpisode
 
 from .source import Source
 from .media import Media
@@ -19,6 +20,7 @@ from .metadata_format import MetadataFormat
 
 # ruff: ignore[RUF022]
 __all__ = [
+    'CreatorShow', 'CreatorEpisode',
     'get_media_file_path', 'get_media_thumb_path',
     'media_file_storage', 'MediaServer', 'Source',
     'Media', 'Metadata', 'MetadataFormat',
