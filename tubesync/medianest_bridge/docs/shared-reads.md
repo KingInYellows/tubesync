@@ -10,9 +10,13 @@ The media page and single-link responses share one serializer. An existing
 download keeps its original fields. A new, unclaimed occurrence has no
 provisional file ID. One proven historical reference is read-only. Multiple
 historical paths yield a hold, even when all paths are valid. A current
-managed binding reports the owner generation, revision and cut. Before
-reporting completion, TubeSync checks the occurrence's creator and the
-stored file identity. It never infers a Plex match. A skipped or paused
+managed binding reports the owner's generation and revision. When present,
+`policyVersion` and `sponsorBlock` describe the household policy assigned
+to the transfer. Neither field proves that any segment was cut. The transfer
+manifest records the verified cut timeline in `cuts`, which can be unknown.
+
+Before reporting completion, TubeSync checks the occurrence's creator and
+the stored file identity. It never infers a Plex match. A skipped or paused
 source retains its membership but cannot transfer an upload. A verified managed
 file still reads `downloaded` with `eligible: false` while its source is
 paused, or after an age cap or filter excludes it. A manual skip reads
