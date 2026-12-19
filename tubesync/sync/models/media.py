@@ -907,7 +907,9 @@ class Media(models.Model):
         if cached:
             return deepcopy(cached)
         data = None
-        if getattr(settings, 'SHRINK_OLD_MEDIA_METADATA', False):
+        if getattr(settings, 'SHRINK_OLD_MEDIA_METADATA', False) and not getattr(
+            self, '_skip_metadata_reduction', False
+        ):
             data = self.reduce_data
         try:
             if not data:

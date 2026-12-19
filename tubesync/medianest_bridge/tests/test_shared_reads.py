@@ -11,7 +11,7 @@ from django.utils import timezone
 from huey import MemoryHuey
 
 from sync.choices import IndexSchedule
-from sync.models import Media, Source
+from sync.models import Media, Metadata, Source
 
 from ..legacy_inventory import build_inventory
 from ..models import HouseholdPolicy, ManagedUpload
@@ -670,6 +670,34 @@ class SharedReadTests(BridgeTestCase):
         self.assertEqual(response.json()['normalizedState'], 'downloaded')
         self.assertEqual(video.read_bytes(), b'legacy')
         self.assertFalse(ManagedUpload.objects.exists())
+
+    def test_legacy_retry_does_not_compact_stored_metadata_to_check_duration(self):
+        _, second, _ = self.legacy_reference(direct=False)
+        source = Source.objects.filter(pk=second.source_id)
+        source.update(filter_seconds=120, filter_seconds_min=True)
+        Media.objects.filter(pk=second.pk).update(
+            skip=True,
+            manual_skip=True,
+            duration=None,
+            metadata=json.dumps({'_using_table': True}),
+        )
+        stored = {'id': UPLOAD, 'duration': 60, 'heatmap': list(range(100))}
+        metadata = Metadata.objects.create(media=second, key=UPLOAD, value=stored)
+        with self.settings(SHRINK_OLD_MEDIA_METADATA=True):
+            refused = self.control(second, 'retry')
+            self.assertEqual(refused.status_code, 409, refused.content)
+            self.assertEqual(refused.json()['code'], 'MEDIA_BUSY')
+            second.refresh_from_db()
+            self.assertTrue(second.skip and second.manual_skip)
+            self.assertIsNone(second.duration)
+            metadata.refresh_from_db()
+            self.assertEqual(metadata.value, stored)
+            source.update(filter_seconds=30)
+            restored = self.control(second, 'retry')
+            self.assertEqual(restored.status_code, 202, restored.content)
+            self.assertEqual(restored.json()['normalizedState'], 'downloaded')
+            metadata.refresh_from_db()
+            self.assertEqual(metadata.value, stored)
 
     def test_retry_cannot_override_an_age_cap_to_restore_a_legacy_reference(self):
         _, second, _ = self.legacy_reference()

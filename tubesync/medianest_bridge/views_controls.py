@@ -423,6 +423,9 @@ def _shared_control_response(media, request_id, *, retry):
         # Recheck the same filters as media_post_save. Supply the duration
         # in memory so filter_duration cannot save it and trigger new work.
         media.skip = media.manual_skip = False
+        # Duration and custom filters may read metadata. Even a refused
+        # retry must leave the stored metadata untouched.
+        media._skip_metadata_reduction = True
         if media.source.filter_seconds and not media.duration:
             media.duration = media.metadata_duration
         filter_media(media)
