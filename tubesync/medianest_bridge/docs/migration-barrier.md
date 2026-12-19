@@ -47,7 +47,7 @@ this code cannot attest deployed worker behavior.
 Use the [isolated Django runner](../../../scripts/migration_lab/README.md)
 to exercise both the barrier and its bridge contract.
 
-## Lost prepare and stage replies
+## Lost prepare, stage and adoption replies
 
 The authenticated, read-only `GET migration?planHash=<digest>&uploadId=<id>`
 looks up one prepare intent without running an inventory or changing a lease.
@@ -63,7 +63,8 @@ original plan, exact target epoch and source evidence available.
 The optional `stage` and `adopt` fields contain committed recovery and
 adoption receipts for this plan and upload until reversal starts. A pending
 step earns no credit. For adoption verify the destination, owner, generation
-and selected content as well as the prior stage receipt. Compare action, version, scope, plan, upload and recovery proof
+and selected content as well as the prior stage receipt. Compare action,
+version, scope, plan, upload and recovery proof
 against the open intent before subtracting the booked allocation once.
 Never infer ownership of the copy from a drop in free space.
 
@@ -72,7 +73,8 @@ reply, replay the verification under the same scope and compare the observed
 result with the receipt. An expired lease needs an explicitly renewed grant.
 
 If the original window expired, a separately approved undo may supply a later
-expiry for the identical scope. Status describes historical receipts only. Use the reverse journal to check whether undo is already
+expiry for the identical scope. Status describes historical receipts only. Use the reverse
+journal to check whether undo is already
 complete. Never retry a forward step after reversal starts.
 
 Both release actions repeat the storage verification under the current lease.
@@ -80,3 +82,28 @@ A durable check binds the proof digest to the token before dropping the fence.
 After a lost release response the bridge can recognize a completed drop without
 taking a new lease over intervening work. A different token, unverified proof
 or conflicting generation stops the operation.
+
+
+## Consistent full restore
+
+1. Stop the operation and keep all writers, scanners and queues fenced. Save
+   the interrupted state separately, including the barrier database, identity,
+   operation journal, held leases and generations, database and task stores,
+   library, parked originals, recovery vault and settings. Never overwrite a
+   later change to force a journal match.
+2. Rehearse restoration to isolated storage from the same verified cutoff.
+   Include MediaNest's database and queue and the corresponding Plex snapshot.
+   Compare every component digest, source relationship, file, hard link,
+   ownership generation and pending job. Account for legitimate later changes
+   separately. Cross-check each intent against actual files and both journals.
+3. A copied barrier has a different physical identity. Do not edit its identity
+   file, reuse its old tokens or restart that operation on the clone. Keep the
+   old operation stopped. Record the disposition of every claim, interrupted
+   write and generation fence with the original evidence. Any discrepancy
+   keeps recovery on hold.
+4. Once reconciliation is independently accepted, close the old operation.
+   A separately authorized reassessment must use a fresh target epoch, a new
+   private barrier and fresh mount, owner and queue checks. Invalidate old
+   grants and cursors. Reconcile or quarantine delayed jobs against the new
+   generations before considering writer release. Neither the rehearsal nor
+   this procedure approves a live restore or restart.

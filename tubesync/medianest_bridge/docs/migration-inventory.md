@@ -45,13 +45,14 @@ A complete response contains `version: 1`, `dataset`, `complete: true`,
 single-copy tables allows read-only reconciliation. An absent ownership model
 cannot authorize adoption. Capability checks remain separate.
 
-A video row includes exact upload and uploader IDs, candidate IDs, relative
+A video row includes exact `uploadId` and `creatorId` fields, candidate IDs, relative
 path, media and source UUIDs, generation, SHA-256, size, time and storage
 evidence, ownership, sidecar paths, probe evidence and holds. Missing files
 are distinguished from an unknown path in catalog `presence`. Orphaned files
 remain held even when the terminal bracketed ID, NFO or per-video metadata
 agree. Shared sidecars carry all matching video paths. Source artwork remains
-independent. Completed or in-flight removal evidence requires reconciliation.
+independent. The provider field `uploader_id` helps detect conflicting
+identity evidence and is absent from the export. Completed or in-flight removal evidence requires reconciliation.
 
 Equal SHA-256 values never establish upload identity or physical savings.
 Group hard links by device and inode. Linux FIEMAP shared extents are a

@@ -23,10 +23,14 @@ plan hash and complete original file, generation and occurrence set.
    rolled-back transaction. It stages the selected bytes and compatible
    sidecars in a private sibling of the library and records original versus
    regenerated NFO evidence. Only the selected metadata is served. Recovery
-   retains all versions. An existing verified managed bundle stays in place.
+   retains all versions. The serving manifest must pass the pinned owner's
+   validation, including an episode NFO and supported sidecar names. Hold
+   incompatible items such as SRT captions without rewriting the source. An existing verified managed bundle stays in place.
 4. Before publication, Linux no-replace renames park original inodes outside
    the scanner. Their hard-link topology survives. Shared show metadata must
-   match exactly and unrelated artwork remains untouched. Publish the video
+   match exactly and unrelated artwork remains untouched. A show file and its
+   creator row must agree before reuse. Only the verified before and after
+   transaction states can establish ownership of a newly created row. Publish the video
    last. Verify decoding and content again. In one Django transaction commit
    the actual creator reservation, owner and occurrence links, and clear the
    legacy Media file and downloaded flag. No source is created or reactivated.
@@ -53,7 +57,11 @@ On a lost reply, re-enter the open step through the serialized bridge.
 Exactly one recorded location must hold each original or staged inode.
 Compare inode, device, size, permissions, link count, modification time and
 digest. Initial generation checks include change time. Renames can change it
-on every hard link. Before a database commit the adapter records the exact
+on every hard link. A retry needs the recorded
+post-rename generation and must flush both directories before accepting
+the move. A crash between rename and generation recording requires manual
+reconciliation even when the same inode is visible. Before a database
+commit the adapter records the exact
 expected post-state in the private journal. A retry accepts the prior or
 the exact committed state. Anything else requires reconciliation.
 
@@ -64,8 +72,8 @@ foreign path, edited byte or damaged recovery copy stops reversal. Withdraw the
 published video before restoring old paths. Never overwrite a competing file.
 Verify the restored database and original inodes. Empty creator directories,
 recovery copies, staged files and the journal remain for review. No purge is
-scheduled. If the journal or storage is lost, use the consistent full restore
-procedure in isolation.
+scheduled. If the journal or storage is lost, use the [consistent full restore
+procedure](migration-barrier.md#consistent-full-restore) in isolation.
 
 ## Reproducible checks
 
