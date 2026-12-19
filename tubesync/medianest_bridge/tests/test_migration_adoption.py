@@ -1,5 +1,6 @@
 """Crash and reversal exercises for the pinned single-copy model snapshot."""
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -33,10 +34,16 @@ class NoReplaceTests(SimpleTestCase):
         src, dst = root / 'source', root / 'destination'
         src.write_bytes(b'planned')
         dst.write_bytes(b'later')
-        with self.assertRaises(OSError):
+        identity = src.stat()
+        with self.assertRaises(OSError) as failure:
             move(src, dst)
+        self.assertEqual(failure.exception.errno, errno.EEXIST)
         self.assertEqual(dst.read_bytes(), b'later')
         self.assertEqual(src.read_bytes(), b'planned')
+        fresh = root / 'unused'
+        move(src, fresh)
+        self.assertFalse(src.exists())
+        self.assertTrue(os.path.samestat(identity, fresh.stat()))
 
 
 @skipUnless(HAS_OWNER, 'Explicit single-copy capabilities unavailable on base branch')
@@ -410,6 +417,22 @@ class AdoptionTests(TestCase):
             late.rename(late.parent / 'unrelated.srt')
         self.step('undo')
 
+    def test_existing_staged_entry_requires_successful_parent_sync(self):
+        self.prepare()
+        self.step('stage')
+        work = next(self.base.glob('.custody-*'))
+        with patch('medianest_bridge.migration_adoption._sync', side_effect=OSError):
+            self.assertRaises(OSError, self.step, 'adopt')
+            staged = list(work.iterdir())
+            self.assertEqual(len(staged), 1)
+            self.assertRaises(OSError, self.step, 'adopt')
+            self.assertEqual(list(work.iterdir()), staged)
+        self.assertTrue(self.asset.exists())
+        self.assertFalse(self.target.exists())
+        self.step('adopt')
+        self.step('undo')
+        self.assertTrue(self.asset.exists())
+
     def test_same_bytes_generation_change_after_placement_intent(self):
         self.prepare()
         self.step('stage')
@@ -420,7 +443,7 @@ class AdoptionTests(TestCase):
         self.assertRaises(ValueError, self.step, 'adopt')
         self.assertTrue(self.asset.exists())
 
-    def test_rename_lost_receipt_reconciles_by_exact_inode(self):
+    def test_rename_lost_receipt_reconciles_by_recorded_generation(self):
         self.prepare()
         self.step('stage')
         from ..migration_storage import Moves

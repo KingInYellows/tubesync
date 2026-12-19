@@ -13,6 +13,7 @@ from django.db import transaction
 from .migration_bindings import Bindings
 from .migration_bridge import fingerprint, require
 from .migration_storage import (
+    _sync,
     journal,
     load,
     local,
@@ -281,6 +282,7 @@ class _Operation:
             )
             require(stamp['mode'] == mode and stamp['sha256'] == expected)
             require((stamp['uid'], stamp['gid']) == (os.geteuid(), os.getegid()))
+            _sync(staged.parent)
             stamps[dest] = stamp
             generations[dest] = _generation(staged.lstat())
         if not self.reuse:
@@ -317,23 +319,27 @@ class _Operation:
         for name, expected in state['originals'].items():
             on_disk = self._original(name)
             parked = self._parked(name)
+            served = on_disk.exists()
             if name in layout['keep']:
-                require(not parked.exists() and on_disk.exists())
+                require(not parked.exists() and served)
             else:
-                require(on_disk.exists() != parked.exists())
+                require(served != parked.exists())
             self.moves.check(
-                on_disk if on_disk.exists() else parked,
+                on_disk if served else parked,
                 expected,
                 self.originals[name]['generation'],
+                parked if served else on_disk,
             )
         for name, expected in layout['publish'].items():
             on_disk = self._original(name)
             staged = self._staged(name)
-            require(on_disk.exists() != staged.exists())
+            served = on_disk.exists()
+            require(served != staged.exists())
             self.moves.check(
-                on_disk if on_disk.exists() else staged,
+                on_disk if served else staged,
                 expected,
                 layout['generations'][name],
+                staged if served else on_disk,
             )
         require(self.moves.pending is None)
 

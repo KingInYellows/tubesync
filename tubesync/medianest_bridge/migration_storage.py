@@ -84,31 +84,47 @@ def folders(path):
     require(path.resolve() == path and path.is_dir())
 
 
-def move(source, target):
+def _rename(source, target):
     # Atomic RENAME_NOREPLACE. A normal rename could overwrite an unrelated file.
     folders(target.parent)
     rename = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
     require(rename is not None)
     if rename(-100, os.fsencode(source), -100, os.fsencode(target), 1):
         raise OSError(ctypes.get_errno(), 'migration move refused')
+
+
+def _sync_move(source, target):
     _sync(target.parent)
-    _sync(source.parent)
+    if source.parent != target.parent:
+        _sync(source.parent)
+
+
+def move(source, target):
+    _rename(source, target)
+    _sync_move(source, target)
 
 
 def save(path, content, mode=0o600, *, guard=lambda: None):
     """Materialize an independent copy. Incomplete temporaries are never authoritative."""
     guard()
-    with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
-        if isinstance(content, Path):
-            with content.open('rb') as src:
-                shutil.copyfileobj(src, temp, length=1024**2)
-        else:
-            temp.write(content)
-        temp.flush()
-        os.fchmod(temp.fileno(), mode)
-        os.fsync(temp.fileno())
-    guard()
-    move(Path(temp.name), path)
+    temp = NamedTemporaryFile(dir=path.parent, delete=False)
+    name = Path(temp.name)
+    try:
+        with temp:
+            if isinstance(content, Path):
+                with content.open('rb') as src:
+                    shutil.copyfileobj(src, temp, length=1024**2)
+            else:
+                temp.write(content)
+            temp.flush()
+            os.fchmod(temp.fileno(), mode)
+            os.fsync(temp.fileno())
+        guard()
+        move(name, path)
+    finally:
+        # A failed directory sync can leave the destination published.
+        # Only the private, unpublished temporary belongs to this cleanup.
+        name.unlink(missing_ok=True)
 
 
 def journal(path, record):
@@ -121,6 +137,8 @@ def load(path):
     require(not path.is_symlink())
     digest, record = json.loads(path.read_text())
     require(digest == fingerprint(record))
+    # A preceding attempt could have failed after the no-replace rename.
+    _sync(path.parent)
     return record
 
 
@@ -133,15 +151,16 @@ def validate_copy(path, original):
         and current['size'] == original['size']
         and current['sha256'] == original['sha256']
     )
+    _sync(path.parent)
     return current
 
 
 class Moves:
     """Track the current generation per inode, including all its hard links.
 
-    A rename advances ctime. Persist its intent before moving and its new
-    generation before another transition. Only an interrupted rename can
-    explain a changed generation at the corresponding target.
+    A rename can advance ctime for all aliases. Capture the generation at
+    rename time, then flush both directories before recording completion.
+    Without that independent observation a retry must hold for reconciliation.
     """
 
     def __init__(self, vault, guard):
@@ -170,16 +189,33 @@ class Moves:
         journal(self._file('moved'), receipt)
         self._record(receipt)
 
-    def check(self, path, expected, initial):
+    def check(self, path, expected, initial, counterpart=None):
         require(proof(path) == expected)
         key = f'{expected["dev"]}:{expected["ino"]}'
         actual = _generation(path.lstat())
         if self.pending and self.pending['inode'] == key:
             target = self.pending['target']
             source = self.pending['source']
+            witness = self._file('renamed')
             if fingerprint(str(path)) == target:
+                # Never infer the post-rename generation from the replay.
+                require(witness.exists() and counterpart is not None)
+                require(fingerprint(str(counterpart)) == source)
+                try:
+                    counterpart.lstat()
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise ValueError('move source occupied')
+                require(
+                    load(witness)
+                    == dict(intent=fingerprint(self.pending), generation=actual)
+                )
+                _sync_move(counterpart, path)
+                require(_generation(path.lstat()) == actual)
                 self._complete(actual)
             elif fingerprint(str(path)) == source:
+                require(not witness.exists())
                 require(actual == self.pending['generation'])
                 self._complete(actual)
             else:
@@ -200,8 +236,15 @@ class Moves:
             )
             journal(self._file('intent'), self.pending)
             self.guard()
-            move(source, target)
-            self.check(target, expected, None)
+            _rename(source, target)
+            journal(
+                self._file('renamed'),
+                dict(
+                    intent=fingerprint(self.pending),
+                    generation=_generation(target.lstat()),
+                ),
+            )
+            self.check(target, expected, None, source)
             fault('after-' + phase)
         require(not source.exists())
         self.check(target, expected, None)
