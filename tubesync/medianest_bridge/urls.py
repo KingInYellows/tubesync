@@ -6,6 +6,7 @@ from .views_controls import RetryMediaView, SkipMediaView, SourceDetailControlVi
 from .views_delete import FolderDeleteView
 from .views_download_queue import DownloadQueueView
 from .views_preview import PreviewSourceView, ReapplyDefaultsView
+from .views_shared import PolicyView, RemovalView
 from .views_sources import SourceMediaView
 from .views_videolist import CreateVideoListView, SourceVideoDetailView, SourceVideosView
 from .views_write import CreateSourceView, SyncSourceView, ValidateSourceView
@@ -13,6 +14,9 @@ from .views_write import CreateSourceView, SyncSourceView, ValidateSourceView
 app_name = 'medianest_bridge'
 
 urlpatterns = [
+    path('single-copy/policy', PolicyView.as_view(), name='single-copy-policy'),
+    path('sources/<str:source_uuid>/media/<str:media_id>/removal',
+         RemovalView.as_view(), name='single-copy-removal'),
 
     path('health/live',
          HealthLiveView.as_view(),

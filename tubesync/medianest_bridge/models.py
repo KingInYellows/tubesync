@@ -97,3 +97,13 @@ class SharedRemoval(models.Model):
     response = models.JSONField(null=True)
     files = models.JSONField(default=dict)
     directory_identity = models.JSONField(null=True)
+
+
+class SharedVideoAdd(models.Model):
+    """Immutable operation target, retained after media and source deletion."""
+
+    key_hash = models.CharField(max_length=64, primary_key=True)
+    source_uuid = models.UUIDField()
+    upload_id = ExactIdField(max_length=11)
+    media_uuid = models.UUIDField()
+    scheduled = models.BooleanField(default=False)

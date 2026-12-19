@@ -317,10 +317,24 @@ paths:
         videos and an item that is undownloaded, unskipped, and within its
         source's publish-age cap. Unscheduled items also require a supported
         format. A failed latest attempt without a waiting retry is excluded.
-        Explicit manual overrides follow the worker's bypass rules. Each media
-        item is counted once per source, and active jobs are listed separately.
-        The consumer filters the snapshot to linked sources. Ordinary reads do
-        not contact YouTube or enqueue work.
+        Explicit manual overrides follow the worker's bypass rules.
+        Ordinary reads never contact YouTube or enqueue work.
+
+
+        Legacy queues count each item once per source, with active jobs
+        listed separately. In protected mode (1.10.0), charge each managed
+        upload once to a primary source. Active work takes precedence over
+        waiting work. The ordered sharedQueue lists start with that primary.
+        The first active occurrence must match its counted source, media ID
+        and title exactly. Each waiting bucket contributes its count to the
+        first source. Compare UUIDs without regard to hexadecimal case.
+
+
+        The producer omits the entire optional sharedQueue when including
+        it would exceed 2 MiB (2097152 bytes) of serialized JSON. Preserve
+        primary counts, active items and any physicalSizeBytes. Consumers
+        without attribution show only primary work with live links. They
+        must not infer membership or redistribute work to another source.
       parameters:
         - $ref: "#/components/parameters/CorrelationId"
         - $ref: "#/components/parameters/RequestId"
@@ -1053,13 +1067,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MediaItem"
+                $ref: "#/components/schemas/AddVideoResult"
         "201":
           description: Video added.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MediaItem"
+                $ref: "#/components/schemas/AddVideoResult"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -1164,6 +1178,26 @@ paths:
         (TRACEABILITY.md obligation #5, needs a load check before T2 ships).
       parameters:
         - $ref: "#/components/parameters/SourceUuid"
+        - name: occurrenceIds
+          in: query
+          required: false
+          style: form
+          explode: false
+          description: >-
+            Contract 1.10.0. Supply once as a comma-separated list of 1 to
+            100 distinct canonical lowercase media UUIDs. Filter this source
+            before pagination and total calculation, preserving the normal
+            order. Unknown and other-source IDs contribute no rows. Empty,
+            repeated, duplicate or malformed values return 400 SOURCE_INVALID.
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 100
+            uniqueItems: true
+            items:
+              type: string
+              format: uuid
+              pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
         - $ref: "#/components/parameters/PageParam"
         - $ref: "#/components/parameters/LimitParam"
         - $ref: "#/components/parameters/CorrelationId"
@@ -1175,6 +1209,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/MediaPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
@@ -1363,6 +1399,14 @@ paths:
         missing source rows and re-adds. A replay must never target a replacement.
         Only a verified receipt proves deletion of this exact file and sidecars.
         Never fall back to the legacy DELETE or folder endpoints.
+
+
+        The authenticated handler creates or loads the operation receipt before
+        looking up the occurrence. If its source or occurrence disappeared before
+        the first attempt, return 200 with a durable refused receipt. A 404
+        without this proof cannot establish success or refusal. Keep the original
+        operation and retry only against the same compatible, writable dataset.
+        A pending deletion can resume physical work on replay.
       parameters:
         - $ref: "#/components/parameters/SourceUuid"
         - $ref: "#/components/parameters/MediaId"
@@ -1814,14 +1858,17 @@ components:
         sharedQueue:
           type: object
           description: >-
-            Protected datasets only. Include every overlapping managed job
-            once. These are associations for jobs already included in sources,
+            Protected datasets only. When present, include every overlapping
+            managed job once. These are associations for jobs already included in sources,
             never extra jobs. Active work supersedes waiting work for the same
             upload. Each list starts with the primary counted in sources and
             continues with distinct eligible sources in stable order. After
             resolving live links, attribute to the first linked source only,
             using its own title and occurrence ID. Omit if none are linked.
-            Never count a waiting bucket twice or expose an unlinked title.
+            The sum of bucket counts per primary cannot exceed its waiting
+            count. Each ordered set occurs in at most one bucket. An active
+            media ID can appear in only one group. Never expose a title from
+            an unlinked source. On size overflow omit this entire property.
           required: [waiting, active]
           properties:
             waiting:
@@ -2349,6 +2396,9 @@ components:
       properties:
         paused:
           type: boolean
+        householdSponsorBlock:
+          type: boolean
+          description: True when only the household policy can set SponsorBlock.
         pausedAt:
           type: [string, "null"]
           format: date-time
@@ -2579,6 +2629,14 @@ components:
           type: string
           pattern: "^[A-Za-z0-9_-]{11}$"
 
+    SingleCopyUuidOrNull:
+      description: UUIDs compare by value regardless of hex case. Null denotes an unbound file only.
+      type: [string, "null"]
+      format: uuid
+      minLength: 36
+      maxLength: 36
+      pattern: '^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$'
+
     SingleCopyState:
       type: object
       description: >-
@@ -2644,21 +2702,15 @@ components:
               sizeBytes: { type: "null" }
               outcome: { not: { enum: [reused, legacy] } }
       properties:
-        occurrenceId:
-          type: string
-          format: uuid
-          pattern: '^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$'
+        occurrenceId: { type: string, $ref: "#/components/schemas/SingleCopyUuidOrNull" }
         uploadId: { type: string, pattern: '^[A-Za-z0-9_-]{11}$' }
-        fileId:
-          type: [string, "null"]
-          format: uuid
-          pattern: '^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$'
+        fileId: { type: [string, "null"], $ref: "#/components/schemas/SingleCopyUuidOrNull" }
         generation: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
         revision: { type: integer, minimum: 1, maximum: 9007199254740991 }
         creatorId: { type: [string, "null"], pattern: '^UC[A-Za-z0-9_-]{22}$' }
         relativePath:
           type: [string, "null"]
-          pattern: '^(?!.*(?:^|/)\.{1,2}(?:/|$))[^/\\:\x00-\x1f\x7f-\x9f]+(?:/[^/\\:\x00-\x1f\x7f-\x9f]+)*$'
+          pattern: '^(?![\s\S]*(?:^|/)\.{1,2}(?:/|$))[^/\\:\x00-\x1f\x7f-\x9f]+(?:/[^/\\:\x00-\x1f\x7f-\x9f]+)*$'
           description: Download-root relative POSIX file path only when complete.
         sizeBytes: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
         referenceCount:
@@ -2706,16 +2758,16 @@ components:
       required: [uploadId, fileId, generation, deleteFiles]
       oneOf:
         - properties:
-            fileId: { type: string, format: uuid }
-            generation: { type: integer, minimum: 1 }
+            fileId: { type: string }
+            generation: { type: integer, minimum: 1, maximum: 9007199254740991 }
         - properties:
             fileId: { type: "null" }
             generation: { type: "null" }
             deleteFiles: { const: false }
       properties:
         uploadId: { type: string, pattern: '^[A-Za-z0-9_-]{11}$' }
-        fileId: { type: [string, "null"], format: uuid }
-        generation: { type: [integer, "null"], minimum: 1 }
+        fileId: { type: [string, "null"], $ref: "#/components/schemas/SingleCopyUuidOrNull" }
+        generation: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
         deleteFiles:
           type: boolean
           default: false
@@ -2736,8 +2788,8 @@ components:
           outcome: { const: verified }
       then:
         properties:
-          fileId: { type: string, format: uuid }
-          generation: { type: integer, minimum: 1 }
+          fileId: { type: string }
+          generation: { type: integer, minimum: 1, maximum: 9007199254740991 }
           referenceCount: { const: 0 }
           reason: { type: "null" }
       else:
@@ -2748,11 +2800,11 @@ components:
           properties:
             reason: { type: string }
       properties:
-        sourceId: { type: string, format: uuid }
-        occurrenceId: { type: string, format: uuid }
+        sourceId: { type: string, $ref: "#/components/schemas/SingleCopyUuidOrNull" }
+        occurrenceId: { type: string, $ref: "#/components/schemas/SingleCopyUuidOrNull" }
         uploadId: { type: string, pattern: '^[A-Za-z0-9_-]{11}$' }
-        fileId: { type: [string, "null"], format: uuid }
-        generation: { type: [integer, "null"], minimum: 1 }
+        fileId: { type: [string, "null"], $ref: "#/components/schemas/SingleCopyUuidOrNull" }
+        generation: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
         outcome:
           type: string
           enum: [detached, retained, refused, pending, verified]
@@ -2761,7 +2813,7 @@ components:
             leaves ownership protected. Pending is unconfirmed and retryable.
             Verified requires explicit deletion, exact matching non-null identity,
             zero references, no reason and verified absence of file and sidecars.
-        referenceCount: { type: [integer, "null"], minimum: 0 }
+        referenceCount: { type: [integer, "null"], minimum: 0, maximum: 9007199254740991 }
         reason:
           type: [string, "null"]
           pattern: '^[A-Z][A-Z0-9_]{0,63}$'
@@ -2772,7 +2824,7 @@ components:
       type: object
       required: [version, sponsorBlock, sponsorBlockCategories]
       properties:
-        version: { type: integer, minimum: 1 }
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
         sponsorBlock: { type: boolean }
         sponsorBlockCategories:
           type: array
@@ -2783,8 +2835,27 @@ components:
       additionalProperties: false
       required: [version, sponsorBlock]
       properties:
-        version: { type: integer, minimum: 1 }
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
         sponsorBlock: { type: boolean }
+
+    AddVideoResult:
+      description: >-
+        For creation and replay, use the legacy variant only on unprotected
+        datasets. With singleCopy negotiated, require ManagedAddResult and
+        validate the occurrence, upload and snapshot before accepting the reply.
+      oneOf:
+        - allOf:
+            - $ref: "#/components/schemas/MediaItem"
+            - not: { required: [singleCopyKind] }
+        - $ref: "#/components/schemas/ManagedAddResult"
+
+    ManagedAddResult:
+      allOf:
+        - $ref: "#/components/schemas/ProtectedMediaItem"
+        - type: object
+          required: [singleCopyKind, singleCopy]
+          properties:
+            singleCopyKind: { const: managed }
 
     ProtectedMediaItem:
       description: >-

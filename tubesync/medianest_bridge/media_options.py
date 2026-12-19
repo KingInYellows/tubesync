@@ -85,6 +85,7 @@ def options_for(source):
         'subtitleLanguages': subtitle_languages(source),
         'sponsorBlock': bool(source.enable_sponsorblock),
         'sponsorBlockCategories': sponsorblock_categories(source),
+        **({'householdSponsorBlock': True} if policy else {}),
         **{k: v for k, v in policy.items() if k != 'version'},
     }
 

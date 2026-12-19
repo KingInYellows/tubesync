@@ -62,7 +62,7 @@ class SingleCopyContractTests(SimpleTestCase):
             self.examples['invalidDeleteWithoutFile']['deleteFiles'], required
         )
 
-    def _validator(self, name):
+    def _validator(self, name, *, check_formats=True):
         try:
             import yaml
             from jsonschema import Draft202012Validator
@@ -74,17 +74,54 @@ class SingleCopyContractTests(SimpleTestCase):
                 '$ref': f'#/components/schemas/{name}',
                 'components': doc['components'],
             },
-            format_checker=Draft202012Validator.FORMAT_CHECKER,
+            format_checker=(
+                Draft202012Validator.FORMAT_CHECKER if check_formats else None
+            ),
         )
+
+    def test_uuid_constraints_without_format_checker(self):
+        # JSON Schema format annotations alone cannot enforce UUID versions
+        # or variants. Require each identity field to enforce the same rules.
+        mixed = 'Abcdef12-3456-4789-aBCD-123456789abc'
+        maximum = 'ffffffff-ffff-ffff-ffff-ffffffffffff'
+        valid = (
+            mixed,
+            mixed.upper(),
+            '00000000-0000-0000-0000-000000000000',
+            maximum,
+            maximum.upper(),
+        )
+        for name, example, fields in (
+            (
+                'SingleCopyState',
+                self.examples['states']['new'],
+                ('occurrenceId', 'fileId'),
+            ),
+            (
+                'SingleCopyRemovalRequest',
+                self.examples['removalRequest'],
+                ('fileId',),
+            ),
+            (
+                'SingleCopyRemoval',
+                self.examples['removals']['verified'],
+                ('occurrenceId', 'sourceId', 'fileId'),
+            ),
+        ):
+            validator = self._validator(name, check_formats=False)
+            for field in fields:
+                for value in valid:
+                    with self.subTest(schema=name, field=field, valid=value):
+                        validator.validate(example | {field: value})
+                for value in self.examples['invalidUuids']:
+                    with self.subTest(schema=name, field=field, invalid=value):
+                        self.assertFalse(validator.is_valid(example | {field: value}))
 
     def test_snapshot_lifecycle_combinations(self):
         validator = self._validator('SingleCopyState')
         states = self.examples['states']
         for state in states.values():
             validator.validate(state)
-        for field in ('occurrenceId', 'fileId'):
-            invalid = {field: '22222222-2222-0222-8222-222222222222'}
-            self.assertFalse(validator.is_valid(states['new'] | invalid))
         for name, changes in self.examples['validStateChanges'].items():
             for change in changes:
                 with self.subTest(name=name, valid=change):
@@ -93,6 +130,22 @@ class SingleCopyContractTests(SimpleTestCase):
             for change in changes:
                 with self.subTest(name=name, invalid=change):
                     self.assertFalse(validator.is_valid(states[name] | change))
+
+    def test_integer_limits_match_the_consumer(self):
+        maximum = 2**53 - 1
+        policy = self.examples['policy']
+        refused = self.examples['removals']['refused']
+        for name, example, field in (
+            ('SingleCopyRemovalRequest', self.examples['removalRequest'], 'generation'),
+            ('SingleCopyRemoval', refused, 'generation'),
+            ('SingleCopyRemoval', refused, 'referenceCount'),
+            ('SingleCopyPolicy', policy, 'version'),
+            ('SingleCopyPolicyUpdate', {'sponsorBlock': True}, 'version'),
+        ):
+            with self.subTest(schema=name, field=field):
+                schema = self._validator(name)
+                schema.validate(example | {field: maximum})
+                self.assertFalse(schema.is_valid(example | {field: maximum + 1}))
 
     def test_protected_items_require_a_matching_kind_and_snapshot(self):
         media = self._validator('MediaItem')
@@ -126,6 +179,15 @@ class SingleCopyContractTests(SimpleTestCase):
             'filename': None,
             'sizeBytes': None,
         }
+        add = self._validator('AddVideoResult')
+        protected_add = self._validator('ManagedAddResult')
+        add.validate(plain)
+        add.validate(managed)
+        protected_add.validate(managed)
+        self.assertFalse(protected_add.is_valid(plain))
+        for invalid in (historical, unclaimed, plain | {'singleCopyKind': 'managed'}):
+            self.assertFalse(add.is_valid(invalid))
+            self.assertFalse(protected_add.is_valid(invalid))
         for valid in (managed, historical, unclaimed):
             protected.validate(valid)
         for invalid in (
@@ -186,12 +248,17 @@ class SingleCopyContractTests(SimpleTestCase):
                 version == 'active',
             )
 
+    def test_shared_invalid_paths_fail_the_openapi_schema(self):
+        schema = self._validator('SingleCopyState')
+        state = self.examples['states']['reused']
+        schema.validate(state)
+        for path in self.examples['invalidPaths']:
+            with self.subTest(path=path):
+                self.assertFalse(schema.is_valid(state | {'relativePath': path}))
+
     def test_partial_and_out_of_root_payloads_violate_contract(self):
         for fields in (
-            {'relativePath': '../file'},
-            {'relativePath': 'creator/../../file'},
-            {'relativePath': 'C:/file'},
-            {'relativePath': '/host/file'},
+            *({'relativePath': path} for path in self.examples['invalidPaths']),
             {'outcome': 'available'},
             {'generation': True},
         ):
