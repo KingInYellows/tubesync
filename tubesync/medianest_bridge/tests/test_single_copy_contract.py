@@ -62,15 +62,87 @@ class SingleCopyContractTests(SimpleTestCase):
             self.examples['invalidDeleteWithoutFile']['deleteFiles'], required
         )
 
-    def test_capabilities_and_receipts_obey_schema_conditions(self):
+    def _validator(self, name):
         try:
             import yaml
             from jsonschema import Draft202012Validator
         except ImportError:
             self.skipTest('Full OpenAPI validation needs PyYAML and jsonschema')
         doc = yaml.safe_load((CONTRACT_DIR / 'bridge-openapi.v1.yaml').read_text())
-        schemas = doc['components']['schemas']
-        receipt = Draft202012Validator(schemas['SingleCopyRemoval'])
+        return Draft202012Validator(
+            {
+                '$ref': f'#/components/schemas/{name}',
+                'components': doc['components'],
+            },
+            format_checker=Draft202012Validator.FORMAT_CHECKER,
+        )
+
+    def test_snapshot_lifecycle_combinations(self):
+        validator = self._validator('SingleCopyState')
+        states = self.examples['states']
+        for state in states.values():
+            validator.validate(state)
+        for field in ('occurrenceId', 'fileId'):
+            invalid = {field: '22222222-2222-0222-8222-222222222222'}
+            self.assertFalse(validator.is_valid(states['new'] | invalid))
+        for name, changes in self.examples['validStateChanges'].items():
+            for change in changes:
+                with self.subTest(name=name, valid=change):
+                    validator.validate(states[name] | change)
+        for name, changes in self.examples['invalidStateChanges'].items():
+            for change in changes:
+                with self.subTest(name=name, invalid=change):
+                    self.assertFalse(validator.is_valid(states[name] | change))
+
+    def test_protected_items_require_a_matching_kind_and_snapshot(self):
+        media = self._validator('MediaItem')
+        protected = self._validator('ProtectedMediaItem')
+        state = self.examples['states']['reused']
+        plain = {
+            'id': state['occurrenceId'],
+            'sourceId': self.examples['removals']['verified']['sourceId'],
+            'youtubeKey': state['uploadId'],
+            'title': 'Concert',
+            'publishedAt': None,
+            'rawState': 'downloaded',
+            'normalizedState': 'downloaded',
+            'eligible': True,
+            'relativePath': state['relativePath'],
+            'filename': state['relativePath'].split('/')[-1],
+            'sizeBytes': state['sizeBytes'],
+            'downloadedAt': None,
+            'retryAt': None,
+            'error': None,
+        }
+        media.validate(plain)
+        self.assertFalse(protected.is_valid(plain))
+        managed = plain | {'singleCopyKind': 'managed', 'singleCopy': state}
+        historical = plain | {'singleCopyKind': 'historical'}
+        unclaimed = plain | {
+            'singleCopyKind': 'unclaimed',
+            'normalizedState': 'queued',
+            'rawState': 'queued',
+            'relativePath': None,
+            'filename': None,
+            'sizeBytes': None,
+        }
+        for valid in (managed, historical, unclaimed):
+            protected.validate(valid)
+        for invalid in (
+            plain | {'singleCopy': state},
+            plain | {'singleCopyKind': 'managed'},
+            plain | {'singleCopyKind': 'other'},
+            managed | {'singleCopy': None},
+            managed | {'singleCopy': {}},
+            historical | {'singleCopy': state},
+            unclaimed | {'singleCopy': state},
+            unclaimed | {'normalizedState': 'downloaded'},
+        ):
+            self.assertFalse(media.is_valid(invalid), invalid)
+            self.assertFalse(protected.is_valid(invalid), invalid)
+
+    def test_capabilities_and_receipts_obey_schema_conditions(self):
+        receipt = self._validator('SingleCopyRemoval')
         for example in self.examples['removals'].values():
             receipt.validate(example)
         for example in self.examples['invalidVerified']:
@@ -84,7 +156,7 @@ class SingleCopyContractTests(SimpleTestCase):
         )
         for field in ('fileId', 'generation'):
             self.assertFalse(receipt.is_valid(detached | {field: None}))
-        flags = Draft202012Validator(schemas['Capabilities'])
+        flags = self._validator('Capabilities')
         legacy = self.examples['capabilities']['legacy']
         for example in self.examples['capabilities'].values():
             flags.validate(example)
@@ -99,7 +171,7 @@ class SingleCopyContractTests(SimpleTestCase):
             {'singleCopy': None, 'singleCopyWrites': False},
         ):
             self.assertFalse(flags.is_valid(legacy | partial), partial)
-        request = Draft202012Validator(schemas['SingleCopyRemovalRequest'])
+        request = self._validator('SingleCopyRemovalRequest')
         request.validate(self.examples['detachWithoutFile'])
         self.assertFalse(request.is_valid(self.examples['invalidDeleteWithoutFile']))
 
