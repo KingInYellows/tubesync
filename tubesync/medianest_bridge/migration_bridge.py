@@ -163,7 +163,7 @@ class MigrationService:
         self.clock = clock
 
     def status(self, plan, upload):
-        """Read the prepare intent and any committed recovery receipt. Never open a writer or renew its lease."""
+        """Read committed allocation receipts without writing or renewing leases."""
         require(re.fullmatch('[a-f0-9]{64}', plan))
         require(re.fullmatch('[A-Za-z0-9_-]{11}', upload))
         lock_path = self.directory / 'migration.lock'
@@ -177,7 +177,7 @@ class MigrationService:
                     step: (scope, receipt)
                     for step, scope, receipt in db.execute(
                         'SELECT step,scope,receipt FROM event WHERE plan=? AND upload=? '
-                        "AND step IN ('prepare','stage','lockUndo')",
+                        "AND step IN ('prepare','stage','adopt','lockUndo')",
                         (plan, upload),
                     )
                 }
@@ -194,18 +194,22 @@ class MigrationService:
             and reply['version'] == 1
         )
         status = dict(prepared=True, pending=False)
-        stage = steps.get('stage')
-        if stage and stage[1] is not None and 'lockUndo' not in steps:
-            receipt = json.loads(stage[1])
+        if 'lockUndo' in steps:
+            return status
+        for action in ('stage', 'adopt'):
+            step = steps.get(action)
+            if not step or step[1] is None:
+                break
+            receipt = json.loads(step[1])
             require(
-                stage[0] == row[0] == reply['scope'] == receipt['scope']
+                step[0] == row[0] == reply['scope'] == receipt['scope']
                 and receipt['planHash'] == plan
                 and receipt['uploadId'] == upload
-                and receipt['action'] == 'stage'
+                and receipt['action'] == action
                 and receipt['version'] == 1
                 and receipt['proof']['recoveryVerified'] is True
             )
-            status['stage'] = receipt
+            status[action] = receipt
         return status
 
     def _lease(self, db, scope, args):

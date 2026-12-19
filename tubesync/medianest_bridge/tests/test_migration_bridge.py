@@ -154,6 +154,31 @@ class MigrationTests(BridgeTestCase):
             self.send('lockUndo')
             self.assertNotIn('stage', lookup())
 
+    def test_status_credits_adoption_only_after_commit_and_before_reversal(self):
+        def lookup():
+            return self.service().status(
+                self.body['planHash'], self.body['item']['uploadId']
+            )
+
+        self.send('prepare')
+        self.adapter.run.return_value = dict(recoveryVerified=True)
+        stage = self.send('stage')
+        self.adapter.run.side_effect = InterruptedError('pending adoption')
+        self.assertRaises(InterruptedError, self.send, 'adopt')
+        self.assertNotIn('adopt', lookup())
+        self.adapter.run.side_effect = None
+        self.adapter.run.return_value = dict(
+            recoveryVerified=True, ownerId='owner', generation='1'
+        )
+        adoption = self.send('adopt')
+        before = {p.name: p.read_bytes() for p in self.base.iterdir()}
+        self.assertEqual(
+            lookup(), dict(prepared=True, pending=False, stage=stage, adopt=adoption)
+        )
+        self.assertEqual({p.name: p.read_bytes() for p in self.base.iterdir()}, before)
+        self.send('lockUndo')
+        self.assertEqual(lookup(), dict(prepared=True, pending=False))
+
     def test_lost_adapter_reply_requires_reconciliation(self):
         self.send('prepare')
         self.adapter.run.side_effect = OSError('lost')

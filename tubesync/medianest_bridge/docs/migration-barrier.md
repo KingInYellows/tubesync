@@ -60,9 +60,10 @@ original plan, exact target epoch and source evidence available.
 | false | true | A prepare intent has no receipt. Resume it under a valid forward grant or request separately authorized lockUndo on this exact scope. A lone pending prepare cannot stage. |
 | true | false | Prepare was acknowledged. Continue from the coordinator journal or start separately approved undo. |
 
-The optional `stage` field contains the exact committed recovery receipt for
-this plan and upload while reversal has not started. A pending stage earns
-no credit. Compare action, version, scope, plan, upload and recovery proof
+The optional `stage` and `adopt` fields contain committed recovery and
+adoption receipts for this plan and upload until reversal starts. A pending
+step earns no credit. For adoption verify the destination, owner, generation
+and selected content as well as the prior stage receipt. Compare action, version, scope, plan, upload and recovery proof
 against the open intent before subtracting the booked allocation once.
 Never infer ownership of the copy from a drop in free space.
 
