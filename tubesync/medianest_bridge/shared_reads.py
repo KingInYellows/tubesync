@@ -55,7 +55,8 @@ def _safe_path(path):
     )
 
 
-def _legacy(media):
+def legacy_state(media):
+    """Check for one safe legacy reference without claiming a file."""
     evidence = check_legacy(upload_id=media.key)
     if evidence.outcome == 'held':
         return _state(media, 'held', evidence.reason)
@@ -285,7 +286,7 @@ def snapshots(rows):
         elif allowed and not ready:
             state = _state(media, 'held', 'INVENTORY_INCOMPLETE')
         elif allowed and media.key not in absent:
-            state = _legacy(media)
+            state = legacy_state(media)
         else:
             state = None
         states[media.pk] = (state, allowed, active)

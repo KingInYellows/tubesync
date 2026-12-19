@@ -581,7 +581,7 @@ class SharedReadTests(BridgeTestCase):
         self.assertEqual(self.read(item)['singleCopy']['outcome'], 'held')
         self.assertFalse(ManagedUpload.objects.exists())
 
-    def test_second_source_references_verified_legacy_bytes_without_adoption(self):
+    def legacy_reference(self):
         original, second = self.item(), self.item(direct=True)
         video = self.root / 'video' / f'Concert [{UPLOAD}].mkv'
         video.write_bytes(b'legacy')
@@ -591,6 +591,64 @@ class SharedReadTests(BridgeTestCase):
             downloaded_filesize=6,
         )
         build_inventory(drained=True)
+        return original, second, video
+
+    def test_skip_refuses_a_downloaded_legacy_reference_in_another_source(self):
+        original, second, video = self.legacy_reference()
+        self.assertEqual(self.read(second)['normalizedState'], 'downloaded')
+        response = self.control(second, 'skip')
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual(response.json()['code'], 'MEDIA_DOWNLOADED')
+        second.refresh_from_db()
+        self.assertFalse(second.skip or second.manual_skip)
+        self.assertEqual(self.read(second)['singleCopy']['outcome'], 'legacy')
+        self.assertEqual(self.read(original)['singleCopyKind'], 'historical')
+        self.assertEqual(video.read_bytes(), b'legacy')
+        self.assertFalse(ManagedUpload.objects.exists())
+
+    def test_retry_restores_a_skipped_legacy_reference_without_downloading(self):
+        original, second, video = self.legacy_reference()
+        Media.objects.filter(pk=second.pk).update(skip=True, manual_skip=True)
+        self.assertEqual(self.read(second)['normalizedState'], 'skipped')
+        self.assertEqual(self.control(second, 'skip').status_code, 202)
+        with self.captureOnCommitCallbacks() as queued:
+            response = self.control(second, 'retry')
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertEqual(response.json()['normalizedState'], 'downloaded')
+        self.assertEqual(response.json()['singleCopy']['outcome'], 'legacy')
+        self.assertEqual(queued, [])
+        self.assertEqual(
+            self.control(second, 'retry').json()['code'], 'MEDIA_DOWNLOADED'
+        )
+        self.assertEqual(self.read(original)['singleCopyKind'], 'historical')
+        self.assertEqual(video.read_bytes(), b'legacy')
+        self.assertFalse(ManagedUpload.objects.exists())
+
+    def test_retry_cannot_override_an_age_cap_to_restore_a_legacy_reference(self):
+        _, second, _ = self.legacy_reference()
+        Source.objects.filter(pk=second.source_id).update(download_cap=3600)
+        Media.objects.filter(pk=second.pk).update(
+            skip=True,
+            manual_skip=True,
+            published=timezone.now() - timezone.timedelta(days=1),
+        )
+        self.assertEqual(self.control(second, 'retry').json()['code'], 'MEDIA_BUSY')
+        second.refresh_from_db()
+        self.assertTrue(second.skip and second.manual_skip)
+        self.assertEqual(self.read(second)['singleCopyKind'], 'unclaimed')
+        self.assertFalse(ManagedUpload.objects.exists())
+
+    def test_retry_keeps_the_skip_when_legacy_evidence_is_stale(self):
+        _, second, video = self.legacy_reference()
+        Media.objects.filter(pk=second.pk).update(skip=True, manual_skip=True)
+        video.write_bytes(b'changed')
+        self.assertEqual(self.control(second, 'retry').json()['code'], 'MEDIA_BUSY')
+        second.refresh_from_db()
+        self.assertTrue(second.skip and second.manual_skip)
+        self.assertFalse(ManagedUpload.objects.exists())
+
+    def test_second_source_references_verified_legacy_bytes_without_adoption(self):
+        original, second, video = self.legacy_reference()
         self.assertEqual(self.read(second)['singleCopy']['outcome'], 'legacy')
         for item in (original, second):
             self.assertEqual(self.get(source_url(item.source_id))['sizeBytes'], 6)
@@ -666,6 +724,10 @@ class SharedReadTests(BridgeTestCase):
         build_inventory(drained=True)
         self.assertEqual(self.read(media)['singleCopy']['outcome'], 'held')
         self.assertIsNone(self.get(source_url(media.source_id))['sizeBytes'])
+        Media.objects.filter(pk=media.pk).update(skip=True, manual_skip=True)
+        self.assertEqual(self.control(media, 'retry').json()['code'], 'MEDIA_BUSY')
+        media.refresh_from_db()
+        self.assertTrue(media.skip and media.manual_skip)
 
     def test_skip_retry_pause_resume_affect_only_one_occurrence(self):
         a, b = self.item(), self.item(direct=True)

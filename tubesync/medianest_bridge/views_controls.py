@@ -37,9 +37,8 @@ from sync.tasks import (
 )
 
 from . import deletion, mapping, media_options, pause, policy, shared_reads, source_options
-from .legacy_inventory import check_legacy
 from .models import UploadOccurrence
-from .ownership import is_managed_source
+from .ownership import eligible, is_managed_source
 from .errors import error_response
 from .request_schemas import validate_update_source_request
 from .sync_dedup import _REVOKED_VERBOSE_PREFIX, _revoke_pending_index_task
@@ -390,7 +389,7 @@ class _MediaControlView(BridgeView):
         return media, None
 
 
-def _shared_control_error(media, request_id, *, retry):
+def _shared_control_response(media, request_id, *, retry):
     if not is_managed_source(media.source) or not policy.protected():
         return None
     if retry and not shared_reads.writable():
@@ -411,12 +410,21 @@ def _shared_control_error(media, request_id, *, retry):
             return _media_busy(request_id)
         if owner.state == 'complete' and not (retry and media.skip):
             return _media_downloaded(request_id)
-    elif retry:
-        evidence = check_legacy(upload_id=media.key)
-        if evidence.outcome == 'legacy':
-            return _media_downloaded(request_id)
-        if evidence.outcome == 'held':
+    elif retry or eligible(media):
+        state = shared_reads.legacy_state(media)
+        if not state:
+            return None
+        if state['outcome'] == 'held':
             return _media_busy(request_id)
+        if not retry or not (media.skip or media.manual_skip) or media.media_file:
+            return _media_downloaded(request_id)
+        # Restore only the skipped reference. The source and media are locked.
+        # Never override an age cap or queue a transfer for existing bytes.
+        media.skip = media.manual_skip = False
+        if not eligible(media):
+            return _media_busy(request_id)
+        Media.objects.filter(pk=media.pk).update(skip=False, manual_skip=False)
+        return _media_response(media)
     return None
 
 
@@ -486,9 +494,9 @@ class RetryMediaView(_MediaControlView):
                 return _media_downloaded(request_id)
             if pause.is_paused(source):
                 return _source_paused(request_id)
-            error = _shared_control_error(media, request_id, retry=True)
-            if error:
-                return error
+            response = _shared_control_response(media, request_id, retry=True)
+            if response is not None:
+                return response
             # A second retry that waited on the lock finds the first one's
             # work queued and leaves it as it is.
             if _running_download_task(media) or (
@@ -584,9 +592,9 @@ class SkipMediaView(_MediaControlView):
             media = Media.objects.select_for_update().select_related('source').get(pk=media.pk)
             if media.downloaded:
                 return _media_downloaded(request_id)
-            error = _shared_control_error(media, request_id, retry=False)
-            if error:
-                return error
+            response = _shared_control_response(media, request_id, retry=False)
+            if response is not None:
+                return response
             # A queued download a worker started after the check above is
             # no longer selected by the revoke below (Codex review on #86).
             if _running_download_task(media) or _running_row_saving_task(media):
