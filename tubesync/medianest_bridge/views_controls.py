@@ -28,6 +28,7 @@ from huey.exceptions import TaskLockedException
 from common.logger import log
 from common.models import TaskHistory
 from sync.choices import TaskQueue, Val
+from sync.filtering import filter_media
 from sync.models import Media, Source
 from sync.tasks import (
     download_media_metadata,
@@ -419,8 +420,12 @@ def _shared_control_response(media, request_id, *, retry):
         if not retry or not (media.skip or media.manual_skip) or media.media_file:
             return _media_downloaded(request_id)
         # Restore only the skipped reference. The source and media are locked.
-        # Never override an age cap or queue a transfer for existing bytes.
+        # Recheck the same filters as media_post_save. Supply the duration
+        # in memory so filter_duration cannot save it and trigger new work.
         media.skip = media.manual_skip = False
+        if media.source.filter_seconds and not media.duration:
+            media.duration = media.metadata_duration
+        filter_media(media)
         if not eligible(media):
             return _media_busy(request_id)
         Media.objects.filter(pk=media.pk).update(skip=False, manual_skip=False)

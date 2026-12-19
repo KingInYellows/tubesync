@@ -581,8 +581,8 @@ class SharedReadTests(BridgeTestCase):
         self.assertEqual(self.read(item)['singleCopy']['outcome'], 'held')
         self.assertFalse(ManagedUpload.objects.exists())
 
-    def legacy_reference(self):
-        original, second = self.item(), self.item(direct=True)
+    def legacy_reference(self, *, direct=True):
+        original, second = self.item(), self.item(direct=direct)
         video = self.root / 'video' / f'Concert [{UPLOAD}].mkv'
         video.write_bytes(b'legacy')
         Media.objects.filter(pk=original.pk).update(
@@ -621,6 +621,53 @@ class SharedReadTests(BridgeTestCase):
             self.control(second, 'retry').json()['code'], 'MEDIA_DOWNLOADED'
         )
         self.assertEqual(self.read(original)['singleCopyKind'], 'historical')
+        self.assertEqual(video.read_bytes(), b'legacy')
+        self.assertFalse(ManagedUpload.objects.exists())
+
+    def test_legacy_retry_rechecks_source_filters_without_saving_or_downloading(self):
+        _, second, video = self.legacy_reference(direct=False)
+        rows = Media.objects.filter(pk=second.pk)
+        source = Source.objects.filter(pk=second.source_id)
+        metadata = json.dumps({'id': UPLOAD, 'channel_id': CREATOR, 'duration': 60})
+        for reason, title_filter, min_seconds, custom in (
+            ('title', '^News', None, False),
+            ('duration from metadata', '', 120, False),
+            ('custom', '', None, True),
+        ):
+            with self.subTest(reason=reason):
+                source.update(
+                    filter_text=title_filter,
+                    filter_seconds=min_seconds,
+                    filter_seconds_min=True,
+                )
+                rows.update(
+                    title='Concert',
+                    metadata=metadata,
+                    duration=None,
+                    skip=True,
+                    manual_skip=custom,
+                )
+                with (
+                    patch('sync.filtering.filter_custom', return_value=custom),
+                    patch.object(Media, 'save') as save,
+                    self.captureOnCommitCallbacks() as queued,
+                ):
+                    response = self.control(second, 'retry')
+                self.assertEqual(response.status_code, 409, response.content)
+                self.assertEqual(response.json()['code'], 'MEDIA_BUSY')
+                save.assert_not_called()
+                self.assertEqual(queued, [])
+                second.refresh_from_db()
+                self.assertTrue(second.skip)
+                self.assertEqual(second.manual_skip, custom)
+                self.assertIsNone(second.duration)
+                self.assertEqual(self.read(second)['singleCopyKind'], 'unclaimed')
+        source.update(filter_text='^Concert', filter_seconds=30)
+        with patch.object(Media, 'save') as save:
+            response = self.control(second, 'retry')
+        save.assert_not_called()
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertEqual(response.json()['normalizedState'], 'downloaded')
         self.assertEqual(video.read_bytes(), b'legacy')
         self.assertFalse(ManagedUpload.objects.exists())
 
