@@ -1,16 +1,16 @@
 """Generate a tiny silent, decodable fixture without a network or worker."""
 
-import hashlib
 import json
 import os
 from uuid import UUID
 
 import av
 from django.conf import settings
+from medianest_bridge.models import ManagedUpload, UploadOccurrence
+from medianest_bridge.publication import proof
 from sync.choices import YouTube_SourceType
 from sync.creator_episode import reserve_episode
-from sync.models import Source, Media
-from medianest_bridge.models import ManagedUpload, UploadOccurrence
+from sync.models import Media, Source
 
 UPLOAD = "AbCdEfGhI_1"
 CONTROL = "abCdEfGhI_1"
@@ -49,13 +49,13 @@ def probe(fd):
 
 
 def metadata(upload):
-    return dict(
-        id=upload,
-        channel_id=CREATOR,
-        title="One",
-        channel="First",
-        upload_date="20260102" if upload == SINGLE else "20260101",
-    )
+    return {
+        "id": upload,
+        "channel_id": CREATOR,
+        "title": "One",
+        "channel": "First",
+        "upload_date": "20260102" if upload == SINGLE else "20260101",
+    }
 
 
 def seed():
@@ -105,8 +105,8 @@ def seed():
         else:
             render(video, i)
         if key == UPLOAD:
-            video.with_suffix(".en.srt").write_text(
-                "1\n00:00:00,000 --> 00:00:00,900\nHello\n"
+            video.with_suffix(".en.vtt").write_text(
+                "WEBVTT\n\n00:00:00.000 --> 00:00:00.900\nHello\n"
             )
         rows.append(
             Media(
@@ -120,8 +120,6 @@ def seed():
             )
         )
     Media.objects.bulk_create(rows)
-    control = root / slot.relative_path
-    st = control.stat()
     owner = ManagedUpload.objects.create(
         dataset=DATASET,
         upload_id=CONTROL,
@@ -132,13 +130,7 @@ def seed():
         state="complete",
         manifest={
             "files": {
-                slot.relative_path: dict(
-                    dev=st.st_dev,
-                    ino=st.st_ino,
-                    mtime_ns=st.st_mtime_ns,
-                    size=st.st_size,
-                    sha256=hashlib.sha256(control.read_bytes()).hexdigest(),
-                )
+                name: proof(root / name) for name in (slot.relative_path, slot.nfo_path)
             }
         },
     )
@@ -155,8 +147,8 @@ def seed():
 
 
 def inventory_page():
-    from tempfile import TemporaryDirectory
     from pathlib import Path
+    from tempfile import TemporaryDirectory
 
     from medianest_bridge.migration_inventory import inventory
 
