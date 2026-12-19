@@ -103,9 +103,11 @@ class StorageTests(SimpleTestCase):
             self.assertTrue(receipt.exists())
 
     def test_generation_drift_between_rename_and_receipt_blocks_replay(self):
-        with patch.object(storage.Moves, '_complete', side_effect=InterruptedError):
-            with self.assertRaises(InterruptedError):
-                self.shift()
+        with (
+            patch.object(storage.Moves, '_complete', side_effect=InterruptedError),
+            self.assertRaises(InterruptedError),
+        ):
+            self.shift()
         mode = self.target.stat().st_mode
         self.target.chmod(0o400)
         self.target.chmod(mode)
@@ -124,9 +126,11 @@ class StorageTests(SimpleTestCase):
                 raise InterruptedError
             journal(path, record)
 
-        with patch.object(storage, 'journal', side_effect=interrupt):
-            with self.assertRaises(InterruptedError):
-                self.shift()
+        with (
+            patch.object(storage, 'journal', side_effect=interrupt),
+            self.assertRaises(InterruptedError),
+        ):
+            self.shift()
         with self.assertRaises(ValueError):
             self.replay()
         self.assertTrue((self.vault / 'intent-000000.json').exists())

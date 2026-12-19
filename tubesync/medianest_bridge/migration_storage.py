@@ -107,10 +107,10 @@ def move(source, target):
 def save(path, content, mode=0o600, *, guard=lambda: None):
     """Materialize an independent copy. Incomplete temporaries are never authoritative."""
     guard()
-    temp = NamedTemporaryFile(dir=path.parent, delete=False)
-    name = Path(temp.name)
+    name = None
     try:
-        with temp:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+            name = Path(temp.name)
             if isinstance(content, Path):
                 with content.open('rb') as src:
                     shutil.copyfileobj(src, temp, length=1024**2)
@@ -124,7 +124,8 @@ def save(path, content, mode=0o600, *, guard=lambda: None):
     finally:
         # A failed directory sync can leave the destination published.
         # Only the private, unpublished temporary belongs to this cleanup.
-        name.unlink(missing_ok=True)
+        if name is not None:
+            name.unlink(missing_ok=True)
 
 
 def journal(path, record):

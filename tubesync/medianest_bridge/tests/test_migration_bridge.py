@@ -491,7 +491,7 @@ class MigrationTests(BridgeTestCase):
                 token = self.barrier.check(*self.lease_args())
                 before = generations()
 
-                def revoke(*args, **kwargs):
+                def revoke(*args, service=service, **kwargs):
                     service.approved = lambda *args: False
                     return self.adapter.run.return_value
 
