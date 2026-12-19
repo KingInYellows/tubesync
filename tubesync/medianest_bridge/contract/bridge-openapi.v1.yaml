@@ -1208,22 +1208,24 @@ paths:
       operationId: retryMedia
       summary: Try one video's download again
       description: >-
-        Contract 1.6.0 (MED-810, ADR-0038). Queues a new download of one
-        video that is not downloaded: a failed video, one that never
-        started, or a skipped one (retry also un-skips it, so it is the
-        undo for skip). The download runs as TubeSync's own "redownload"
-        does, with its own few automatic retries. When TubeSync has no
-        metadata for the video yet, the bridge fetches that first and
-        the download follows.
+        Legacy mode (contract 1.6.0, MED-810, ADR-0038) queues a manual
+        download for a failed, never-started or skipped video. Retry clears
+        the skip flag, fetches missing metadata first and uses TubeSync's
+        redownload retry schedule.
 
 
-        202 with the video as it is now (usually `queued`). Safe to repeat:
-        a video already queued or downloading is left as it is and still
-        answers 202. 409 MEDIA_DOWNLOADED when the video is already
-        downloaded (this route never deletes or replaces a file), 409
-        SOURCE_PAUSED when its source is paused (resume it first), 409
-        SOURCE_DELETING while the source is being deleted. 404
-        MEDIA_NOT_FOUND when the source has no video with this id.
+        In protected mode (1.10.0) retry may join an active acquisition
+        for the same upload. Return 202 with the current ProtectedMediaItem,
+        including the managed snapshot for a joined occurrence. This never
+        requests a second transfer or replaces a file. Retrying a skipped
+        occurrence can restore its use of a completed shared file.
+
+
+        In both modes reject a paused source or downloaded video first.
+        A running download, an already queued download (unless skipped) or
+        another retry holding the lock returns 202 with the current item
+        without scheduling work, even when new shared writes are paused.
+        A missing occurrence returns 404 MEDIA_NOT_FOUND.
       parameters:
         - $ref: "#/components/parameters/SourceUuid"
         - $ref: "#/components/parameters/MediaId"
@@ -1232,7 +1234,10 @@ paths:
         - $ref: "#/components/parameters/RequestId"
       responses:
         "202":
-          description: Download queued, or already queued or running.
+          description: >-
+            Current MediaItem after accepting the retry, joining work or
+            observing an existing task. A protected response always includes
+            singleCopyKind. Acceptance does not imply a new transfer.
           content:
             application/json:
               schema:
@@ -1245,14 +1250,26 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: >-
-            MEDIA_DOWNLOADED or SOURCE_PAUSED (not retryable as is), or
-            SOURCE_DELETING (retryable).
+            SOURCE_PAUSED or MEDIA_DOWNLOADED (including verified legacy
+            evidence or an already complete shared owner unless restoring
+            a skip). SOURCE_DELETING and MEDIA_BUSY are retryable. MEDIA_BUSY
+            covers held per-upload inventory evidence and stale, detached,
+            deleting or removed bindings. The bridge queues no new work.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          description: >-
+            PROVIDER_UNAVAILABLE. The bridge is disabled, new shared work
+            is paused or the storage inventory is unavailable. Retry once
+            the bridge, writes and storage are ready.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /sources/{sourceUuid}/media/{mediaId}/skip:
     post:
@@ -2598,21 +2615,81 @@ components:
         A completed file is awaiting Plex until MediaNest confirms server, section,
         upload, path and member access. No bridge state grants playback.
       required: [occurrenceId, uploadId, fileId, generation, revision, creatorId, relativePath, sizeBytes, referenceCount, outcome, complete, reason, policyVersion, sponsorBlock, sidecars]
+      allOf:
+        - oneOf:
+            - properties:
+                fileId: { type: string }
+                generation: { type: integer }
+            - properties:
+                fileId: { type: "null" }
+                generation: { type: "null" }
+        - oneOf:
+            - properties:
+                policyVersion: { type: integer }
+                sponsorBlock: { type: boolean }
+            - properties:
+                policyVersion: { type: "null" }
+                sponsorBlock: { type: "null" }
+        - if:
+            properties:
+              outcome: { const: legacy }
+          then:
+            properties:
+              fileId: { type: "null" }
+        - if:
+            properties:
+              outcome: { enum: [new, joining, reused, retained] }
+          then:
+            properties:
+              fileId: { type: string }
+        - if:
+            properties:
+              outcome: { enum: [held, missing, failed] }
+          then:
+            properties:
+              reason: { type: string }
+        - if:
+            properties:
+              complete: { const: true }
+          then:
+            properties:
+              relativePath: { type: string }
+              sizeBytes: { type: integer }
+              outcome: { enum: [new, joining, reused, retained, legacy] }
+            if:
+              properties:
+                outcome: { not: { const: legacy } }
+            then:
+              properties:
+                creatorId: { type: string }
+                policyVersion: { type: integer }
+          else:
+            properties:
+              relativePath: { type: "null" }
+              sizeBytes: { type: "null" }
+              outcome: { not: { enum: [reused, legacy] } }
       properties:
-        occurrenceId: { type: string, format: uuid }
+        occurrenceId:
+          type: string
+          format: uuid
+          pattern: '^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$'
         uploadId: { type: string, pattern: '^[A-Za-z0-9_-]{11}$' }
-        fileId: { type: [string, "null"], format: uuid }
-        generation: { type: [integer, "null"], minimum: 1 }
-        revision: { type: integer, minimum: 1 }
+        fileId:
+          type: [string, "null"]
+          format: uuid
+          pattern: '^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$'
+        generation: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
+        revision: { type: integer, minimum: 1, maximum: 9007199254740991 }
         creatorId: { type: [string, "null"], pattern: '^UC[A-Za-z0-9_-]{22}$' }
         relativePath:
           type: [string, "null"]
-          pattern: '^(?!.*(?:^|/)\.{1,2}(?:/|$))[^/\\:\x00-\x1f]+(?:/[^/\\:\x00-\x1f]+)*$'
+          pattern: '^(?!.*(?:^|/)\.{1,2}(?:/|$))[^/\\:\x00-\x1f\x7f-\x9f]+(?:/[^/\\:\x00-\x1f\x7f-\x9f]+)*$'
           description: Download-root relative POSIX file path only when complete.
-        sizeBytes: { type: [integer, "null"], minimum: 1 }
+        sizeBytes: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
         referenceCount:
           type: [integer, "null"]
           minimum: 0
+          maximum: 9007199254740991
           description: Current attached occurrences including this one if attached. Null means unknown.
         outcome:
           type: string
@@ -2633,7 +2710,7 @@ components:
           type: [string, "null"]
           pattern: '^[A-Z][A-Z0-9_]{0,63}$'
           examples: [INVENTORY_INCOMPLETE, MOUNT_MISSING, LEGACY_IN_FLIGHT, CREATOR_CONFLICT, FILE_MISSING, TRANSFER_FAILED]
-        policyVersion: { type: [integer, "null"], minimum: 1 }
+        policyVersion: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
         sponsorBlock: { type: [boolean, "null"] }
         sidecars:
           type: array
@@ -2734,6 +2811,16 @@ components:
         version: { type: integer, minimum: 1 }
         sponsorBlock: { type: boolean }
 
+    ProtectedMediaItem:
+      description: >-
+        Required for every MediaItem returned when singleCopy is true,
+        including paused reads and responses to mutations. Protected direct
+        adds always return a managed item.
+      allOf:
+        - $ref: "#/components/schemas/MediaItem"
+        - type: object
+          required: [singleCopyKind]
+
     MediaItem:
       type: object
       description: >-
@@ -2741,6 +2828,27 @@ components:
         the Plex-reconciliation interface. Do not add or remove fields
         without an ADR amendment. ADR-0038 (contract 1.6.0) adds the
         OPTIONAL failureKind, which Plex reconciliation does not read.
+        With singleCopy enabled in contract 1.10.0 this object MUST satisfy
+        ProtectedMediaItem. Unprotected datasets, including contract 1.9.0,
+        omit both singleCopyKind and singleCopy. Reject a response that
+        contradicts the negotiated mode.
+      oneOf:
+        - not:
+            anyOf:
+              - required: [singleCopyKind]
+              - required: [singleCopy]
+        - required: [singleCopyKind, singleCopy]
+          properties:
+            singleCopyKind: { const: managed }
+        - required: [singleCopyKind]
+          not: { required: [singleCopy] }
+          properties:
+            singleCopyKind: { const: historical }
+        - required: [singleCopyKind]
+          not: { required: [singleCopy] }
+          properties:
+            singleCopyKind: { const: unclaimed }
+            normalizedState: { not: { const: downloaded } }
       required:
         - id
         - sourceId
@@ -2845,9 +2953,17 @@ components:
             - disk_full
             - unknown
             - null
+        singleCopyKind:
+          type: string
+          enum: [managed, historical, unclaimed]
+          description: >-
+            Managed includes holds and verified legacy references. Historical
+            means an untouched, unbound row with an existing download or file
+            record. Unclaimed has no snapshot or existing download. Neither
+            historical nor unclaimed grants shared ownership.
         singleCopy:
           $ref: "#/components/schemas/SingleCopyState"
-          description: Optional for pre-contract and untouched historical rows.
+          description: Required exactly when singleCopyKind is managed.
 
     MediaPage:
       type: object

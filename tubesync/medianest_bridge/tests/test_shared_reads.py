@@ -85,6 +85,7 @@ class SharedReadTests(BridgeTestCase):
         item = self.get(source_url(media.source_id) + '/media')['data'][0]
         assert_matches_schema(self, item, 'MediaItem')
         if 'singleCopy' in item:
+            self.assertEqual(item['singleCopyKind'], 'managed')
             state = item['singleCopy']
             assert_matches_schema(self, state, 'SingleCopyState')
             self.assertEqual(item['relativePath'], state['relativePath'])
@@ -105,7 +106,9 @@ class SharedReadTests(BridgeTestCase):
         caps = self.get(API + '/capabilities')
         self.assertFalse(caps['singleCopy'])
         self.assertFalse(caps['singleCopyWrites'])
-        self.assertNotIn('singleCopy', self.read(item))
+        unprotected = self.read(item)
+        self.assertNotIn('singleCopy', unprotected)
+        self.assertNotIn('singleCopyKind', unprotected)
         self.policy.protected = True
         self.policy.save()
         self.complete(attach(item))
@@ -119,6 +122,49 @@ class SharedReadTests(BridgeTestCase):
             self.assertEqual(
                 self.control(self.item(key=UPLOAD.lower()), 'retry').status_code, 503
             )
+
+    def test_protected_page_distinguishes_historical_and_unclaimed_rows(self):
+        pending = self.item()
+        old = Media(
+            source=pending.source,
+            key=UPLOAD.lower(),
+            downloaded=True,
+            media_file='video/old.mp4',
+            downloaded_filesize=5,
+        )
+        partial = Media(source=pending.source, key=UPLOAD.swapcase(), downloaded=True)
+        Media.objects.bulk_create([old, partial])
+        page = self.get(source_url(pending.source_id) + '/media')
+        items = {row['id']: row for row in page['data']}
+        self.assertEqual(items[str(pending.pk)]['singleCopyKind'], 'unclaimed')
+        self.assertEqual(items[str(old.pk)]['singleCopyKind'], 'historical')
+        self.assertEqual(items[str(old.pk)]['relativePath'], 'video/old.mp4')
+        self.assertEqual(items[str(partial.pk)]['singleCopyKind'], 'historical')
+        for item in items.values():
+            self.assertNotIn('singleCopy', item)
+        self.assertFalse(ManagedUpload.objects.exists())
+
+    def test_binding_with_unexpected_local_file_never_falls_back_to_history(self):
+        media = self.item()
+        attach(media)
+        for downloaded in (False, True):
+            Media.objects.filter(pk=media.pk).update(
+                downloaded=downloaded,
+                media_file='video/other.mp4',
+                downloaded_filesize=6,
+            )
+            item = self.read(media)
+            self.assertEqual(item['singleCopyKind'], 'managed')
+            self.assertEqual(item['singleCopy']['outcome'], 'held')
+            self.assertFalse(item['eligible'])
+            self.assertIsNone(item['relativePath'])
+            self.assertIsNone(item['sizeBytes'])
+
+    def test_skip_before_binding_still_identifies_unclaimed_media(self):
+        response = self.control(self.item(), 'skip')
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertEqual(response.json()['singleCopyKind'], 'unclaimed')
+        self.assertNotIn('singleCopy', response.json())
 
     def test_one_file_three_sources_and_retained_physical_total(self):
         a, b, c = self.item(), self.item(direct=True), self.item()
@@ -398,12 +444,14 @@ class SharedReadTests(BridgeTestCase):
         skipped = self.control(a, 'skip')
         self.assertEqual(skipped.status_code, 202, skipped.content)
         self.assertEqual(skipped.json()['normalizedState'], 'skipped')
+        self.assertEqual(skipped.json()['singleCopyKind'], 'managed')
         self.assertFalse(self.read(a)['eligible'])
         self.assertTrue(self.read(b)['eligible'])
         # The fixture has identity metadata only, no provider formats.
         with patch.object(Media, 'get_format_str', return_value='synthetic'):
             retry = self.control(a, 'retry')
         self.assertEqual(retry.status_code, 202, retry.content)
+        self.assertEqual(retry.json()['singleCopyKind'], 'managed')
         self.assertEqual(
             retry.json()['singleCopy']['fileId'], self.read(b)['singleCopy']['fileId']
         )

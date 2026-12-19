@@ -219,7 +219,7 @@ class SourceMediaView(BridgeView):
                 mapping.serialize_media(
                     media,
                     download_task=download_tasks.get(str(media.pk), False),
-                    snapshot=snapshots.get(media.pk),
+                    snapshot=snapshots[media.pk],
                 )
                 for media in media_rows
             ]
