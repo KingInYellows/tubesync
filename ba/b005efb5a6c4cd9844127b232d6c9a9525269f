@@ -1,0 +1,19 @@
+tubesync/medianest_bridge/tests/test_single_copy_contract.py
+  s_73e22fe014e7a9::t_4943bfdef004ca 65,77-79,82-119
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "bab005efb5a6c4cd9844127b232d6c9a9525269f",
+  "prompts": {},
+  "sessions": {
+    "s_73e22fe014e7a9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28b1f-339e-7d11-b3e1-64355c44ec2e",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
