@@ -13,7 +13,10 @@ historical paths yield a hold, even when all paths are valid. A current
 managed binding reports the owner generation, revision and cut. Before
 reporting completion, TubeSync checks the occurrence's creator and the
 stored file identity. It never infers a Plex match. A skipped or paused
-source retains its membership but cannot transfer an upload.
+source retains its membership but cannot transfer an upload. A verified file
+still reads `downloaded` with `eligible: false` while its source is paused, or
+after an age cap or filter excludes it. A manual skip reads `skipped`, and a
+detached occurrence never reads `downloaded`.
 
 Source `sizeBytes` is a referenced size. Adding those numbers can count
 the same video several times. Use `DownloadQueue.physicalSizeBytes` for

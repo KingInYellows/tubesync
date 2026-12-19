@@ -331,10 +331,12 @@ def project(item, media, snapshot):
         sizeBytes=state['sizeBytes'],
         filename=PurePosixPath(path).name if path else None,
     )
-    if not allowed:
-        status = 'skipped' if media.skip or media.manual_skip else 'ineligible'
-    elif state['complete']:
+    # Eligibility governs new transfers, so a pause, age cap or automatic skip
+    # cannot withdraw a verified file. Only a manual skip or a detach does.
+    if state['complete'] and state['outcome'] != 'retained' and not media.manual_skip:
         status = 'downloaded'
+    elif not allowed:
+        status = 'skipped' if media.skip or media.manual_skip else 'ineligible'
     elif state['outcome'] in ('failed', 'missing'):
         status = 'failed'
     elif state['outcome'] == 'held':

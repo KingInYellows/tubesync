@@ -11,7 +11,7 @@ from django.utils import timezone
 from huey import MemoryHuey
 
 from sync.choices import IndexSchedule
-from sync.models import Media
+from sync.models import Media, Source
 
 from ..legacy_inventory import build_inventory
 from ..models import HouseholdPolicy, ManagedUpload
@@ -198,6 +198,82 @@ class SharedReadTests(BridgeTestCase):
         self.assertEqual(self.get(API + '/download-queue')['physicalSizeBytes'], 9)
         self.assertEqual(self.get(source_url(a.source_id))['sizeBytes'], 0)
         self.assertEqual(self.control(c, 'retry').json()['code'], 'MEDIA_BUSY')
+
+    def assert_available(self, media, video, *, eligible):
+        item = self.read(media)
+        state = item['singleCopy']
+        self.assertEqual(item['normalizedState'], 'downloaded')
+        self.assertTrue(state['complete'])
+        self.assertIn(state['outcome'], ('new', 'reused'))
+        self.assertEqual(item['relativePath'], str(video.relative_to(self.root)))
+        self.assertIsNone(item['error'])
+        self.assertEqual(item['eligible'], eligible)
+
+    def test_pause_and_resume_keep_a_complete_file_available(self):
+        a, b = self.item(), self.item(direct=True)
+        attach(a)
+        video = self.complete(attach(b))
+        for paused in (True, False):
+            with self.subTest(paused=paused):
+                response = self.client.patch(
+                    source_url(a.source_id),
+                    data=json.dumps({'paused': paused}),
+                    content_type='application/json',
+                    **self.auth_header(),
+                )
+                self.assertEqual(response.status_code, 200, response.content)
+                self.assert_available(a, video, eligible=not paused)
+                self.assert_available(b, video, eligible=True)
+
+    def test_age_cap_keeps_a_complete_file_available(self):
+        media = self.item()
+        video = self.complete(attach(media))
+        Source.objects.filter(pk=media.source_id).update(download_cap=3600)
+        Media.objects.filter(pk=media.pk).update(
+            published=timezone.now() - timezone.timedelta(days=1)
+        )
+        self.assert_available(media, video, eligible=False)
+        # TubeSync also sets its automatic skip flag the next time it saves
+        # a row older than the cap. That is not a request to withdraw it.
+        with (
+            patch('common.models.TaskHistory.schedule'),
+            patch.object(Media, 'get_format_str', return_value='synthetic'),
+        ):
+            Media.objects.get(pk=media.pk).save()
+        media.refresh_from_db()
+        self.assertTrue(media.skip)
+        self.assertFalse(media.manual_skip)
+        self.assert_available(media, video, eligible=False)
+
+    def test_manual_skip_stays_skipped_when_another_source_completes(self):
+        skipped, other = self.item(), self.item(direct=True)
+        attach(skipped)
+        owner = attach(other)
+        self.assertEqual(self.control(skipped, 'skip').status_code, 202)
+        video = self.complete(owner)
+        item = self.read(skipped)
+        self.assertEqual(item['normalizedState'], 'skipped')
+        self.assertTrue(item['singleCopy']['complete'])
+        self.assertFalse(item['eligible'])
+        self.assert_available(other, video, eligible=True)
+
+    def test_retained_or_unfinished_files_are_not_made_available(self):
+        pending, retained = self.item(), self.item(key=UPLOAD.lower())
+        attach(pending)
+        self.complete(attach(retained))
+        detach(retained.pk)
+        for media, outcome in ((pending, 'new'), (retained, 'retained')):
+            for flags, status in (
+                ({'index_schedule': IndexSchedule.NEVER}, 'ineligible'),
+                ({'index_schedule': IndexSchedule.EVERY_HOUR}, None),
+            ):
+                with self.subTest(outcome=outcome, **flags):
+                    Source.objects.filter(pk=media.source_id).update(**flags)
+                    item = self.read(media)
+                    self.assertEqual(item['singleCopy']['outcome'], outcome)
+                    self.assertNotEqual(item['normalizedState'], 'downloaded')
+                    if status:
+                        self.assertEqual(item['normalizedState'], status)
 
     def test_conflict_and_missing_file_cannot_be_playable(self):
         first, other = self.item(), self.item()
