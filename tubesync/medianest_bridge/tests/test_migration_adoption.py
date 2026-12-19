@@ -9,6 +9,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from django.apps import apps
+from django.db import transaction
 from django.test import TestCase, SimpleTestCase
 
 from sync.choices import YouTube_SourceType
@@ -86,13 +87,13 @@ class AdoptionTests(TestCase):
         path.with_suffix('.en.srt').write_bytes(b'caption')
         path.with_suffix('.jpg').write_bytes(b'thumbnail')
         path.with_suffix('.nfo').write_text(
-            f'<episodedetails><id>{UPLOAD}</id></episodedetails>'
+            f'<episodedetails><id>{self.metadata["id"]}</id></episodedetails>'
         )
         Media.objects.bulk_create(
             [
                 Media(
                     source=source,
-                    key=UPLOAD,
+                    key=self.metadata['id'],
                     media_file=name,
                     downloaded=True,
                     metadata=json.dumps(self.metadata),
@@ -101,7 +102,8 @@ class AdoptionTests(TestCase):
         )
         return path
 
-    def prepare(self, selected='channel/one.mp4', plan=PLAN):
+    def prepare(self, selected='channel/one.mp4', plan=PLAN, destination=DEST):
+        upload = self.metadata['id']
         self.plan = plan
         page = inventory(
             self.root,
@@ -113,22 +115,23 @@ class AdoptionTests(TestCase):
             entry_rate=1000000,
         )
         self.assertTrue(page['complete'], page['errors'])
-        videos = [r for r in page['files'] if r.get('uploadId') == UPLOAD]
+        videos = [r for r in page['files'] if r.get('uploadId') == upload]
         self.assertTrue(videos)
         names = {row['relativePath'] for row in videos} | {
             name for row in videos for name in row['sidecars']
         }
         self.item = dict(
-            uploadId=UPLOAD,
+            uploadId=upload,
             creatorId=CREATOR,
             selected=selected,
-            destination=DEST,
+            destination=destination,
             originals=[
                 original(row) for row in page['files'] if row['relativePath'] in names
             ],
             occurrences=[
                 dict(mediaId=r['mediaId'], sourceId=r['sourceId'])
                 for r in page['media']
+                if r['uploadId'] == upload
             ],
             metadata=self.metadata,
         )
@@ -281,6 +284,71 @@ class AdoptionTests(TestCase):
         make_download_task(Media.objects.get())
         self.assertRaises(ValueError, self.step, 'adopt')
         self.assertTrue(self.asset.exists())
+
+    def test_other_upload_cannot_claim_an_interrupted_show_publication(self):
+        self.prepare()
+        self.step('stage')
+        first = self.item
+        key = 'SingleFile1'
+        self.metadata = self.metadata | dict(id=key, upload_date='20260102')
+        second = self.seed('solo')
+        dest = DEST.replace(UPLOAD, key).replace('010101', '010201')
+        self.prepare('solo/one.mp4', destination=dest)
+        self.step('stage')
+        other = self.item
+        self.item = first
+        self.assertRaises(InterruptedError, self.step, 'adopt', 'before-owner')
+        show = self.target.parent.parent / 'tvshow.nfo'
+        self.assertTrue(show.exists())
+        self.item = other
+        self.assertRaises(ValueError, self.step, 'adopt')
+        self.assertTrue(second.exists())
+        self.assertFalse(self.owner.objects.exists())
+        self.item = first
+        self.step('adopt')
+        self.step('undo')
+        self.assertFalse(show.exists())
+        self.item = other
+        self.step('adopt')
+        self.step('undo')
+        self.assertTrue(second.exists() and self.asset.exists())
+        self.assertFalse(show.exists())
+
+    def test_show_created_after_placement_plan_cannot_be_claimed_or_deleted(self):
+        from sync.models import CreatorShow
+
+        self.prepare()
+        self.step('stage')
+        self.assertRaises(InterruptedError, self.step, 'adopt', 'before-park')
+        with transaction.atomic():
+            from sync.creator_episode import reserve_episode
+
+            slot = reserve_episode(
+                dataset='test',
+                upload_id=UPLOAD,
+                metadata=self.metadata,
+                extension='mp4',
+            )
+            slot.delete()
+        self.assertRaises(ValueError, self.step, 'adopt')
+        self.assertTrue(CreatorShow.objects.exists())
+        self.assertFalse(self.owner.objects.exists())
+        self.assertTrue(self.asset.exists())
+
+    def test_rollback_reuses_deterministic_keys_after_unrelated_commit(self):
+        self.prepare()
+        self.step('stage')
+        self.assertRaises(InterruptedError, self.step, 'adopt', 'before-owner')
+        other = self.owner.objects.create(
+            dataset='test', upload_id='SingleFile1', trigger_media_uuid=uuid4()
+        )
+        self.link.objects.create(
+            media_uuid=other.trigger_media_uuid, source_uuid=uuid4(), upload=other
+        )
+        self.step('adopt')
+        self.step('undo')
+        self.assertEqual(self.link.objects.get().pk, other.trigger_media_uuid)
+        self.assertEqual(self.owner.objects.get().pk, other.pk)
 
     def test_later_shared_creator_cannot_lose_its_show(self):
         from sync.creator_episode import reserve_episode

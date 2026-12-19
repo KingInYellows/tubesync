@@ -124,6 +124,10 @@ class Bindings:
                 )
                 in self.item['occurrences']
             )
+        # Include the show even before this upload owns an episode. The
+        # creation of a matching row by another upload changes the baseline.
+        shows = list(self.show.values())
+        require(len(shows) <= 1)
         slots = list(
             self.episode.values(
                 'identity',
@@ -140,11 +144,12 @@ class Bindings:
         )
         # Metadata never leaves this process. Store only the digest and fields we change.
         digest = fingerprint(
-            json.loads(json.dumps([rows, owners, links, slots], default=str))
+            json.loads(json.dumps([rows, owners, links, slots, shows], default=str))
         )
         return dict(
             digest=digest,
             episode=bool(slots),
+            show=bool(shows),
             owner=str(owners[0]['id']) if owners else None,
             links=[str(link['media_uuid']) for link in links],
             paths=[
@@ -165,6 +170,7 @@ class Bindings:
                 return
             require(current == before)
             guard()
+            require(bool(list(self.show.select_for_update())) == before['show'])
             slot = self.reserve_slot()
             if before['owner']:
                 owner = self.owner.select_for_update().get()
@@ -196,7 +202,7 @@ class Bindings:
             guard()
         fault('after-owner')
 
-    def reverse(self, before, after_path, created_show, fault, guard):
+    def reverse(self, before, after_path, fault, guard):
         with transaction.atomic():
             list(self.media.select_for_update())
             current = self.snapshot()
@@ -213,7 +219,9 @@ class Bindings:
                 )
             if not before['episode']:
                 self.episode.delete()
-            if created_show:
+            # Compare the verified ownership transaction with its exact
+            # pre-state. A speculative placement plan never owns a show.
+            if current['show'] and not before['show']:
                 require(not self.show.filter(creatorepisode__isnull=False).exists())
                 self.show.delete()
             require(self.snapshot() == before)

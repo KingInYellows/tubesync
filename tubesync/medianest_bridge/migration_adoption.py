@@ -230,7 +230,6 @@ class _Operation:
         # Evaluate the actual creator allocator in a rolled-back transaction
         # only after apply. Its final reservation belongs to the ownership commit.
         self.guard()
-        created_show = not self.db.show.exists()
         with transaction.atomic():
             slot = self.db.reserve_slot()
             show_path = slot.show_nfo_path
@@ -240,6 +239,9 @@ class _Operation:
         show = self._original(show_path)
         publish = {}
         shared = None
+        # A file without a row may belong to another interrupted upload.
+        # Never split custody of the NFO and creator reservation.
+        require(show.exists() == state['db']['show'])
         if show.exists():
             shared = proof(show)
             require(shared['sha256'] == hashlib.sha256(show_data).hexdigest())
@@ -293,7 +295,6 @@ class _Operation:
                 sharedGeneration=_generation(show.lstat()) if shared else None,
                 shared=shared,
                 show=show_path,
-                createdShow=created_show,
             ),
         )
 
@@ -408,9 +409,7 @@ class _Operation:
                 .exclude(upload_id=self.item['uploadId'])
                 .exists()
             )
-        self.db.reverse(
-            state['db'], self.after, layout['createdShow'], self.fault, self.guard
-        )
+        self.db.reverse(state['db'], self.after, self.fault, self.guard)
         for name in sorted(
             layout['publish'], key=lambda path: path != self.destination
         ):
