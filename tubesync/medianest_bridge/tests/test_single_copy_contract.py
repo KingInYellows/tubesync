@@ -248,12 +248,17 @@ class SingleCopyContractTests(SimpleTestCase):
                 version == 'active',
             )
 
+    def test_shared_invalid_paths_fail_the_openapi_schema(self):
+        schema = self._validator('SingleCopyState')
+        state = self.examples['states']['reused']
+        schema.validate(state)
+        for path in self.examples['invalidPaths']:
+            with self.subTest(path=path):
+                self.assertFalse(schema.is_valid(state | {'relativePath': path}))
+
     def test_partial_and_out_of_root_payloads_violate_contract(self):
         for fields in (
-            {'relativePath': '../file'},
-            {'relativePath': 'creator/../../file'},
-            {'relativePath': 'C:/file'},
-            {'relativePath': '/host/file'},
+            *({'relativePath': path} for path in self.examples['invalidPaths']),
             {'outcome': 'available'},
             {'generation': True},
         ):

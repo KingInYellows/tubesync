@@ -2710,7 +2710,7 @@ components:
         creatorId: { type: [string, "null"], pattern: '^UC[A-Za-z0-9_-]{22}$' }
         relativePath:
           type: [string, "null"]
-          pattern: '^(?!.*(?:^|/)\.{1,2}(?:/|$))[^/\\:\x00-\x1f\x7f-\x9f]+(?:/[^/\\:\x00-\x1f\x7f-\x9f]+)*$'
+          pattern: '^(?![\s\S]*(?:^|/)\.{1,2}(?:/|$))[^/\\:\x00-\x1f\x7f-\x9f]+(?:/[^/\\:\x00-\x1f\x7f-\x9f]+)*$'
           description: Download-root relative POSIX file path only when complete.
         sizeBytes: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
         referenceCount:
