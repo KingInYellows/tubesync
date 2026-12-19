@@ -5,6 +5,7 @@ from itertools import batched, chain
 from typing import NamedTuple
 from uuid import UUID
 
+from django.core.serializers.json import DjangoJSONEncoder
 from django.db.models import Case, Exists, F, OuterRef, Subquery, TextField, Value, When
 from django.db.models.fields.json import KT
 from django.db.models.functions import Cast
@@ -25,6 +26,7 @@ from .mapping import _iso, _task_has_override
 
 DOWNLOAD_TASK = 'sync.tasks.download_media_file'
 PENDING_STATES = ('new', 'acquiring', 'staged')
+MAX_QUEUE_BYTES = 2 * 1024 * 1024
 
 
 class _Occurrence(NamedTuple):
@@ -189,6 +191,17 @@ def _count_shared(groups, owners, expected, failed, sources):
     }
 
 
+def _fits_queue_response(snapshot):
+    # Match JsonResponse's ASCII-escaped JSON, including its whitespace and
+    # the required primary fields. Stop before allocating an oversized body.
+    remaining = MAX_QUEUE_BYTES
+    for chunk in DjangoJSONEncoder().iterencode(snapshot):
+        remaining -= len(chunk)
+        if remaining < 0:
+            return False
+    return True
+
+
 def download_queue_snapshot():
     now = timezone.now()
     jobs = _waiting_jobs()
@@ -291,7 +304,7 @@ def download_queue_snapshot():
     if protected:
         totals['sharedQueue'] = _count_shared(groups, owners, expected, failed, sources)
 
-    return {
+    snapshot = {
         'checkedAt': _iso(now),
         **totals,
         'sources': [
@@ -305,3 +318,8 @@ def download_queue_snapshot():
             for source_id, group in sorted(sources.items())
         ],
     }
+    # Partial attribution can misrepresent which linked sources have work.
+    # Preserve the original once-per-upload totals even without alternatives.
+    if protected and not _fits_queue_response(snapshot):
+        del snapshot['sharedQueue']
+    return snapshot
