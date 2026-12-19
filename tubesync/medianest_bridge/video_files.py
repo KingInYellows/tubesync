@@ -8,6 +8,7 @@ from django.conf import settings
 from sync.models import Media
 from sync.utils import delete_file
 
+from . import policy
 from .models import VideoFileRemoval
 
 
@@ -57,6 +58,8 @@ def related_files(path):
 
 def prepare_file_removal(media):
     """Persist the file identities before changing the download or the filesystem."""
+    if policy.protected():
+        raise FileRemovalUnconfirmed
     path = Path(media.media_file.path) if media.media_file else media.filepath
     if media.media_file and Media.objects.filter(media_file=media.media_file.name).exclude(
         pk=media.pk,
@@ -113,6 +116,8 @@ def paths_for_removal(removal):
 
 
 def remove_and_verify_files(removal):
+    if policy.protected():
+        raise FileRemovalUnconfirmed
     paths = paths_for_removal(removal)
     expected = {item['path']: item for item in removal.files}
     for path in paths:

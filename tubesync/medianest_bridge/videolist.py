@@ -34,8 +34,8 @@ from common.models import TaskHistory
 from sync.choices import IndexSchedule, TaskQueue, Val, YouTube_SourceType
 from sync.models import Media, Source
 
-from . import video_files
-from .models import VideoFileRemoval
+from . import policy, video_files
+from .models import ManagedUpload, VideoFileRemoval
 
 KEY_PREFIX = 'medianest-videolist-'
 
@@ -90,6 +90,10 @@ def add_video(source, video_id):
     '''
     with transaction.atomic():
         Source.objects.select_for_update().filter(pk=source.pk).first()
+        if policy.protected() and ManagedUpload.objects.filter(
+            dataset='default', upload_id=video_id, state='deleting',
+        ).exists():
+            raise video_files.FileRemovalUnconfirmed
         media = Media.objects.filter(source=source, key=video_id).first()
         if VideoFileRemoval.objects.filter(
             source_uuid=source.pk, video_id=video_id, completed=False,
@@ -174,6 +178,8 @@ def remove_video(source, video_id, *, delete_files, media_uuid=None):
         is read again under the lock too, so a download that finished just
         before it still has its files deleted.
     '''
+    if policy.protected():
+        raise video_files.FileRemovalUnconfirmed
     found = Media.objects.filter(source=source, key=video_id).only('uuid').first()
     if found is None or (media_uuid is not None and found.pk != media_uuid):
         if delete_files and not video_files.replay_removal(source.pk, video_id, media_uuid):

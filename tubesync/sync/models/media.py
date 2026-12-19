@@ -1756,6 +1756,9 @@ class Media(models.Model):
 
     def rename_files(self):
         if self.downloaded and self.media_file:
+            from medianest_bridge import policy
+            if policy.protected():
+                return
             old_video_path = Path(self.media_file.path)
             new_video_path = Path(get_media_file_path(self, None))
             if old_video_path == new_video_path:

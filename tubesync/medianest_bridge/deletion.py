@@ -25,6 +25,8 @@ from common.logger import log
 from sync.choices import IndexSchedule
 from sync.models import Source
 
+from . import policy
+
 # MediaNest names every source it creates `acq-src-<canonicalKey>` (its
 # deriveInjectiveName(); see sync/management/commands/
 # medianest_backfill_plex_sidecars.py). DELETE /folders/{sourceKey} only
@@ -107,6 +109,8 @@ def is_pending_deletion(source):
 
 def deletion_will_remove_files(media_source):
     '''Whether TubeSync's task will delete the folder of this hidden row.'''
+    if policy.protected():
+        return False
     if media_source.delete_removed_media:
         return True
     try:
@@ -331,6 +335,8 @@ def sweep_leftover_trash(*, background=True, recover=True):
         recover=False, stale `pending-` entries are left for the next call
         (the caller already recovered them and decided on what it saw).
     '''
+    if policy.protected():
+        return 0
     pending = leftover_trash(recover=recover)
     if pending and background:
         _remove_in_background(pending)
@@ -382,6 +388,8 @@ def delete_folders(folders, *, background=True, claimed=None):
         true (a source was created for this folder in the meantime), the
         folders are moved back and FolderClaimed is raised.
     '''
+    if policy.protected():
+        raise FolderRefused('managed files are protected')
     removed = []
     moves = []
     for folder in folders:

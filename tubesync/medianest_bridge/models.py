@@ -87,3 +87,13 @@ class HouseholdPolicy(models.Model):
     version = models.PositiveBigIntegerField(default=1)
     sponsor_block = models.BooleanField(default=True)
     protected = models.BooleanField(default=False)
+
+
+class SharedRemoval(models.Model):
+    """Exact request and receipt survive occurrence and generation changes."""
+
+    key_hash = models.CharField(max_length=64, primary_key=True)
+    request = models.JSONField()
+    response = models.JSONField(null=True)
+    files = models.JSONField(default=dict)
+    directory_identity = models.JSONField(null=True)
