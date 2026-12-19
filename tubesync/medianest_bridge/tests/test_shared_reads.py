@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from uuid import UUID
 
 from django.utils import timezone
 from huey import MemoryHuey
@@ -304,6 +305,104 @@ class SharedReadTests(BridgeTestCase):
                 ],
             },
         )
+
+    def test_protected_queue_matches_shared_consumer_fixture(self):
+        # A/B overlap on two uploads and B/C on one. C is downloading the
+        # fourth upload, so its occurrence precedes A's despite UUID order.
+        def fixed_id(n):
+            return UUID(f'11111111-1111-4111-8111-{n:012d}')
+
+        a = self.item(uuid=fixed_id(1)).source
+        b = self.item(uuid=fixed_id(2)).source
+        c = self.item(uuid=fixed_id(3), key=UPLOAD.lower()).source
+
+        def video(source, key, **kwargs):
+            return Media(
+                source=source,
+                key=key,
+                published=timezone.now(),
+                can_download=True,
+                **kwargs,
+            )
+
+        running = video(c, 'dQw4w9WgXcQ', uuid=fixed_id(30), title='Primary title')
+        Media.objects.bulk_create(
+            [
+                video(b, UPLOAD.lower()),
+                video(a, UPLOAD.swapcase()),
+                video(b, UPLOAD.swapcase()),
+                video(a, running.key, uuid=fixed_id(10), title='Alternate title'),
+                running,
+            ]
+        )
+        make_download_task(running)
+        with patch(
+            'medianest_bridge.download_queue._iso',
+            return_value='2026-12-18T12:00:00.000Z',
+        ):
+            result = self.get(API + '/download-queue')
+        fixture = Path(__file__).with_name('fixtures') / 'shared-queue.json'
+        self.assertEqual(result, json.loads(fixture.read_text(encoding='utf-8')))
+        assert_matches_schema(self, result, 'DownloadQueue')
+
+    def test_queue_oversized_waiting_overlap_preserves_all_primary_work(self):
+        # Exercise 25k distinct source pairs without inserting 50k records.
+        # All jobs are already bound, so no legacy check or provider is needed.
+        first, second = self.item(), self.item(direct=True)
+        first_source, second_source = first.source, second.source
+        first_source.pk = UUID(int=1, version=4)
+        first.source = first_source
+        for row in (first, second):
+            row.stale_binding = False
+            row.owner_state = 'new'
+            row.owner_creator = None
+
+        def rows(*args):
+            for n in range(25000):
+                first.key = second.key = f'{n:011d}'
+                second_source.pk = UUID(int=n + 3, version=4)
+                second.source = second_source
+                first.pk, second.pk = (
+                    UUID(int=2 * n + 1, version=4),
+                    UUID(int=2 * n + 2, version=4),
+                )
+                yield first
+                yield second
+
+        with (
+            patch('medianest_bridge.download_queue._media_rows', rows),
+            patch(
+                'medianest_bridge.download_queue._terminal_failures', return_value=set()
+            ),
+        ):
+            result = self.get(API + '/download-queue')
+        self.assertNotIn('sharedQueue', result.keys())
+        self.assertEqual(result['physicalSizeBytes'], 0)
+        self.assertEqual(
+            result['sources'],
+            [
+                {'sourceId': str(first.source_id), 'waiting': 25000, 'active': []},
+            ],
+        )
+
+    def test_queue_measures_full_wire_size_including_escaped_titles(self):
+        running, alternate = self.item(), self.item()
+        make_download_task(running)
+        Media.objects.filter(pk=alternate.pk).update(title='🎬' * 200)
+        response = self.client.get(API + '/download-queue', **self.auth_header())
+        expected = response.json()
+        self.assertIn('sharedQueue', expected)
+        size = len(response.content)
+        with patch('medianest_bridge.download_queue.MAX_QUEUE_BYTES', size):
+            self.assertEqual(
+                self.get(API + '/download-queue')['sharedQueue'],
+                expected['sharedQueue'],
+            )
+        with patch('medianest_bridge.download_queue.MAX_QUEUE_BYTES', size - 1):
+            result = self.get(API + '/download-queue')
+        self.assertNotIn('sharedQueue', result)
+        self.assertEqual(result['physicalSizeBytes'], expected['physicalSizeBytes'])
+        self.assertEqual(result['sources'], expected['sources'])
 
     def test_queue_excludes_native_and_ineligible_alternates_even_on_override(self):
         @self.queue.task()

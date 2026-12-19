@@ -317,10 +317,24 @@ paths:
         videos and an item that is undownloaded, unskipped, and within its
         source's publish-age cap. Unscheduled items also require a supported
         format. A failed latest attempt without a waiting retry is excluded.
-        Explicit manual overrides follow the worker's bypass rules. Each media
-        item is counted once per source, and active jobs are listed separately.
-        The consumer filters the snapshot to linked sources. Ordinary reads do
-        not contact YouTube or enqueue work.
+        Explicit manual overrides follow the worker's bypass rules.
+        Ordinary reads never contact YouTube or enqueue work.
+
+
+        Legacy queues count each item once per source, with active jobs
+        listed separately. In protected mode (1.10.0), charge each managed
+        upload once to a primary source. Active work takes precedence over
+        waiting work. The ordered sharedQueue lists start with that primary.
+        The first active occurrence must match its counted source, media ID
+        and title exactly. Each waiting bucket contributes its count to the
+        first source. Compare UUIDs without regard to hexadecimal case.
+
+
+        The producer omits the entire optional sharedQueue when including
+        it would exceed 2 MiB (2097152 bytes) of serialized JSON. Preserve
+        primary counts, active items and any physicalSizeBytes. Consumers
+        without attribution show only primary work with live links. They
+        must not infer membership or redistribute work to another source.
       parameters:
         - $ref: "#/components/parameters/CorrelationId"
         - $ref: "#/components/parameters/RequestId"
@@ -1836,14 +1850,17 @@ components:
         sharedQueue:
           type: object
           description: >-
-            Protected datasets only. Include every overlapping managed job
-            once. These are associations for jobs already included in sources,
+            Protected datasets only. When present, include every overlapping
+            managed job once. These are associations for jobs already included in sources,
             never extra jobs. Active work supersedes waiting work for the same
             upload. Each list starts with the primary counted in sources and
             continues with distinct eligible sources in stable order. After
             resolving live links, attribute to the first linked source only,
             using its own title and occurrence ID. Omit if none are linked.
-            Never count a waiting bucket twice or expose an unlinked title.
+            The sum of bucket counts per primary cannot exceed its waiting
+            count. Each ordered set occurs in at most one bucket. An active
+            media ID can appear in only one group. Never expose a title from
+            an unlinked source. On size overflow omit this entire property.
           required: [waiting, active]
           properties:
             waiting:
