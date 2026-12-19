@@ -222,8 +222,59 @@ class Barrier:
                 raise ValueError('lease-changed')
             return token
 
-    def release(self, plan_hash, upload_id, lease=None):
+    def renew(self, plan_hash, upload_id, resources, expires_at_ms, previous):
+        """Replace an expired claim, or recover only its own interrupted renewal."""
         holder = _holder(plan_hash, upload_id)
+        keys = sorted(set(_scope(resources)) | {'upload:' + upload_id})
+        previous = _text(previous)
+        with self._transaction() as db:
+            now = _now()
+            if type(expires_at_ms) is not int or not now < expires_at_ms < 2**63:
+                raise ValueError('lease-expired')
+            row = db.execute(
+                'SELECT token,expires,scope FROM claim WHERE holder=?', (holder,)
+            ).fetchone()
+            if not row or row[2] != json.dumps(keys):
+                raise ValueError('lease-lost')
+            # This record lives in the claim transaction. Dropping the holder
+            # also drops its lineage, even if the same plan reacquires later.
+            db.execute(
+                'CREATE TABLE IF NOT EXISTS renewal('
+                'holder TEXT PRIMARY KEY REFERENCES claim(holder) ON DELETE CASCADE,'
+                'previous TEXT NOT NULL)'
+            )
+            if row[0] != previous:
+                parent = db.execute(
+                    'SELECT previous FROM renewal WHERE holder=?', (holder,)
+                ).fetchone()
+                if parent != (previous,):
+                    raise ValueError('lease-lost')
+                if row[1] == expires_at_ms:
+                    return row[0]
+            if row[1] > now:
+                raise ValueError('lease-changed')
+            token = uuid4().hex
+            db.execute(
+                'UPDATE claim SET token=?,expires=? WHERE holder=?',
+                (token, expires_at_ms, holder),
+            )
+            db.execute(
+                'INSERT OR REPLACE INTO renewal VALUES (?,?)', (holder, previous)
+            )
+            return token
+
+    def released(self, plan_hash, upload_id):
+        """An expired claim still exists. Never drop a replacement while checking."""
+        holder = _holder(plan_hash, upload_id)
+        with self._transaction() as db:
+            return (
+                db.execute('SELECT 1 FROM claim WHERE holder=?', (holder,)).fetchone()
+                is None
+            )
+
+    def release(self, plan_hash, upload_id, lease):
+        holder = _holder(plan_hash, upload_id)
+        lease = _text(lease)
         with self._transaction() as db:
             if db.execute('SELECT 1 FROM claim WHERE holder=?', (holder,)).fetchone():
                 _match(db, holder, lease)

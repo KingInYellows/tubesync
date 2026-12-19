@@ -1,4 +1,6 @@
+from contextlib import closing
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
@@ -14,6 +16,7 @@ from ..migration_bridge import (
     FEATURES,
     FORWARD,
     REVERSE,
+    _resources,
 )
 
 urlpatterns = [path('migration', MigrationView.as_view())]
@@ -133,13 +136,15 @@ class MigrationTests(BridgeTestCase):
         )
 
         def lookup():
-            return self.client.get('/migration', params, **self.auth_header()).json()
+            result = self.client.get('/migration', params, **self.auth_header())
+            self.assertEqual(result.status_code, 200)
+            return result.json()
 
         self.send('prepare')
         with patch.object(MigrationView, 'service', self.service()):
             self.adapter.run.side_effect = InterruptedError('lost')
             self.assertRaises(InterruptedError, self.send, 'stage')
-            self.assertNotIn('stage', lookup())
+            self.assertEqual(lookup(), dict(prepared=True, pending=False))
             self.adapter.run.side_effect = None
             self.adapter.run.return_value = dict(recoveryVerified=True)
             receipt = self.send('stage')
@@ -149,10 +154,10 @@ class MigrationTests(BridgeTestCase):
                 {p.name: p.read_bytes() for p in self.base.iterdir()}, before
             )
             params['planHash'] = 'f' * 64
-            self.assertNotIn('stage', lookup())
+            self.assertEqual(lookup(), dict(prepared=False, pending=False))
             params['planHash'] = self.body['planHash']
             self.send('lockUndo')
-            self.assertNotIn('stage', lookup())
+            self.assertEqual(lookup(), dict(prepared=True, pending=False))
 
     def test_status_credits_adoption_only_after_commit_and_before_reversal(self):
         def lookup():
@@ -443,7 +448,7 @@ class MigrationTests(BridgeTestCase):
         self.real_barrier()
         for step in FORWARD[:-1]:
             self.send(step)
-        self.barrier.release(self.body['planHash'], self.body['item']['uploadId'])
+        self.drop_current_claim()
         self.assertRaisesRegex(ValueError, 'lease-lost', self.send, 'release')
         self.assertRaisesRegex(ValueError, 'lease-lost', self.send, 'release')
 
@@ -454,10 +459,98 @@ class MigrationTests(BridgeTestCase):
         with patch.object(self.barrier, 'release', side_effect=InterruptedError):
             self.assertRaises(InterruptedError, self.send, 'release')
         plan, upload = self.body['planHash'], self.body['item']['uploadId']
-        self.barrier.release(plan, upload)
+        self.drop_current_claim()
         token = self.barrier.acquire(plan, upload, ['media:m'], 1000)
         self.assertRaisesRegex(ValueError, 'lease-lost', self.send, 'release')
         self.barrier.check(plan, upload, ['media:m'], 1000, token)
+
+    def lease_args(self):
+        return (
+            self.body['planHash'],
+            self.body['item']['uploadId'],
+            _resources(self.body['item']),
+            self.body['expiresAtMs'],
+        )
+
+    def drop_current_claim(self):
+        args = self.lease_args()
+        self.barrier.release(*args[:2], self.barrier.check(*args))
+
+    def test_revocation_during_verification_keeps_generations_and_claim(self):
+        self.real_barrier()
+
+        def generations():
+            with closing(sqlite3.connect(self.barrier.path)) as db:
+                return db.execute('SELECT * FROM generation ORDER BY name').fetchall()
+
+        for series in (FORWARD, REVERSE):
+            for step in series[:-2]:
+                self.send(step)
+            for action in series[-2:]:
+                service = self.service()
+                token = self.barrier.check(*self.lease_args())
+                before = generations()
+
+                def revoke(*args, **kwargs):
+                    service.approved = lambda *args: False
+                    return self.adapter.run.return_value
+
+                self.adapter.run.side_effect = revoke
+                with self.assertRaisesRegex(ValueError, 'migration hold'):
+                    service.execute(self.body | dict(action=action))
+                self.adapter.run.side_effect = None
+                self.barrier.check(*self.lease_args(), token)
+                self.assertEqual(generations(), before)
+                with closing(sqlite3.connect(self.base / 'migration.sqlite3')) as db:
+                    receipt = db.execute(
+                        'SELECT receipt FROM event WHERE step=?', (action,)
+                    ).fetchone()
+                    self.assertEqual(receipt, (None,))
+                self.assertEqual(self.send(action)['action'], action)
+
+    def test_restart_after_renewal_before_recording_token_can_release(self):
+        self.real_barrier()
+        for series in (FORWARD, REVERSE):
+            for step in series[:-1]:
+                self.send(step)
+            action = series[-1]
+            with patch.object(self.barrier, 'release', side_effect=InterruptedError):
+                self.assertRaises(InterruptedError, self.send, action)
+            self.now.return_value = self.body['expiresAtMs']
+            self.body['expiresAtMs'] += 1000
+            # Fail between the barrier commit and the journal commit.
+            with closing(sqlite3.connect(self.base / 'migration.sqlite3')) as db:
+                db.execute(
+                    'CREATE TRIGGER fail_renewal BEFORE UPDATE ON fence '
+                    "BEGIN SELECT RAISE(ABORT, 'interrupted'); END"
+                )
+                self.assertRaisesRegex(
+                    sqlite3.IntegrityError, 'interrupted', self.send, action
+                )
+                db.execute('DROP TRIGGER fail_renewal')
+            self.barrier = Barrier(self.barrier.path)
+            token = self.barrier.check(*self.lease_args())
+            self.adapter.run.return_value = dict(generation='unexpected')
+            self.assertRaises(ValueError, self.send, action)
+            self.barrier.check(*self.lease_args(), token)
+            self.adapter.run.return_value = dict(generation='1')
+            self.assertEqual(self.send(action)['action'], action)
+            self.assertRaisesRegex(
+                ValueError, 'lease-lost', self.barrier.check, *self.lease_args()
+            )
+
+    def test_renewal_cannot_adopt_unrelated_replacement_with_identical_scope(self):
+        self.real_barrier()
+        for step in FORWARD[:-1]:
+            self.send(step)
+        with patch.object(self.barrier, 'release', side_effect=InterruptedError):
+            self.assertRaises(InterruptedError, self.send, 'release')
+        self.drop_current_claim()
+        self.now.return_value = self.body['expiresAtMs']
+        self.body['expiresAtMs'] += 1000
+        replacement = self.barrier.acquire(*self.lease_args())
+        self.assertRaisesRegex(ValueError, 'lease-lost', self.send, 'release')
+        self.barrier.check(*self.lease_args(), replacement)
 
     def test_expiry_in_adapter_stops_before_the_next_effect(self):
         self.real_barrier()

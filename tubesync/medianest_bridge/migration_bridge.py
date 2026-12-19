@@ -222,7 +222,7 @@ class MigrationService:
             return row[0]
         # An explicitly renewed, identical scope may recheck a lost reply.
         require(row[1] <= self.clock())
-        lease = self.barrier.acquire(*args)
+        lease = self.barrier.renew(*args, row[0])
         with db:
             db.execute(
                 'UPDATE fence SET token=?,expiry=? WHERE scope=?',
@@ -231,39 +231,36 @@ class MigrationService:
         return lease
 
     def _release(self, db, scope, args, item, action, steps):
-        plan, upload, resources, _ = args
+        plan, upload, _, expires = args
         verify = 'verify' if action == 'release' else 'verifyUndo'
         expected = json.loads(steps[verify])['proof']
         proof_hash = fingerprint(expected)
         checked = db.execute(
-            'SELECT token,expiry FROM release_check JOIN fence USING(scope,token) '
+            'SELECT 1 FROM release_check JOIN fence USING(scope,token) '
             'WHERE scope=? AND step=? AND proof_hash=?',
             (scope, action, proof_hash),
         ).fetchone()
-        if checked:
-            # A previous drop may have succeeded before the event receipt was
-            # saved. Never reacquire on top of work accepted after that drop.
-            token, expiry = checked
-            try:
-                self.barrier.check(plan, upload, resources, expiry, token)
-            except ValueError as error:
-                if str(error) == 'lease-lost':
-                    # Absent is idempotent. A replacement token still fails.
-                    self.barrier.release(plan, upload, token)
-                    return
-                if str(error) != 'lease-expired':
-                    raise
+        if checked and self.barrier.released(plan, upload):
+            # A previous drop succeeded before the event receipt was saved.
+            # Never reacquire on top of work accepted after that drop.
+            return
 
         lease = self._lease(db, scope, args)
         self.barrier.check(*args, lease)
         require(fingerprint(self.adapter.run(verify, plan, item)) == proof_hash)
         self.barrier.check(*args, lease)
+        self._check_approval(plan, item, expires, action)
         with db:
             db.execute(
                 'INSERT OR REPLACE INTO release_check VALUES(?,?,?,?)',
                 (scope, action, lease, proof_hash),
             )
+        self._check_approval(plan, item, expires, action)
         self.barrier.release(plan, upload, lease)
+
+    def _check_approval(self, plan, item, expires, action):
+        require(type(expires) is int and self.clock() < expires)
+        require(self.approved(plan, item, expires, action in REVERSE))
 
     def execute(self, body):
         require(all(self.features.get(k) is True for k in FEATURES))
@@ -280,8 +277,7 @@ class MigrationService:
         )
         require(action in FORWARD + REVERSE)
         expires = body['expiresAtMs']
-        require(type(expires) is int and self.clock() < expires)
-        require(self.approved(plan, item, expires, action in REVERSE))
+        self._check_approval(plan, item, expires, action)
         upload = item['uploadId']
         scope = fingerprint([self.target, plan, item])
         resources = _resources(item)
@@ -293,6 +289,7 @@ class MigrationService:
             closing(sqlite3.connect(self.directory / 'migration.sqlite3')) as db,
         ):
             fcntl.flock(lock, fcntl.LOCK_EX)
+            self._check_approval(plan, item, expires, action)
             db.execute(
                 'CREATE TABLE IF NOT EXISTS event(plan, upload, scope, step, receipt, PRIMARY KEY(plan,upload,step))'
             )
@@ -322,6 +319,7 @@ class MigrationService:
                         == json.loads(steps[action])['proof']
                     )
                     self.barrier.check(*args, lease)
+                    self._check_approval(plan, item, expires, action)
                 return json.loads(steps[action])
             if action not in steps:
                 if action in FORWARD:
@@ -403,10 +401,7 @@ class MigrationService:
                         # Inventory, copying and decoding can consume the rest of
                         # the window. Check again at each file and owner boundary.
                         def guard():
-                            require(self.clock() < expires)
-                            require(
-                                self.approved(plan, item, expires, action in REVERSE)
-                            )
+                            self._check_approval(plan, item, expires, action)
                             self.barrier.check(*args, lease)
 
                         guard()
@@ -415,6 +410,7 @@ class MigrationService:
                         proof = self.adapter.run(action, plan, item)
                 if action in ('verify', 'verifyUndo'):
                     generation = fingerprint([scope, action, proof])
+                    self._check_approval(plan, item, expires, action)
                     self.barrier.publish(
                         plan,
                         upload,

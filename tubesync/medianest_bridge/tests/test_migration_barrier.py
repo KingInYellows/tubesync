@@ -38,6 +38,33 @@ class MigrationBarrierTests(SimpleTestCase):
         reverse = self.barrier.acquire(*self.args[:3], 700)
         self.assertNotEqual(renewed, reverse)
 
+    def test_direct_release_needs_an_explicit_nonempty_lease(self):
+        self.barrier.acquire(*self.args)
+        replacement = self.barrier.acquire(*self.args[:3], 600)
+        with self.assertRaises(TypeError):
+            self.barrier.release(*self.args[:2])
+        for token in (None, '', ' '):
+            with self.assertRaises(ValueError):
+                self.barrier.release(*self.args[:2], token)
+        self.barrier.check(*self.args[:3], 600, replacement)
+        self.barrier.release(*self.args[:2], replacement)
+        self.barrier.release(*self.args[:2], replacement)
+
+    def test_recovery_after_multiple_expiries_ends_when_claim_is_dropped(self):
+        original = self.barrier.acquire(*self.args)
+        self.now.return_value = 500
+        first = self.barrier.renew(*self.args[:3], 600, original)
+        self.now.return_value = 600
+        fresh = Barrier(self.path)
+        second = fresh.renew(*self.args[:3], 700, original)
+        self.assertNotEqual(first, second)
+        self.assertEqual(fresh.renew(*self.args[:3], 700, original), second)
+        fresh.release(*self.args[:2], second)
+        replacement = fresh.acquire(*self.args[:3], 700)
+        with self.assertRaisesRegex(ValueError, 'lease-lost'):
+            fresh.renew(*self.args[:3], 700, original)
+        fresh.check(*self.args[:3], 700, replacement)
+
     def test_fence_every_conflicting_writer_and_queue_state(self):
         for kind in sorted(WRITERS):
             with self.subTest(kind=kind):
