@@ -58,8 +58,8 @@ see that section for the current, authoritative list and line counts).
 (the 1.0.0 baseline, kept for history; canonical source:
 `KingInYellows/medianest`, `docs/planning/tubesync-integration/bridge-openapi.v1.yaml`), vendored
 read-only into `medianest_bridge/contract/bridge-openapi.v1.yaml`. `info.version:
-"1.0.0"` inside that file at that commit; the current vendored copy is
-`"1.7.0"`, re-vendored from MediaNest `d31f9ab` as its header records
+"1.0.0"` inside that file at that commit; contract 1.7.0 was
+re-vendored from MediaNest `d31f9ab` as its header records
 (adds `GET /download-queue` and the optional `readDownloadQueue` capability; 1.6.1, MED-816, added the optional, nullable `Source.nextCheckAt`;
 1.6.0, MED-809/810/813, added source pause and schedule, video retry and skip,
 and `MediaItem.failureKind`; 1.5.0, MED-730, added `POST /videolists`, `POST
@@ -73,6 +73,27 @@ reports the bridge release (`1.1.0` for `bridge-v1.1.0`, `1.2.0` for `bridge-v1.
 ahead of the contract for additive or internal changes. Full re-vendor history is in
 `medianest_bridge/README.md`'s "Contract" section; not repeated here to
 avoid a second place that can drift out of sync with the first.
+
+### Contract 1.10.0 · MED-1049
+
+The [vendored contract](../contract/bridge-openapi.v1.yaml) and
+[examples](../contract/single-copy.v1.10.json) specify the next single-copy
+extension. These fixtures do not activate a writer. Release 1.10.0 still
+implements contract 1.9.0.
+
+| Client | Server | Expected behavior |
+| --- | --- | --- |
+| Old | Old or never activated | Legacy APIs on unprotected data. |
+| New | Old, absent flags | Read historical data. Refuse shared operations. |
+| Old | Active or paused after activation | Drain before activation. Preserve reads and reject unsafe file, folder, cut or transfer requests. |
+| New | `singleCopy=true`, `singleCopyWrites=false` | Preserve ownership and allow protected reads. No new claims or shared mutations. |
+| New | Both flags true | Require explicit local enablement, normal eligibility, authorization and policy checks. |
+| New | Invalid flags, incomplete replies or conflicting evidence | Hold affected work. Never infer playability, another download or deletion. |
+
+Existing index, add and retry operations attach or join once by exact upload
+ID. A removal replay uses the same key, source, occurrence, upload, file and
+generation. Only an explicit verified result proves removal of that file and
+its sidecars. Never downgrade to legacy writers on a protected dataset.
 
 ## 4. Compatibility matrix -- bridge API v1 <-> MediaNest milestones
 

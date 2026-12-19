@@ -1,3 +1,6 @@
+# MED-1049 contract 1.10.0 vendored from KingInYellows/medianest
+# feat/med1049-contract. The versioned examples are copied byte for byte.
+#
 # MED-931 contract 1.9.0 additions (mediaOptions: downloadSubtitles,
 # includeAutoSubtitles, sponsorBlock, subtitleLanguages,
 # sponsorBlockCategories) are vendored from MediaNest branch
@@ -105,7 +108,7 @@
 openapi: 3.1.0
 info:
   title: MediaNest TubeSync Bridge API
-  version: "1.9.0"
+  version: "1.10.0"
   summary: >-
     Slice-1 minimal server-to-server bridge exposed by the medianest_bridge
     Django app inside the KingInYellows/tubesync fork. Consumed only by the
@@ -153,6 +156,11 @@ info:
     includeAutoSubtitles and sponsorBlock on create and on PATCH, reported
     with subtitleLanguages and sponsorBlockCategories in Source.settings
     (Capabilities.mediaOptions).
+    Contract 1.10.0 (MED-1049) adds singleCopy and singleCopyWrites.
+    Existing source indexing and direct adds attach idempotently by occurrence
+    and exact upload ID. Retry joins or recovers the same generation subject to
+    normal approval, eligibility and pacing. Shared and legacy protection
+    overrides all older destructive verbs even with the new writer disabled.
 externalDocs:
   description: ADR-0006 and the reconciled technical specification
   url: ../../../docs/adr/ADR-0006-tubesync-as-youtube-acquisition-provider.md
@@ -670,6 +678,13 @@ paths:
       operationId: deleteSource
       summary: Remove a source from TubeSync, keeping or deleting its files
       description: >-
+        On protected datasets only deleteFiles=false while singleCopyWrites
+        is true can detach the source. File deletion or a paused writer
+        returns non-retryable 409 SOURCE_CONFLICT, even for a missing UUID.
+        Global read-only mode can reject writes earlier with 403 PROVIDER_READ_ONLY.
+        Never follow a protected detach or 404 with folder cleanup.
+
+        The following file and cleanup rules apply only to unprotected datasets.
         Contract 1.4.0 (MED-657, ADR-0022). Runs TubeSync's own source
         delete (the logic behind its UI's delete button): the source stops
         indexing and downloading at once, its uuid answers this route and
@@ -720,6 +735,12 @@ paths:
           $ref: "#/components/responses/ReadOnly"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: SOURCE_CONFLICT on protected files or paused membership writes. Do not retry as a folder delete.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "429":
           $ref: "#/components/responses/RateLimited"
 
@@ -856,7 +877,12 @@ paths:
       operationId: deleteSourceFolder
       summary: Delete the download folder of a source that is already gone
       description: >-
-        Contract 1.4.0 (MED-657, ADR-0022). Deletes the folder
+        Protected datasets always refuse this operation with non-retryable
+        409 SOURCE_CONFLICT, including after the source has disappeared.
+        Global read-only mode can reject writes earlier with 403 PROVIDER_READ_ONLY.
+        Never use folder absence as proof of shared file deletion.
+
+        Only on unprotected datasets, contract 1.4.0 (MED-657, ADR-0022) deletes the folder
         `acq-src-<sourceKey>` (the name MediaNest gives every source it
         creates) under the bridge's download root: under the video and the
         audio download directories when TubeSync files sources by type, or
@@ -899,7 +925,8 @@ paths:
                 $ref: "#/components/schemas/Error"
         "409":
           description: >-
-            SOURCE_CONFLICT (a live source still uses this key or folder;
+            SOURCE_CONFLICT without a source UUID on protected datasets
+            (non-retryable), SOURCE_CONFLICT (a live source still uses this key or folder;
             `existingSourceUuid` names it) or SOURCE_DELETING (a source with
             this key is still being deleted; retry later).
           content:
@@ -993,9 +1020,25 @@ paths:
         SOURCE_INVALID when the source is not a video list, 409
         SOURCE_DELETING while the source is being deleted, or
         FILE_REMOVAL_UNCONFIRMED while a prior file removal is pending.
+        On a protected dataset with singleCopy true and singleCopyWrites
+        false, a valid request returns 403 PROVIDER_READ_ONLY without
+        creating or reactivating a membership, recording an add operation
+        or scheduling work. Never fall through to legacy scheduling.
+        When singleCopyWrites is true, require Idempotency-Key (1 to 255
+        characters). Bind the source UUID and key to this exact upload and
+        occurrence for the lifetime of the dataset. A retry of the live
+        operation returns 200 without creating another membership. Return
+        409 SOURCE_CONFLICT for a changed upload or a replay after detach,
+        including after replacement. A deliberate re-add uses a fresh key.
+        A missing source still returns 404. Contract 1.9 clients on legacy
+        datasets retain natural-key deduplication without a required key.
       parameters:
         - $ref: "#/components/parameters/SourceUuid"
-        - $ref: "#/components/parameters/IdempotencyKey"
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Required when singleCopyWrites is true. Reuse for retries of one add only.
+          schema: { type: string, minLength: 1, maxLength: 255 }
         - $ref: "#/components/parameters/CorrelationId"
         - $ref: "#/components/parameters/RequestId"
       requestBody:
@@ -1026,7 +1069,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: SOURCE_DELETING or FILE_REMOVAL_UNCONFIRMED (retryable).
+          description: SOURCE_DELETING or FILE_REMOVAL_UNCONFIRMED (retryable), or SOURCE_CONFLICT (stale operation).
           content:
             application/json:
               schema:
@@ -1040,7 +1083,14 @@ paths:
       operationId: removeVideo
       summary: Remove one video from a video list
       description: >-
-        Contract 1.9.0 (MED-925). With `deleteFiles=false` (the default)
+        Protected datasets reject this legacy operation for either deleteFiles
+        value with non-retryable 409 SOURCE_CONFLICT. Global read-only mode can
+        reject writes earlier with 403 PROVIDER_READ_ONLY. Use
+        removeSingleCopyOccurrence when shared writes are enabled.
+        No legacy 204 is proof of shared deletion.
+
+        Only for unprotected legacy media, contract 1.9.0 (MED-925) applies.
+        With `deleteFiles=false` (the default)
         the video leaves the list and its files remain. With `deleteFiles=true`
         bridges advertising `verifyVideoFileRemoval` verify absence of the
         intended video's file and sidecars before returning a verified 204.
@@ -1091,7 +1141,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: SOURCE_DELETING, MEDIA_BUSY, or FILE_REMOVAL_UNCONFIRMED (retryable).
+          description: SOURCE_CONFLICT for a protected dataset (non-retryable), or SOURCE_DELETING, MEDIA_BUSY or FILE_REMOVAL_UNCONFIRMED (retryable).
           content:
             application/json:
               schema:
@@ -1136,22 +1186,24 @@ paths:
       operationId: retryMedia
       summary: Try one video's download again
       description: >-
-        Contract 1.6.0 (MED-810, ADR-0038). Queues a new download of one
-        video that is not downloaded: a failed video, one that never
-        started, or a skipped one (retry also un-skips it, so it is the
-        undo for skip). The download runs as TubeSync's own "redownload"
-        does, with its own few automatic retries. When TubeSync has no
-        metadata for the video yet, the bridge fetches that first and
-        the download follows.
+        Legacy mode (contract 1.6.0, MED-810, ADR-0038) queues a manual
+        download for a failed, never-started or skipped video. Retry clears
+        the skip flag, fetches missing metadata first and uses TubeSync's
+        redownload retry schedule.
 
 
-        202 with the video as it is now (usually `queued`). Safe to repeat:
-        a video already queued or downloading is left as it is and still
-        answers 202. 409 MEDIA_DOWNLOADED when the video is already
-        downloaded (this route never deletes or replaces a file), 409
-        SOURCE_PAUSED when its source is paused (resume it first), 409
-        SOURCE_DELETING while the source is being deleted. 404
-        MEDIA_NOT_FOUND when the source has no video with this id.
+        In protected mode (1.10.0) retry may join an active acquisition
+        for the same upload. Return 202 with the current ProtectedMediaItem,
+        including the managed snapshot for a joined occurrence. This never
+        requests a second transfer or replaces a file. Retrying a skipped
+        occurrence can restore its use of a completed shared file.
+
+
+        In both modes reject a paused source or downloaded video first.
+        A running download, an already queued download (unless skipped) or
+        another retry holding the lock returns 202 with the current item
+        without scheduling work, even when new shared writes are paused.
+        A missing occurrence returns 404 MEDIA_NOT_FOUND.
       parameters:
         - $ref: "#/components/parameters/SourceUuid"
         - $ref: "#/components/parameters/MediaId"
@@ -1160,7 +1212,10 @@ paths:
         - $ref: "#/components/parameters/RequestId"
       responses:
         "202":
-          description: Download queued, or already queued or running.
+          description: >-
+            Current MediaItem after accepting the retry, joining work or
+            observing an existing task. A protected response always includes
+            singleCopyKind. Acceptance does not imply a new transfer.
           content:
             application/json:
               schema:
@@ -1173,14 +1228,26 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: >-
-            MEDIA_DOWNLOADED or SOURCE_PAUSED (not retryable as is), or
-            SOURCE_DELETING (retryable).
+            SOURCE_PAUSED or MEDIA_DOWNLOADED (including verified legacy
+            evidence or an already complete shared owner unless restoring
+            a skip). SOURCE_DELETING and MEDIA_BUSY are retryable. MEDIA_BUSY
+            covers held per-upload inventory evidence and stale, detached,
+            deleting or removed bindings. The bridge queues no new work.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "429":
           $ref: "#/components/responses/RateLimited"
+        "503":
+          description: >-
+            PROVIDER_UNAVAILABLE. The bridge is disabled, new shared work
+            is paused or the storage inventory is unavailable. Retry once
+            the bridge, writes and storage are ready.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /sources/{sourceUuid}/media/{mediaId}/skip:
     post:
@@ -1224,6 +1291,111 @@ paths:
           description: >-
             MEDIA_DOWNLOADED (not retryable), or MEDIA_BUSY or
             SOURCE_DELETING (retryable).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+
+  /single-copy/policy:
+    get:
+      tags: [media]
+      operationId: getSingleCopyPolicy
+      summary: Read the household cut for future uploads with singleCopy
+      responses:
+        "200":
+          description: Current policy. Completed or in-flight uploads keep their recorded choice.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SingleCopyPolicy"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ReadOnly"
+    patch:
+      tags: [media]
+      operationId: updateSingleCopyPolicy
+      summary: Change the household choice for future uploads with singleCopyWrites
+      description: >-
+        MediaNest requires an administrator. Compare the supplied version before
+        changing policy. Reject stale writes. In active mode per-source
+        SponsorBlock overrides cannot change cuts, including on reapply.
+        Sources may request additional compatible subtitle tracks independently.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SingleCopyPolicyUpdate"
+      responses:
+        "200":
+          description: Current household policy after the change.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SingleCopyPolicy"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ReadOnly"
+        "409":
+          description: Stale policy version. Read the current policy before editing again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /sources/{sourceUuid}/media/{mediaId}/removal:
+    post:
+      tags: [media]
+      operationId: removeSingleCopyOccurrence
+      summary: Detach an occurrence or request verified deletion with singleCopyWrites
+      description: >-
+        Detach only this occurrence by default. Require an explicit authorized
+        administrative request to delete, binding source UUID, occurrence UUID,
+        case-sensitive upload ID, file UUID and generation. Refuse if another
+        membership, active work or ambiguous evidence prevents deletion.
+        Recheck under serialization. Preserve the receipt across lost responses,
+        missing source rows and re-adds. A replay must never target a replacement.
+        Only a verified receipt proves deletion of this exact file and sidecars.
+        Never fall back to the legacy DELETE or folder endpoints.
+      parameters:
+        - $ref: "#/components/parameters/SourceUuid"
+        - $ref: "#/components/parameters/MediaId"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Reuse only for this exact request, including its original path.
+          schema: { type: string, minLength: 1, maxLength: 255 }
+        - $ref: "#/components/parameters/CorrelationId"
+        - $ref: "#/components/parameters/RequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SingleCopyRemovalRequest"
+      responses:
+        "200":
+          description: Outcome of this request, including refusals and incomplete work.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SingleCopyRemoval"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ReadOnly"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Conflicting request or unavailable proof.
           content:
             application/json:
               schema:
@@ -1607,9 +1779,16 @@ components:
         checkedAt:
           type: string
           format: date-time
+        physicalSizeBytes:
+          type: [integer, "null"]
+          minimum: 0
+          description: Managed video bytes counted once including retained files. Excludes legacy media.
         sources:
           type: array
-          description: Sources with zero waiting videos and no active downloads are omitted.
+          description: >-
+            Omit empty groups. Charge each shared job exactly once to its
+            primary source. sharedQueue identifies eligible alternatives
+            for consumers whose live links exclude that primary.
           items:
             type: object
             required: [sourceId, waiting, active]
@@ -1632,13 +1811,67 @@ components:
                     title:
                       type: string
 
+        sharedQueue:
+          type: object
+          description: >-
+            Protected datasets only. Include every overlapping managed job
+            once. These are associations for jobs already included in sources,
+            never extra jobs. Active work supersedes waiting work for the same
+            upload. Each list starts with the primary counted in sources and
+            continues with distinct eligible sources in stable order. After
+            resolving live links, attribute to the first linked source only,
+            using its own title and occurrence ID. Omit if none are linked.
+            Never count a waiting bucket twice or expose an unlinked title.
+          required: [waiting, active]
+          properties:
+            waiting:
+              type: array
+              description: Group waiting jobs by their ordered source IDs.
+              items:
+                type: object
+                required: [sourceIds, count]
+                properties:
+                  sourceIds:
+                    type: array
+                    minItems: 2
+                    uniqueItems: true
+                    items: { type: string, format: uuid }
+                  count: { type: integer, minimum: 1 }
+            active:
+              type: array
+              items:
+                type: object
+                required: [occurrences]
+                properties:
+                  occurrences:
+                    type: array
+                    minItems: 2
+                    uniqueItems: true
+                    items:
+                      type: object
+                      required: [sourceId, id, title]
+                      properties:
+                        sourceId: { type: string, format: uuid }
+                        id: { type: string, format: uuid }
+                        title: { type: string }
+
     Capabilities:
       type: object
       description: >-
         Slice-1 subset of the full capability surface defined in
         SUCCESS-SPEC §5.2. Only capabilities exercised by this contract are
-        listed; the remainder default to false until later phases implement
-        them.
+        listed. The single-copy flags are an atomic pair, including when
+        either is false. Only legacy responses may omit both.
+      dependentRequired:
+        singleCopy: [singleCopyWrites]
+        singleCopyWrites: [singleCopy]
+      if:
+        required: [singleCopyWrites]
+        properties:
+          singleCopyWrites: { const: true }
+      then:
+        properties:
+          singleCopy: { const: true }
       required:
         - health
         - readSources
@@ -1689,6 +1922,12 @@ components:
           type: boolean
         readMedia:
           type: boolean
+        singleCopy:
+          type: boolean
+          description: Reads protected single-copy state and household policy.
+        singleCopyWrites:
+          type: boolean
+          description: Requires singleCopy and explicit writer activation. Emit false while paused.
         readDownloadQueue:
           type: boolean
           default: false
@@ -2340,6 +2579,223 @@ components:
           type: string
           pattern: "^[A-Za-z0-9_-]{11}$"
 
+    SingleCopyState:
+      type: object
+      description: >-
+        The occurrence UUID equals MediaItem.id and uploadId equals its exact
+        youtubeKey. A stable fileId identifies the owner in the managed dataset.
+        generation advances on replacement. revision increases on changes within
+        the generation, including membership, work and sidecar updates. Reject
+        stale responses. fileId and generation are null together without an owner.
+        A completed file is awaiting Plex until MediaNest confirms server, section,
+        upload, path and member access. No bridge state grants playback.
+      required: [occurrenceId, uploadId, fileId, generation, revision, creatorId, relativePath, sizeBytes, referenceCount, outcome, complete, reason, policyVersion, sponsorBlock, sidecars]
+      allOf:
+        - oneOf:
+            - properties:
+                fileId: { type: string }
+                generation: { type: integer }
+            - properties:
+                fileId: { type: "null" }
+                generation: { type: "null" }
+        - oneOf:
+            - properties:
+                policyVersion: { type: integer }
+                sponsorBlock: { type: boolean }
+            - properties:
+                policyVersion: { type: "null" }
+                sponsorBlock: { type: "null" }
+        - if:
+            properties:
+              outcome: { const: legacy }
+          then:
+            properties:
+              fileId: { type: "null" }
+        - if:
+            properties:
+              outcome: { enum: [new, joining, reused, retained] }
+          then:
+            properties:
+              fileId: { type: string }
+        - if:
+            properties:
+              outcome: { enum: [held, missing, failed] }
+          then:
+            properties:
+              reason: { type: string }
+        - if:
+            properties:
+              complete: { const: true }
+          then:
+            properties:
+              relativePath: { type: string }
+              sizeBytes: { type: integer }
+              outcome: { enum: [new, joining, reused, retained, legacy] }
+            if:
+              properties:
+                outcome: { not: { const: legacy } }
+            then:
+              properties:
+                creatorId: { type: string }
+                policyVersion: { type: integer }
+          else:
+            properties:
+              relativePath: { type: "null" }
+              sizeBytes: { type: "null" }
+              outcome: { not: { enum: [reused, legacy] } }
+      properties:
+        occurrenceId:
+          type: string
+          format: uuid
+          pattern: '^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$'
+        uploadId: { type: string, pattern: '^[A-Za-z0-9_-]{11}$' }
+        fileId:
+          type: [string, "null"]
+          format: uuid
+          pattern: '^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$'
+        generation: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
+        revision: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        creatorId: { type: [string, "null"], pattern: '^UC[A-Za-z0-9_-]{22}$' }
+        relativePath:
+          type: [string, "null"]
+          pattern: '^(?!.*(?:^|/)\.{1,2}(?:/|$))[^/\\:\x00-\x1f\x7f-\x9f]+(?:/[^/\\:\x00-\x1f\x7f-\x9f]+)*$'
+          description: Download-root relative POSIX file path only when complete.
+        sizeBytes: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
+        referenceCount:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 9007199254740991
+          description: Current attached occurrences including this one if attached. Null means unknown.
+        outcome:
+          type: string
+          enum: [new, joining, reused, retained, legacy, held, missing, failed, removed]
+          description: >-
+            The initiating source sees new, a concurrent request joins work and
+            a later one reuses a complete file. Final detach retains by default.
+            Verified legacy references are read-only and have no managed fileId.
+            Held, missing and failed require a reason. Removed is a tombstone.
+        complete:
+          type: boolean
+          description: >-
+            True requires path and positive size, plus creator and policy for
+            managed files. False requires null path and size. Only new, joining,
+            reused, retained or legacy may be complete. Reused and legacy require
+            completion.
+        reason:
+          type: [string, "null"]
+          pattern: '^[A-Z][A-Z0-9_]{0,63}$'
+          examples: [INVENTORY_INCOMPLETE, MOUNT_MISSING, LEGACY_IN_FLIGHT, CREATOR_CONFLICT, FILE_MISSING, TRANSFER_FAILED]
+        policyVersion: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
+        sponsorBlock: { type: [boolean, "null"] }
+        sidecars:
+          type: array
+          items:
+            $ref: "#/components/schemas/SingleCopySidecar"
+
+    SingleCopySidecar:
+      type: object
+      required: [language, automatic, state]
+      properties:
+        language: { type: string, pattern: '^[a-zA-Z0-9_-]{1,64}$' }
+        automatic: { type: boolean }
+        state: { type: string, enum: [pending, ready, unavailable, failed] }
+
+    SingleCopyRemovalRequest:
+      type: object
+      additionalProperties: false
+      required: [uploadId, fileId, generation, deleteFiles]
+      oneOf:
+        - properties:
+            fileId: { type: string, format: uuid }
+            generation: { type: integer, minimum: 1 }
+        - properties:
+            fileId: { type: "null" }
+            generation: { type: "null" }
+            deleteFiles: { const: false }
+      properties:
+        uploadId: { type: string, pattern: '^[A-Za-z0-9_-]{11}$' }
+        fileId: { type: [string, "null"], format: uuid }
+        generation: { type: [integer, "null"], minimum: 1 }
+        deleteFiles:
+          type: boolean
+          default: false
+          description: True requires both non-null fileId and generation.
+
+    SingleCopyRemoval:
+      type: object
+      required: [sourceId, occurrenceId, uploadId, fileId, generation, outcome, referenceCount, reason]
+      oneOf:
+        - properties:
+            fileId: { type: string }
+            generation: { type: integer }
+        - properties:
+            fileId: { type: "null" }
+            generation: { type: "null" }
+      if:
+        properties:
+          outcome: { const: verified }
+      then:
+        properties:
+          fileId: { type: string, format: uuid }
+          generation: { type: integer, minimum: 1 }
+          referenceCount: { const: 0 }
+          reason: { type: "null" }
+      else:
+        if:
+          properties:
+            outcome: { enum: [refused, pending] }
+        then:
+          properties:
+            reason: { type: string }
+      properties:
+        sourceId: { type: string, format: uuid }
+        occurrenceId: { type: string, format: uuid }
+        uploadId: { type: string, pattern: '^[A-Za-z0-9_-]{11}$' }
+        fileId: { type: [string, "null"], format: uuid }
+        generation: { type: [integer, "null"], minimum: 1 }
+        outcome:
+          type: string
+          enum: [detached, retained, refused, pending, verified]
+          description: >-
+            Detached removes a membership. Retained keeps the file. Refused
+            leaves ownership protected. Pending is unconfirmed and retryable.
+            Verified requires explicit deletion, exact matching non-null identity,
+            zero references, no reason and verified absence of file and sidecars.
+        referenceCount: { type: [integer, "null"], minimum: 0 }
+        reason:
+          type: [string, "null"]
+          pattern: '^[A-Z][A-Z0-9_]{0,63}$'
+          description: Required non-null for refused and pending.
+          examples: [SHARED_FILE, STALE_GENERATION, MEDIA_BUSY, FILE_REMOVAL_UNCONFIRMED]
+
+    SingleCopyPolicy:
+      type: object
+      required: [version, sponsorBlock, sponsorBlockCategories]
+      properties:
+        version: { type: integer, minimum: 1 }
+        sponsorBlock: { type: boolean }
+        sponsorBlockCategories:
+          type: array
+          items: { type: string, pattern: '^[a-zA-Z0-9_-]{1,64}$' }
+
+    SingleCopyPolicyUpdate:
+      type: object
+      additionalProperties: false
+      required: [version, sponsorBlock]
+      properties:
+        version: { type: integer, minimum: 1 }
+        sponsorBlock: { type: boolean }
+
+    ProtectedMediaItem:
+      description: >-
+        Required for every MediaItem returned when singleCopy is true,
+        including paused reads and responses to mutations. Protected direct
+        adds always return a managed item.
+      allOf:
+        - $ref: "#/components/schemas/MediaItem"
+        - type: object
+          required: [singleCopyKind]
+
     MediaItem:
       type: object
       description: >-
@@ -2347,6 +2803,27 @@ components:
         the Plex-reconciliation interface. Do not add or remove fields
         without an ADR amendment. ADR-0038 (contract 1.6.0) adds the
         OPTIONAL failureKind, which Plex reconciliation does not read.
+        With singleCopy enabled in contract 1.10.0 this object MUST satisfy
+        ProtectedMediaItem. Unprotected datasets, including contract 1.9.0,
+        omit both singleCopyKind and singleCopy. Reject a response that
+        contradicts the negotiated mode.
+      oneOf:
+        - not:
+            anyOf:
+              - required: [singleCopyKind]
+              - required: [singleCopy]
+        - required: [singleCopyKind, singleCopy]
+          properties:
+            singleCopyKind: { const: managed }
+        - required: [singleCopyKind]
+          not: { required: [singleCopy] }
+          properties:
+            singleCopyKind: { const: historical }
+        - required: [singleCopyKind]
+          not: { required: [singleCopy] }
+          properties:
+            singleCopyKind: { const: unclaimed }
+            normalizedState: { not: { const: downloaded } }
       required:
         - id
         - sourceId
@@ -2451,6 +2928,17 @@ components:
             - disk_full
             - unknown
             - null
+        singleCopyKind:
+          type: string
+          enum: [managed, historical, unclaimed]
+          description: >-
+            Managed includes holds and verified legacy references. Historical
+            means an untouched, unbound row with an existing download or file
+            record. Unclaimed has no snapshot or existing download. Neither
+            historical nor unclaimed grants shared ownership.
+        singleCopy:
+          $ref: "#/components/schemas/SingleCopyState"
+          description: Required exactly when singleCopyKind is managed.
 
     MediaPage:
       type: object
