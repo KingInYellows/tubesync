@@ -21,9 +21,15 @@ from ..migration_bridge import original
 from ..migration_inventory import inventory
 from ..migration_storage import move
 from ..models import VideoFileRemoval
-from .test_migration_inventory import CREATOR, UPLOAD, mount, probe
+from .test_migration_inventory import (
+    CREATOR,
+    UPLOAD,
+    has_owner_models,
+    isolate_queues,
+    mount,
+    probe,
+)
 
-HAS_OWNER = any(model.__name__ == 'ManagedUpload' for model in apps.get_models())
 PLAN = 'a' * 64
 DEST = f'creator-{CREATOR}/Season 2026/s2026e010101 - One [{UPLOAD}].mp4'
 
@@ -46,9 +52,10 @@ class NoReplaceTests(SimpleTestCase):
         self.assertTrue(os.path.samestat(identity, fresh.stat()))
 
 
-@skipUnless(HAS_OWNER, 'Explicit single-copy capabilities unavailable on base branch')
+@skipUnless(has_owner_models(), 'Full single-copy model set unavailable')
 class AdoptionTests(TestCase):
     def setUp(self):
+        isolate_queues(self)
         self.base = Path(self.enterContext(TemporaryDirectory()))
         (self.base / '.synthetic').touch()
         self.root = self.base / 'library'

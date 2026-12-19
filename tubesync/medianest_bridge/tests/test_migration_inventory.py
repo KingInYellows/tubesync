@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
+from django.apps import apps
 from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
@@ -22,6 +23,30 @@ from .test_mapping import make_download_task
 UPLOAD = 'AbCdEfGhI_1'
 OTHER = 'abCdEfGhI_1'
 CREATOR = 'UC' + 'a' * 22
+
+
+def has_owner_models():
+    """Ownership can land before creator reservations or shared removal."""
+    labels = {model._meta.label for model in apps.get_models()}
+    return {
+        'medianest_bridge.ManagedUpload',
+        'medianest_bridge.UploadOccurrence',
+        'medianest_bridge.SharedRemoval',
+        'sync.CreatorEpisode',
+        'sync.CreatorShow',
+    } <= labels
+
+
+def isolate_queues(test):
+    queue = MemoryHuey()
+    test.enterContext(patch('medianest_bridge.migration_catalog.HUEY', queue))
+    test.enterContext(
+        patch(
+            'medianest_bridge.migration_catalog.get_queue',
+            side_effect=lambda _: MemoryHuey(),
+        )
+    )
+    return queue
 
 
 def probe(fd):
@@ -59,14 +84,7 @@ class MigrationInventoryTests(TestCase):
             probe=probe,
             entry_rate=1000000,
         )
-        self.queue = MemoryHuey()
-        self.enterContext(patch('medianest_bridge.migration_catalog.HUEY', self.queue))
-        self.enterContext(
-            patch(
-                'medianest_bridge.migration_catalog.get_queue',
-                side_effect=lambda _: MemoryHuey(),
-            )
-        )
+        self.queue = isolate_queues(self)
 
     def scan(self, **options):
         return inventory(self.root, **(self.params | options))
@@ -407,13 +425,14 @@ class MigrationInventoryTests(TestCase):
         )
 
     def test_owner_support_matches_installed_capabilities(self):
-        from django.apps import apps
+        if not has_owner_models():
+            from ..migration_bindings import Bindings
 
-        try:
-            owner = apps.get_model('medianest_bridge', 'ManagedUpload')
-        except LookupError:
             self.assertFalse(self.scan()['ownerModel'])
+            with self.assertRaisesRegex(ValueError, 'owner-unavailable'):
+                Bindings('test', {'uploadId': UPLOAD})
             return
+        owner = apps.get_model('medianest_bridge', 'ManagedUpload')
         from sync.creator_episode import reserve_episode
         from ..publication import proof
 
