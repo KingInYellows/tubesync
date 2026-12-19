@@ -4,12 +4,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from huey import MemoryHuey
 
 from .. import acquisition, policy
-from ..models import ManagedUpload
+from ..models import ManagedUpload, SharedRemoval
 from .base import BridgeTransactionTestCase
 from .test_acquisition import item
 from .test_contract_conformance import CONTRACT_DIR
@@ -111,6 +112,76 @@ class ProtectedBridge(BridgeTransactionTestCase):
         assert_matches_schema(self, proof, 'SingleCopyRemoval')
         self.assertEqual(proof['outcome'], 'verified')
         self.assertEqual(remove(b, 'last').json(), proof)
+
+    def assert_replayed_refusal(self, media, owner=None):
+        url = f'{BASE}/sources/{media.source_id}/media/{media.pk}/removal'
+        body = {
+            'uploadId': media.key,
+            'fileId': str(owner.pk) if owner else None,
+            'generation': owner.generation if owner else None,
+            'deleteFiles': owner is not None,
+        }
+
+        def post():
+            response = self.client.post(
+                url,
+                data=json.dumps(body),
+                content_type='application/json',
+                HTTP_IDEMPOTENCY_KEY='lost-before-dispatch',
+                **self.auth_header(),
+            )
+            self.assertEqual(response.status_code, 200, response.content)
+            return response.json()
+
+        self.assertFalse(SharedRemoval.objects.exists())
+        receipt = post()
+        assert_matches_schema(self, receipt, 'SingleCopyRemoval')
+        self.assertEqual(receipt['outcome'], 'refused')
+        self.assertEqual(receipt['sourceId'], str(media.source_id))
+        self.assertEqual(receipt['occurrenceId'], str(media.pk))
+        for field in ('uploadId', 'fileId', 'generation'):
+            self.assertEqual(receipt[field], body[field])
+        self.assertEqual(SharedRemoval.objects.get().response, receipt)
+        self.assertEqual(post(), receipt)
+        self.assertEqual(SharedRemoval.objects.count(), 1)
+
+    def test_source_lost_before_delete_dispatch_replays_refusal_and_keeps_files(self):
+        from sync.models import Source
+
+        self.activate()
+        media = item(direct=True)
+
+        def transfer(media, owner, target):
+            target.write_bytes(b'synthetic')
+            return []
+
+        with patch.object(acquisition, 'transfer', side_effect=transfer):
+            acquisition.acquire(media)
+        owner = ManagedUpload.objects.get()
+        files = [settings.DOWNLOAD_ROOT / name for name in owner.manifest['files']]
+        self.assertTrue(files)
+        original = [path.read_bytes() for path in files]
+        with patch('common.models.TaskHistory.schedule'):
+            response = self.client.delete(
+                f'{BASE}/sources/{media.source_id}', **self.auth_header()
+            )
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertFalse(Source.objects.filter(pk=media.source_id).exists())
+        before = ManagedUpload.objects.values().get()
+        self.assert_replayed_refusal(media, owner)
+        self.assertEqual(ManagedUpload.objects.values().get(), before)
+        self.assertEqual([path.read_bytes() for path in files], original)
+
+    def test_occurrence_lost_before_detach_dispatch_replays_refusal(self):
+        from sync.models import Media
+
+        self.activate()
+        media = item(direct=True)
+        Media.objects.filter(pk=media.pk).update(skip=True, manual_skip=True)
+        Media.objects.filter(pk=media.pk).delete()
+        self.assertFalse(Media.objects.filter(pk=media.pk).exists())
+        self.assert_replayed_refusal(media)
+        self.assertFalse(ManagedUpload.objects.exists())
 
     def add(self, source, key, video='dQw4w9WgXcQ'):
         headers = self.auth_header()
