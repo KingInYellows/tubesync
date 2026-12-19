@@ -600,6 +600,61 @@ class SharedReadTests(BridgeTestCase):
             self.assertIsNone(self.get(source_url(item.source_id))['sizeBytes'])
         self.assertFalse(ManagedUpload.objects.exists())
 
+    def test_legacy_reference_lasts_only_while_the_occurrence_is_eligible(self):
+        # Unlike a managed file, a legacy file has no membership to keep.
+        original, second = self.item(), self.item()
+        video = self.root / 'video' / f'Concert [{UPLOAD}].mkv'
+        video.write_bytes(b'legacy')
+        path = str(video.relative_to(self.root))
+        Media.objects.filter(pk=original.pk).update(
+            downloaded=True, media_file=path, downloaded_filesize=6
+        )
+        build_inventory(drained=True)
+        rows = Media.objects.filter(pk=second.pk)
+        sources = Source.objects.filter(pk__in=(original.source_id, second.source_id))
+        old = timezone.now() - timezone.timedelta(days=1)
+        for reason, exclude, restore, status in (
+            (
+                'paused',
+                lambda: sources.update(index_schedule=IndexSchedule.NEVER),
+                lambda: sources.update(index_schedule=IndexSchedule.EVERY_HOUR),
+                'discovered',
+            ),
+            (
+                'age cap',
+                lambda: (sources.update(download_cap=3600), rows.update(published=old)),
+                lambda: sources.update(download_cap=0),
+                'discovered',
+            ),
+            (
+                'automatic skip',
+                lambda: rows.update(skip=True),
+                lambda: rows.update(skip=False),
+                'skipped',
+            ),
+        ):
+            with self.subTest(reason=reason):
+                exclude()
+                item = self.read(second)
+                self.assertEqual(item['singleCopyKind'], 'unclaimed')
+                self.assertNotIn('singleCopy', item)
+                self.assertEqual(item['normalizedState'], status)
+                self.assertFalse(item['eligible'])
+                self.assertIsNone(item['relativePath'])
+                self.assertEqual(self.get(source_url(second.source_id))['sizeBytes'], 0)
+                # The row that downloaded the file never depends on eligibility.
+                item = self.read(original)
+                self.assertEqual(item['singleCopyKind'], 'historical')
+                self.assertEqual(item['normalizedState'], 'downloaded')
+                self.assertEqual(item['relativePath'], path)
+                restore()
+                item = self.read(second)
+                self.assertEqual(item['singleCopy']['outcome'], 'legacy')
+                self.assertEqual(item['normalizedState'], 'downloaded')
+                self.assertEqual(item['relativePath'], path)
+        self.assertEqual(video.read_bytes(), b'legacy')
+        self.assertFalse(ManagedUpload.objects.exists())
+
     def test_ambiguous_legacy_reference_has_no_asserted_size(self):
         media = self.item()
         for name in ('Clip', 'Copy'):
