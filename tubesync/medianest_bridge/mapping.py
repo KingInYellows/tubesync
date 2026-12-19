@@ -560,5 +560,5 @@ def serialize_media(media, *, download_task=_MISSING, snapshot=_MISSING):
         ),
     }
     if snapshot is _MISSING:
-        snapshot = shared_reads.snapshots([media]).get(media.pk)
+        snapshot = shared_reads.snapshots([media])[media.pk]
     return shared_reads.project(item, media, snapshot)

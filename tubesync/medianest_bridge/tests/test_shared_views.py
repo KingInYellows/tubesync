@@ -123,6 +123,33 @@ class ProtectedBridge(BridgeTransactionTestCase):
             **headers,
         )
 
+    def test_direct_add_supplies_a_held_snapshot_for_a_historical_row(self):
+        from sync.models import Media
+
+        from .test_videolists import make_videolist
+
+        self.activate()
+        source = make_videolist()
+        media = Media(
+            source=source,
+            key='dQw4w9WgXcQ',
+            downloaded=True,
+            media_file='video/old.mp4',
+            downloaded_filesize=7,
+        )
+        Media.objects.bulk_create([media])
+        with patch('medianest_bridge.videolist._schedule_metadata'):
+            response = self.add(source, 'historical')
+        self.assertEqual(response.status_code, 200, response.content)
+        item = response.json()
+        self.assertEqual(item['singleCopyKind'], 'managed')
+        self.assertEqual(item['singleCopy']['reason'], 'LEGACY_EVIDENCE_REQUIRED')
+        self.assertIsNone(item['relativePath'])
+        self.assertIsNone(item['sizeBytes'])
+        media.refresh_from_db()
+        self.assertEqual(media.media_file.name, 'video/old.mp4')
+        self.assertFalse(ManagedUpload.objects.exists())
+
     def test_add_receipt_survives_removal_and_fresh_add(self):
         from sync.models import Media
 
@@ -150,6 +177,9 @@ class ProtectedBridge(BridgeTransactionTestCase):
             self.assertIs(step['afterDetach'], detached)
             response = self.add(source, step['key'])
             self.assertEqual(response.status_code, step['status'], response.content)
+            if response.status_code in (200, 201):
+                self.assertEqual(response.json()['singleCopyKind'], 'managed')
+                self.assertIn('singleCopy', response.json())
             return response.json()
 
         original = run(steps[0])

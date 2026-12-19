@@ -178,7 +178,8 @@ def referenced_size_bytes(source):
 def _owned(media, binding, creator, ready):
     owner = binding.upload
     if (
-        binding.source_uuid != media.source_id
+        owner.dataset != 'default'
+        or binding.source_uuid != media.source_id
         or owner.upload_id != media.key
         or binding.generation != owner.generation
     ):
@@ -230,23 +231,12 @@ def _owned(media, binding, creator, ready):
 
 
 def snapshots(rows):
-    """A single binding/count query per page. Ignore untouched historical rows."""
-    candidates = [
-        m
-        for m in rows
-        if is_managed_source(m.source)
-        and not m.downloaded
-        and not m.media_file
-        and VIDEO_ID_PATTERN.fullmatch(m.key)
-    ]
-    if not candidates or not policy.protected():
-        return {}
+    """Check bindings once per page, including rows with old file flags."""
+    if not rows or not policy.protected():
+        return dict.fromkeys(m.pk for m in rows)
     bindings = {
         b.pk: b
-        for b in UploadOccurrence.objects.filter(
-            media_uuid__in=[m.pk for m in candidates],
-            upload__dataset='default',
-        )
+        for b in UploadOccurrence.objects.filter(media_uuid__in=[m.pk for m in rows])
         .select_related('upload')
         .annotate(
             references=Count(
@@ -254,12 +244,31 @@ def snapshots(rows):
             )
         )
     }
+    states, candidates = {}, []
+    for media in rows:
+        if (
+            is_managed_source(media.source)
+            and not media.downloaded
+            and not media.media_file
+            and VIDEO_ID_PATTERN.fullmatch(media.key)
+        ):
+            candidates.append(media)
+        elif media.pk in bindings:
+            # Never treat a bound occurrence as an untouched historical row.
+            states[media.pk] = (
+                _state(media, 'held', 'OCCURRENCE_CHANGED'),
+                False,
+                False,
+            )
+        else:
+            states[media.pk] = (None, None, False)
+    if not candidates:
+        return states
     creators = _creator_fields(bindings)
     ready = inventory_ready()
     # Most indexed uploads have no legacy candidate. A single indexed
     # query avoids opening the inventory separately for each negative.
     absent = pending_candidates(m.key for m in candidates if m.pk not in bindings)
-    states = {}
     for media in candidates:
         binding = bindings.get(media.pk)
         allowed = eligible(media, binding.override if binding else False)
@@ -292,6 +301,7 @@ def direct_add(item, media):
     # This proof belongs only to the add reply. Ordinary reads must leave
     # historical rows alone and cannot create an owner or a membership.
     item.update(
+        singleCopyKind='managed',
         singleCopy=_state(media, 'held', reason),
         relativePath=None,
         filename=None,
@@ -306,9 +316,14 @@ def project(item, media, snapshot):
     if snapshot is None:
         return item
     state, allowed, active = snapshot
-    item['eligible'] = bool(allowed and media.can_download)
-    if not state:
+    if allowed is not None:
+        item['eligible'] = bool(allowed and media.can_download)
+    if state is None:
+        item['singleCopyKind'] = (
+            'historical' if media.downloaded or media.media_file else 'unclaimed'
+        )
         return item
+    item['singleCopyKind'] = 'managed'
     item['singleCopy'] = state
     path = state['relativePath']
     item.update(
