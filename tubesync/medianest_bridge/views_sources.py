@@ -34,6 +34,7 @@ from .views import BridgeView
 DEFAULT_PAGE = 1
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
+MAX_OCCURRENCE_IDS = 100
 
 
 def _source_not_found(request_id):
@@ -108,6 +109,22 @@ def _parse_pagination(request, request_id):
     return page, limit, None
 
 
+def _occurrence_ids(request):
+    """Only omission selects an unfiltered page. Never widen a bad lookup."""
+    values = request.GET.getlist('occurrenceIds')
+    if not values:
+        return None
+    if len(values) != 1:
+        raise ValueError
+    raw = values[0].split(',', MAX_OCCURRENCE_IDS)
+    if len(raw) > MAX_OCCURRENCE_IDS or len(set(raw)) != len(raw):
+        raise ValueError
+    ids = [uuid.UUID(value) for value in raw]
+    if [str(pk) for pk in ids] != raw:
+        raise ValueError
+    return ids
+
+
 class SourceLookupView(BridgeView):
     '''
         GET /sources?key=<canonicalKey> -- listSourcesByKey (0 or 1 result).
@@ -178,6 +195,15 @@ class SourceMediaView(BridgeView):
             .order_by(F('published').desc(nulls_last=True), 'pk')
             .defer('metadata')
         )
+        try:
+            ids = _occurrence_ids(request)
+        except ValueError:
+            return _invalid_request(
+                request_id,
+                'Supply occurrenceIds once with 1 to 100 distinct canonical UUIDs.',
+            )
+        if ids is not None:
+            queryset = queryset.filter(pk__in=ids)
         paginator = Paginator(queryset, limit)
         try:
             page_obj = paginator.page(page)

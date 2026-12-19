@@ -153,6 +153,81 @@ class SourceMediaEndpointTestCase(BridgeTestCase):
             assert_matches_schema(self, item, 'MediaItem')
         self.assertEqual(body['page']['total'], 2)
 
+    def test_exact_occurrences_filter_before_pagination_in_source_order(self):
+        source = make_source()
+        now = timezone.now()
+        old = make_media(
+            source, key='old', published=now - timezone.timedelta(days=2),
+        )
+        new = make_media(
+            source, key='new', published=now - timezone.timedelta(days=1),
+        )
+        # Both requested picks are beyond ten ordinary 200-row pages.
+        Media.objects.bulk_create([
+            Media(source=source, key=f'video-{i}', published=now)
+            for i in range(2001)
+        ])
+        self.enable_bridge()
+        url = f'{SOURCES_URL}/{source.pk}/media'
+        for page, expected in [(1, [str(new.pk)]), (2, [str(old.pk)]), (3, [])]:
+            with self.subTest(page=page):
+                response = self.client.get(
+                    url,
+                    {'occurrenceIds': f'{old.pk},{new.pk}', 'page': page, 'limit': 1},
+                    **self.auth_header(),
+                )
+                self.assertEqual(response.status_code, 200)
+                body = response.json()
+                assert_matches_schema(self, body, 'MediaPage')
+                self.assertEqual(
+                    body['page'], {'page': page, 'limit': 1, 'total': 2},
+                )
+                self.assertEqual([item['id'] for item in body['data']], expected)
+        full = self.client.get(url, {'limit': 1}, **self.auth_header())
+        self.assertEqual(full.json()['page']['total'], 2003)
+
+    def test_exact_occurrences_cannot_select_another_source(self):
+        source = make_source()
+        other = make_source(key='UC_other', name='Other', directory='other')
+        local = make_media(source)
+        foreign = make_media(other)
+        self.enable_bridge()
+        url = f'{SOURCES_URL}/{source.pk}/media'
+        absent = [str(foreign.pk), *(str(uuid.uuid4()) for _ in range(98))]
+        response = self.client.get(
+            url, {'occurrenceIds': ','.join(absent)}, **self.auth_header(),
+        )
+        self.assertEqual(response.json()['page']['total'], 0)
+        self.assertEqual(response.json()['data'], [])
+        response = self.client.get(
+            url,
+            {'occurrenceIds': ','.join([*absent, str(local.pk)])},
+            **self.auth_header(),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['page']['total'], 1)
+        self.assertEqual(response.json()['data'][0]['id'], str(local.pk))
+
+    def test_malformed_occurrences_never_fall_back_to_an_unfiltered_page(self):
+        source = make_source()
+        make_media(source)
+        self.enable_bridge()
+        value = 'abcd1234-1234-4321-8765-123456789abc'
+        for query in (
+            '', 'invalid', value.upper(), value.replace('-', ''),
+            f'{value},', f',{value}', f'{value},invalid', f'{value},{value}',
+            [value, str(uuid.uuid4())],
+            ','.join(str(uuid.uuid4()) for _ in range(101)),
+        ):
+            with self.subTest(query=query):
+                response = self.client.get(
+                    f'{SOURCES_URL}/{source.pk}/media',
+                    {'occurrenceIds': query},
+                    **self.auth_header(),
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()['code'], 'SOURCE_INVALID')
+
     def test_limit_bounds_page_size(self):
         source = make_source()
         for i in range(5):
