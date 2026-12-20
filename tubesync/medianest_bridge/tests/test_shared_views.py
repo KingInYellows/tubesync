@@ -74,6 +74,70 @@ class ProtectedBridge(BridgeTransactionTestCase):
                 self.client.get(POLICY, **self.auth_header()).json(), result.json()
             )
 
+    def removal_request(
+        self,
+        source='00000000-0000-0000-0000-000000000000',
+        media='FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF',
+        file_id='Abcdef12-3456-8789-aBCD-123456789abc',
+        generation=2**53 - 1,
+        key='bounds',
+    ):
+        return self.client.post(
+            f'{BASE}/sources/{source}/media/{media}/removal',
+            data=json.dumps(
+                {
+                    'uploadId': 'YnX_FX-aB3s',
+                    'fileId': file_id,
+                    'generation': generation,
+                    'deleteFiles': False,
+                }
+            ),
+            content_type='application/json',
+            HTTP_IDEMPOTENCY_KEY=key,
+            **self.auth_header(),
+        )
+
+    def test_invalid_removal_identities_do_not_create_receipts(self):
+        self.activate()
+        invalid = json.loads(
+            (CONTRACT_DIR / 'single-copy.v1.10.json').read_text(encoding='utf-8')
+        )['invalidUuids']
+        invalid.extend(
+            ['11111111-1111-9111-8111-111111111111', '11111111111141118111111111111111']
+        )
+        for field in ('file_id', 'source', 'media'):
+            for index, value in enumerate(invalid):
+                with self.subTest(field=field, value=value):
+                    response = self.removal_request(
+                        key=f'{field}-{index}', **{field: value}
+                    )
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json()['code'], 'SOURCE_INVALID')
+        self.assertFalse(SharedRemoval.objects.exists())
+
+    def test_removal_generation_bounds_and_canonical_replay(self):
+        self.activate()
+        for invalid in (0, True, None, 2**53):
+            with self.subTest(generation=invalid):
+                response = self.removal_request(generation=invalid)
+                self.assertEqual(response.status_code, 400)
+                self.assertFalse(SharedRemoval.objects.exists())
+
+        # Nil, max and mixed-case UUIDs all have canonical receipt spellings.
+        response = self.removal_request()
+        self.assertEqual(response.status_code, 200)
+        receipt = response.json()
+        assert_matches_schema(self, receipt, 'SingleCopyRemoval')
+        self.assertEqual(receipt['outcome'], 'refused')
+        self.assertEqual(receipt['generation'], 2**53 - 1)
+        self.assertEqual(receipt['fileId'], 'abcdef12-3456-8789-abcd-123456789abc')
+        replay = self.removal_request(
+            file_id=receipt['fileId'], media=receipt['occurrenceId']
+        )
+        self.assertEqual(replay.json(), receipt)
+        self.assertEqual(self.removal_request(generation=1).status_code, 409)
+        self.assertEqual(SharedRemoval.objects.get().response, receipt)
+
     def test_delete_requires_exact_generation_and_replays_after_loss(self):
         self.activate()
         a, b = item(), item(direct=True)
