@@ -1197,6 +1197,8 @@ paths:
             items:
               type: string
               format: uuid
+              minLength: 36
+              maxLength: 36
               pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
         - $ref: "#/components/parameters/PageParam"
         - $ref: "#/components/parameters/LimitParam"

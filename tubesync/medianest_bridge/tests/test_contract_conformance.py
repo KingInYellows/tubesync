@@ -63,6 +63,15 @@ class ContractFixturesLockTestCase(SimpleTestCase):
                         expected_prop['enum'], live_prop.get('enum'),
                         f'{name}.{prop_name}.enum drifted from the live YAML',
                     )
+                if 'pattern' in expected_prop:
+                    pattern = live_prop.get('pattern')
+                    ref = live_prop.get('$ref', '')
+                    if pattern is None and ref.startswith('#/components/schemas/'):
+                        pattern = schemas[ref.rsplit('/', 1)[1]].get('pattern')
+                    self.assertEqual(
+                        expected_prop['pattern'], pattern,
+                        f'{name}.{prop_name}.pattern drifted from the live YAML',
+                    )
         live_component_names = sorted(
             schemas['HealthReady']['properties']['components']['required'],
         )

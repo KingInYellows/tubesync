@@ -214,7 +214,7 @@ class SourceMediaEndpointTestCase(BridgeTestCase):
         self.enable_bridge()
         value = 'abcd1234-1234-4321-8765-123456789abc'
         for query in (
-            '', 'invalid', value.upper(), value.replace('-', ''),
+            '', 'invalid', value.upper(), value.replace('-', ''), value + '\n',
             f'{value},', f',{value}', f'{value},invalid', f'{value},{value}',
             [value, str(uuid.uuid4())],
             ','.join(str(uuid.uuid4()) for _ in range(101)),

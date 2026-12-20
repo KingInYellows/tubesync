@@ -79,6 +79,22 @@ class SingleCopyContractTests(SimpleTestCase):
             ),
         )
 
+    def test_occurrence_filter_requires_exact_uuid_length_without_format_checker(self):
+        try:
+            import yaml
+            from jsonschema import Draft202012Validator
+        except ImportError:
+            self.skipTest('Full OpenAPI validation needs PyYAML and jsonschema')
+        doc = yaml.safe_load((CONTRACT_DIR / 'bridge-openapi.v1.yaml').read_text())
+        media = doc['paths']['/sources/{sourceUuid}/media']['get']
+        param = next(
+            p for p in media['parameters'] if p.get('name') == 'occurrenceIds'
+        )
+        validator = Draft202012Validator(param['schema'])
+        value = 'abcd1234-1234-4321-8765-123456789abc'
+        validator.validate([value])
+        self.assertFalse(validator.is_valid([value + '\n']))
+
     def test_uuid_constraints_without_format_checker(self):
         # JSON Schema format annotations alone cannot enforce UUID versions
         # or variants. Require each identity field to enforce the same rules.
