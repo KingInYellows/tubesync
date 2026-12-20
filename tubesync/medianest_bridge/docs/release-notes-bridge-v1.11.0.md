@@ -27,8 +27,9 @@ be unknown.
    image. A version string alone does not identify a build.
 2. Verify **before startup** that workers and automatic scans will stay
    stopped during the upgrade. The standard image runs migrations and
-   starts consumers. `MEDIANEST_BRIDGE_READ_ONLY=true` guards bridge
-   requests only. For a legacy installation keep `MEDIANEST_SINGLE_COPY`
+   starts consumers. `MEDIANEST_BRIDGE_READ_ONLY=true` blocks bridge
+   writes and protected acquisition. Workers and legacy downloads can
+   still run. For a legacy installation keep `MEDIANEST_SINGLE_COPY`
    unset on every replica. Setting it to `enabled` before protection can
    interrupt managed downloads even when both capability flags are false.
 3. From `bridge-v1.10.0`, expect `sync.0040_creator_episode` and
