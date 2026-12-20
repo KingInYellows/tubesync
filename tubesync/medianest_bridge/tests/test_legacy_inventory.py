@@ -5,6 +5,7 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -13,6 +14,7 @@ from django.utils import timezone
 from huey import MemoryHuey
 
 from common.models import TaskHistory
+from medianest_bridge import legacy_inventory, policy
 from medianest_bridge.legacy_inventory import (
     MAX_REFERENCES,
     InventoryHold,
@@ -20,7 +22,10 @@ from medianest_bridge.legacy_inventory import (
     check_legacy,
     inventory_ready,
 )
+from medianest_bridge.models import VideoFileRemoval
+from medianest_bridge.video_files import prepare_file_removal
 from sync.models import Media, Source
+from sync.models._migrations import media_file_storage
 
 OLD = 'AbCdEf012_-'
 NEW = OLD.lower()
@@ -219,6 +224,60 @@ class LegacyInventoryTests(TestCase):
             build_inventory(drained=True)
         self.assertEqual(len(self.queue.pending()), 1)
         self.assertEqual(check_legacy(upload_id=OLD).outcome, 'held')
+
+    def protect(self):
+        call_command(
+            'medianest_protect_dataset',
+            writers_drained=True,
+            compatible_readers=True,
+            stdout=StringIO(),
+        )
+
+    def test_protection_preserves_unfinished_legacy_removal_for_replay(self):
+        self.enterContext(patch.object(media_file_storage, 'location', str(self.root)))
+        self.row(self.legacy())
+        build_inventory(drained=True)
+        before = snapshot(self.root)
+        removal = prepare_file_removal(Media.objects.get(key=OLD))
+        evidence = VideoFileRemoval.objects.values().get()
+        self.assertFalse(removal.completed)
+        with self.assertRaisesRegex(CommandError, 'LEGACY_REMOVALS_PENDING'):
+            self.protect()
+        self.assertFalse(policy.protected())
+        self.assertFalse(inventory_ready())
+        self.assertEqual(snapshot(self.root), before)
+        self.assertEqual(VideoFileRemoval.objects.values().get(), evidence)
+        self.assertTrue(Media.objects.filter(pk=removal.pk).exists())
+
+    def test_recheck_removals_before_sealing_inventory(self):
+        self.enterContext(patch.object(media_file_storage, 'location', str(self.root)))
+        self.row(self.legacy())
+        index = legacy_inventory._index
+
+        def interrupted(*args):
+            index(*args)
+            prepare_file_removal(Media.objects.get(key=OLD))
+
+        with (
+            patch.object(legacy_inventory, '_index', side_effect=interrupted),
+            self.assertRaisesRegex(CommandError, 'LEGACY_REMOVALS_PENDING'),
+        ):
+            self.protect()
+        self.assertFalse(policy.protected())
+        self.assertFalse(inventory_ready())
+
+    def test_completed_legacy_removal_does_not_prevent_protection(self):
+        removal = VideoFileRemoval.objects.create(
+            media_uuid=uuid4(),
+            source_uuid=self.old.pk,
+            video_id=OLD,
+            video_path=str(self.root / 'video' / 'old' / 'gone.mkv'),
+            completed=True,
+        )
+        self.protect()
+        self.assertTrue(policy.protected())
+        self.assertTrue(inventory_ready())
+        self.assertTrue(VideoFileRemoval.objects.get(pk=removal.pk).completed)
 
     def test_post_drain_legacy_receipt_blocks_fresh_transfer(self):
         build_inventory(drained=True)

@@ -26,6 +26,7 @@ from django_huey import get_queue
 
 from sync.choices import TaskQueue, Val
 
+from .models import VideoFileRemoval
 from .videolist import VIDEO_ID_PATTERN
 
 MAX_REFERENCES = 32
@@ -105,6 +106,11 @@ def _fingerprint(path):
 
 def _attest_drain():
     from common.models import TaskHistory
+
+    # Protection disables legacy removal replay. A committed manifest can
+    # outlive every worker without the file cleanup having been verified.
+    if VideoFileRemoval.objects.filter(completed=False).exists():
+        raise InventoryHold('LEGACY_REMOVALS_PENDING')
 
     # A queue scan alone cannot see workers which have already picked up
     # a job. Require operator drain *and* reject outstanding history rows.

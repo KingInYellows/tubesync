@@ -330,6 +330,35 @@ class ProtectedBridge(BridgeTransactionTestCase):
         self.assertEqual(post(), receipt)
         self.assertEqual(SharedRemoval.objects.count(), 1)
 
+    def test_source_detach_refuses_existing_and_missing_ids_after_inventory_loss(self):
+        from sync.models import Media, Source
+
+        self.activate()
+        media = item(direct=True)
+        capabilities = BASE + '/capabilities'
+        headers = self.auth_header()
+        self.assertTrue(
+            self.client.get(capabilities, **headers).json()['singleCopyWrites']
+        )
+        with (
+            self.settings(CONFIG_BASE_DIR=settings.CONFIG_BASE_DIR / 'unmounted'),
+            patch('common.models.TaskHistory.schedule') as schedule,
+        ):
+            caps = self.client.get(capabilities, **headers).json()
+            self.assertTrue(caps['singleCopy'])
+            self.assertFalse(caps['singleCopyWrites'])
+            for source in (media.source_id, '00000000-0000-0000-0000-000000000000'):
+                with self.subTest(source=source):
+                    response = self.client.delete(
+                        f'{BASE}/sources/{source}?deleteFiles=false', **headers
+                    )
+                    self.assertEqual(response.status_code, 409, response.content)
+                    self.assertEqual(response.json()['code'], 'SOURCE_CONFLICT')
+                    self.assertFalse(response.json()['retryable'])
+            self.assertTrue(Source.objects.filter(pk=media.source_id).exists())
+            self.assertEqual(Media.objects.get(pk=media.pk).source_id, media.source_id)
+            schedule.assert_not_called()
+
     def test_source_lost_before_delete_dispatch_replays_refusal_and_keeps_files(self):
         from sync.models import Source
 
