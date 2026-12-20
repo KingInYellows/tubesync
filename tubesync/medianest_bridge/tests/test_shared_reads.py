@@ -11,7 +11,7 @@ from django.utils import timezone
 from huey import MemoryHuey
 
 from sync.choices import IndexSchedule
-from sync.models import Media
+from sync.models import Media, Metadata, Source
 
 from ..legacy_inventory import build_inventory
 from ..models import HouseholdPolicy, ManagedUpload
@@ -198,6 +198,82 @@ class SharedReadTests(BridgeTestCase):
         self.assertEqual(self.get(API + '/download-queue')['physicalSizeBytes'], 9)
         self.assertEqual(self.get(source_url(a.source_id))['sizeBytes'], 0)
         self.assertEqual(self.control(c, 'retry').json()['code'], 'MEDIA_BUSY')
+
+    def assert_available(self, media, video, *, eligible):
+        item = self.read(media)
+        state = item['singleCopy']
+        self.assertEqual(item['normalizedState'], 'downloaded')
+        self.assertTrue(state['complete'])
+        self.assertIn(state['outcome'], ('new', 'reused'))
+        self.assertEqual(item['relativePath'], str(video.relative_to(self.root)))
+        self.assertIsNone(item['error'])
+        self.assertEqual(item['eligible'], eligible)
+
+    def test_pause_and_resume_keep_a_complete_file_available(self):
+        a, b = self.item(), self.item(direct=True)
+        attach(a)
+        video = self.complete(attach(b))
+        for paused in (True, False):
+            with self.subTest(paused=paused):
+                response = self.client.patch(
+                    source_url(a.source_id),
+                    data=json.dumps({'paused': paused}),
+                    content_type='application/json',
+                    **self.auth_header(),
+                )
+                self.assertEqual(response.status_code, 200, response.content)
+                self.assert_available(a, video, eligible=not paused)
+                self.assert_available(b, video, eligible=True)
+
+    def test_age_cap_keeps_a_complete_file_available(self):
+        media = self.item()
+        video = self.complete(attach(media))
+        Source.objects.filter(pk=media.source_id).update(download_cap=3600)
+        Media.objects.filter(pk=media.pk).update(
+            published=timezone.now() - timezone.timedelta(days=1)
+        )
+        self.assert_available(media, video, eligible=False)
+        # TubeSync also sets its automatic skip flag the next time it saves
+        # a row older than the cap. That is not a request to withdraw it.
+        with (
+            patch('common.models.TaskHistory.schedule'),
+            patch.object(Media, 'get_format_str', return_value='synthetic'),
+        ):
+            Media.objects.get(pk=media.pk).save()
+        media.refresh_from_db()
+        self.assertTrue(media.skip)
+        self.assertFalse(media.manual_skip)
+        self.assert_available(media, video, eligible=False)
+
+    def test_manual_skip_stays_skipped_when_another_source_completes(self):
+        skipped, other = self.item(), self.item(direct=True)
+        attach(skipped)
+        owner = attach(other)
+        self.assertEqual(self.control(skipped, 'skip').status_code, 202)
+        video = self.complete(owner)
+        item = self.read(skipped)
+        self.assertEqual(item['normalizedState'], 'skipped')
+        self.assertTrue(item['singleCopy']['complete'])
+        self.assertFalse(item['eligible'])
+        self.assert_available(other, video, eligible=True)
+
+    def test_retained_or_unfinished_files_are_not_made_available(self):
+        pending, retained = self.item(), self.item(key=UPLOAD.lower())
+        attach(pending)
+        self.complete(attach(retained))
+        detach(retained.pk)
+        for media, outcome in ((pending, 'new'), (retained, 'retained')):
+            for flags, status in (
+                ({'index_schedule': IndexSchedule.NEVER}, 'ineligible'),
+                ({'index_schedule': IndexSchedule.EVERY_HOUR}, None),
+            ):
+                with self.subTest(outcome=outcome, **flags):
+                    Source.objects.filter(pk=media.source_id).update(**flags)
+                    item = self.read(media)
+                    self.assertEqual(item['singleCopy']['outcome'], outcome)
+                    self.assertNotEqual(item['normalizedState'], 'downloaded')
+                    if status:
+                        self.assertEqual(item['normalizedState'], status)
 
     def test_conflict_and_missing_file_cannot_be_playable(self):
         first, other = self.item(), self.item()
@@ -505,8 +581,8 @@ class SharedReadTests(BridgeTestCase):
         self.assertEqual(self.read(item)['singleCopy']['outcome'], 'held')
         self.assertFalse(ManagedUpload.objects.exists())
 
-    def test_second_source_references_verified_legacy_bytes_without_adoption(self):
-        original, second = self.item(), self.item(direct=True)
+    def legacy_reference(self, *, direct=True):
+        original, second = self.item(), self.item(direct=direct)
         video = self.root / 'video' / f'Concert [{UPLOAD}].mkv'
         video.write_bytes(b'legacy')
         Media.objects.filter(pk=original.pk).update(
@@ -515,6 +591,139 @@ class SharedReadTests(BridgeTestCase):
             downloaded_filesize=6,
         )
         build_inventory(drained=True)
+        return original, second, video
+
+    def test_skip_refuses_a_downloaded_legacy_reference_in_another_source(self):
+        original, second, video = self.legacy_reference()
+        self.assertEqual(self.read(second)['normalizedState'], 'downloaded')
+        response = self.control(second, 'skip')
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual(response.json()['code'], 'MEDIA_DOWNLOADED')
+        second.refresh_from_db()
+        self.assertFalse(second.skip or second.manual_skip)
+        self.assertEqual(self.read(second)['singleCopy']['outcome'], 'legacy')
+        self.assertEqual(self.read(original)['singleCopyKind'], 'historical')
+        self.assertEqual(video.read_bytes(), b'legacy')
+        self.assertFalse(ManagedUpload.objects.exists())
+
+    def test_retry_restores_a_skipped_legacy_reference_without_downloading(self):
+        original, second, video = self.legacy_reference()
+        Media.objects.filter(pk=second.pk).update(skip=True, manual_skip=True)
+        self.assertEqual(self.read(second)['normalizedState'], 'skipped')
+        self.assertEqual(self.control(second, 'skip').status_code, 202)
+        with self.captureOnCommitCallbacks() as queued:
+            response = self.control(second, 'retry')
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertEqual(response.json()['normalizedState'], 'downloaded')
+        self.assertEqual(response.json()['singleCopy']['outcome'], 'legacy')
+        self.assertEqual(queued, [])
+        self.assertEqual(
+            self.control(second, 'retry').json()['code'], 'MEDIA_DOWNLOADED'
+        )
+        self.assertEqual(self.read(original)['singleCopyKind'], 'historical')
+        self.assertEqual(video.read_bytes(), b'legacy')
+        self.assertFalse(ManagedUpload.objects.exists())
+
+    def test_legacy_retry_rechecks_source_filters_without_saving_or_downloading(self):
+        _, second, video = self.legacy_reference(direct=False)
+        rows = Media.objects.filter(pk=second.pk)
+        source = Source.objects.filter(pk=second.source_id)
+        metadata = json.dumps({'id': UPLOAD, 'channel_id': CREATOR, 'duration': 60})
+        for reason, title_filter, min_seconds, custom in (
+            ('title', '^News', None, False),
+            ('duration from metadata', '', 120, False),
+            ('custom', '', None, True),
+        ):
+            with self.subTest(reason=reason):
+                source.update(
+                    filter_text=title_filter,
+                    filter_seconds=min_seconds,
+                    filter_seconds_min=True,
+                )
+                rows.update(
+                    title='Concert',
+                    metadata=metadata,
+                    duration=None,
+                    skip=True,
+                    manual_skip=custom,
+                )
+                with (
+                    patch('sync.filtering.filter_custom', return_value=custom),
+                    patch.object(Media, 'save') as save,
+                    self.captureOnCommitCallbacks() as queued,
+                ):
+                    response = self.control(second, 'retry')
+                self.assertEqual(response.status_code, 409, response.content)
+                self.assertEqual(response.json()['code'], 'MEDIA_BUSY')
+                save.assert_not_called()
+                self.assertEqual(queued, [])
+                second.refresh_from_db()
+                self.assertTrue(second.skip)
+                self.assertEqual(second.manual_skip, custom)
+                self.assertIsNone(second.duration)
+                self.assertEqual(self.read(second)['singleCopyKind'], 'unclaimed')
+        source.update(filter_text='^Concert', filter_seconds=30)
+        with patch.object(Media, 'save') as save:
+            response = self.control(second, 'retry')
+        save.assert_not_called()
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertEqual(response.json()['normalizedState'], 'downloaded')
+        self.assertEqual(video.read_bytes(), b'legacy')
+        self.assertFalse(ManagedUpload.objects.exists())
+
+    def test_legacy_retry_does_not_compact_stored_metadata_to_check_duration(self):
+        _, second, _ = self.legacy_reference(direct=False)
+        source = Source.objects.filter(pk=second.source_id)
+        source.update(filter_seconds=120, filter_seconds_min=True)
+        Media.objects.filter(pk=second.pk).update(
+            skip=True,
+            manual_skip=True,
+            duration=None,
+            metadata=json.dumps({'_using_table': True}),
+        )
+        stored = {'id': UPLOAD, 'duration': 60, 'heatmap': list(range(100))}
+        metadata = Metadata.objects.create(media=second, key=UPLOAD, value=stored)
+        with self.settings(SHRINK_OLD_MEDIA_METADATA=True):
+            refused = self.control(second, 'retry')
+            self.assertEqual(refused.status_code, 409, refused.content)
+            self.assertEqual(refused.json()['code'], 'MEDIA_BUSY')
+            second.refresh_from_db()
+            self.assertTrue(second.skip and second.manual_skip)
+            self.assertIsNone(second.duration)
+            metadata.refresh_from_db()
+            self.assertEqual(metadata.value, stored)
+            source.update(filter_seconds=30)
+            restored = self.control(second, 'retry')
+            self.assertEqual(restored.status_code, 202, restored.content)
+            self.assertEqual(restored.json()['normalizedState'], 'downloaded')
+            metadata.refresh_from_db()
+            self.assertEqual(metadata.value, stored)
+
+    def test_retry_cannot_override_an_age_cap_to_restore_a_legacy_reference(self):
+        _, second, _ = self.legacy_reference()
+        Source.objects.filter(pk=second.source_id).update(download_cap=3600)
+        Media.objects.filter(pk=second.pk).update(
+            skip=True,
+            manual_skip=True,
+            published=timezone.now() - timezone.timedelta(days=1),
+        )
+        self.assertEqual(self.control(second, 'retry').json()['code'], 'MEDIA_BUSY')
+        second.refresh_from_db()
+        self.assertTrue(second.skip and second.manual_skip)
+        self.assertEqual(self.read(second)['singleCopyKind'], 'unclaimed')
+        self.assertFalse(ManagedUpload.objects.exists())
+
+    def test_retry_keeps_the_skip_when_legacy_evidence_is_stale(self):
+        _, second, video = self.legacy_reference()
+        Media.objects.filter(pk=second.pk).update(skip=True, manual_skip=True)
+        video.write_bytes(b'changed')
+        self.assertEqual(self.control(second, 'retry').json()['code'], 'MEDIA_BUSY')
+        second.refresh_from_db()
+        self.assertTrue(second.skip and second.manual_skip)
+        self.assertFalse(ManagedUpload.objects.exists())
+
+    def test_second_source_references_verified_legacy_bytes_without_adoption(self):
+        original, second, video = self.legacy_reference()
         self.assertEqual(self.read(second)['singleCopy']['outcome'], 'legacy')
         for item in (original, second):
             self.assertEqual(self.get(source_url(item.source_id))['sizeBytes'], 6)
@@ -522,6 +731,61 @@ class SharedReadTests(BridgeTestCase):
         video.write_bytes(b'changed')
         for item in (original, second):
             self.assertIsNone(self.get(source_url(item.source_id))['sizeBytes'])
+        self.assertFalse(ManagedUpload.objects.exists())
+
+    def test_legacy_reference_lasts_only_while_the_occurrence_is_eligible(self):
+        # Unlike a managed file, a legacy file has no membership to keep.
+        original, second = self.item(), self.item()
+        video = self.root / 'video' / f'Concert [{UPLOAD}].mkv'
+        video.write_bytes(b'legacy')
+        path = str(video.relative_to(self.root))
+        Media.objects.filter(pk=original.pk).update(
+            downloaded=True, media_file=path, downloaded_filesize=6
+        )
+        build_inventory(drained=True)
+        rows = Media.objects.filter(pk=second.pk)
+        sources = Source.objects.filter(pk__in=(original.source_id, second.source_id))
+        old = timezone.now() - timezone.timedelta(days=1)
+        for reason, exclude, restore, status in (
+            (
+                'paused',
+                lambda: sources.update(index_schedule=IndexSchedule.NEVER),
+                lambda: sources.update(index_schedule=IndexSchedule.EVERY_HOUR),
+                'discovered',
+            ),
+            (
+                'age cap',
+                lambda: (sources.update(download_cap=3600), rows.update(published=old)),
+                lambda: sources.update(download_cap=0),
+                'discovered',
+            ),
+            (
+                'automatic skip',
+                lambda: rows.update(skip=True),
+                lambda: rows.update(skip=False),
+                'skipped',
+            ),
+        ):
+            with self.subTest(reason=reason):
+                exclude()
+                item = self.read(second)
+                self.assertEqual(item['singleCopyKind'], 'unclaimed')
+                self.assertNotIn('singleCopy', item)
+                self.assertEqual(item['normalizedState'], status)
+                self.assertFalse(item['eligible'])
+                self.assertIsNone(item['relativePath'])
+                self.assertEqual(self.get(source_url(second.source_id))['sizeBytes'], 0)
+                # The row that downloaded the file never depends on eligibility.
+                item = self.read(original)
+                self.assertEqual(item['singleCopyKind'], 'historical')
+                self.assertEqual(item['normalizedState'], 'downloaded')
+                self.assertEqual(item['relativePath'], path)
+                restore()
+                item = self.read(second)
+                self.assertEqual(item['singleCopy']['outcome'], 'legacy')
+                self.assertEqual(item['normalizedState'], 'downloaded')
+                self.assertEqual(item['relativePath'], path)
+        self.assertEqual(video.read_bytes(), b'legacy')
         self.assertFalse(ManagedUpload.objects.exists())
 
     def test_ambiguous_legacy_reference_has_no_asserted_size(self):
@@ -535,6 +799,10 @@ class SharedReadTests(BridgeTestCase):
         build_inventory(drained=True)
         self.assertEqual(self.read(media)['singleCopy']['outcome'], 'held')
         self.assertIsNone(self.get(source_url(media.source_id))['sizeBytes'])
+        Media.objects.filter(pk=media.pk).update(skip=True, manual_skip=True)
+        self.assertEqual(self.control(media, 'retry').json()['code'], 'MEDIA_BUSY')
+        media.refresh_from_db()
+        self.assertTrue(media.skip and media.manual_skip)
 
     def test_skip_retry_pause_resume_affect_only_one_occurrence(self):
         a, b = self.item(), self.item(direct=True)

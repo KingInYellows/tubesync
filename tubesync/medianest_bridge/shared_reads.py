@@ -55,7 +55,8 @@ def _safe_path(path):
     )
 
 
-def _legacy(media):
+def legacy_state(media):
+    """Check for one safe legacy reference without claiming a file."""
     evidence = check_legacy(upload_id=media.key)
     if evidence.outcome == 'held':
         return _state(media, 'held', evidence.reason)
@@ -285,7 +286,7 @@ def snapshots(rows):
         elif allowed and not ready:
             state = _state(media, 'held', 'INVENTORY_INCOMPLETE')
         elif allowed and media.key not in absent:
-            state = _legacy(media)
+            state = legacy_state(media)
         else:
             state = None
         states[media.pk] = (state, allowed, active)
@@ -331,10 +332,12 @@ def project(item, media, snapshot):
         sizeBytes=state['sizeBytes'],
         filename=PurePosixPath(path).name if path else None,
     )
-    if not allowed:
-        status = 'skipped' if media.skip or media.manual_skip else 'ineligible'
-    elif state['complete']:
+    # Eligibility governs new transfers, so a pause, age cap or automatic skip
+    # cannot withdraw a verified file. Only a manual skip or a detach does.
+    if state['complete'] and state['outcome'] != 'retained' and not media.manual_skip:
         status = 'downloaded'
+    elif not allowed:
+        status = 'skipped' if media.skip or media.manual_skip else 'ineligible'
     elif state['outcome'] in ('failed', 'missing'):
         status = 'failed'
     elif state['outcome'] == 'held':

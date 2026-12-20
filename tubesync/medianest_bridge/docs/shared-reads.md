@@ -10,10 +10,24 @@ The media page and single-link responses share one serializer. An existing
 download keeps its original fields. A new, unclaimed occurrence has no
 provisional file ID. One proven historical reference is read-only. Multiple
 historical paths yield a hold, even when all paths are valid. A current
-managed binding reports the owner generation, revision and cut. Before
-reporting completion, TubeSync checks the occurrence's creator and the
-stored file identity. It never infers a Plex match. A skipped or paused
-source retains its membership but cannot transfer an upload.
+managed binding reports the owner's generation and revision. When present,
+`policyVersion` and `sponsorBlock` describe the household policy assigned
+to the transfer. Neither field proves that any segment was cut. The transfer
+manifest records the verified cut timeline in `cuts`, which can be unknown.
+
+Before reporting completion, TubeSync checks the occurrence's creator and
+the stored file identity. It never infers a Plex match. A skipped or paused
+source retains its membership but cannot transfer an upload. A verified managed
+file still reads `downloaded` with `eligible: false` while its source is
+paused, or after an age cap or filter excludes it. A manual skip reads
+`skipped`, and a detached occurrence never reads `downloaded`.
+
+Legacy files have no owner or membership, so that rule does not cover them.
+The row that downloaded a legacy file keeps its original `downloaded` fields.
+Another occurrence of the same upload refers to that file only while it is
+eligible. During a pause, or after an age cap, filter or skip excludes it, the
+occurrence reads `unclaimed` without `singleCopy` or a path. Nothing is removed,
+and the reference returns if the occurrence becomes eligible again.
 
 Source `sizeBytes` is a referenced size. Adding those numbers can count
 the same video several times. Use `DownloadQueue.physicalSizeBytes` for
