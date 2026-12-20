@@ -2,7 +2,7 @@
   "_provenance": {
     "note": "Generated once from the vendored YAML via PyYAML (a transitive dependency of hat-syslog, not a new Pipfile dependency) and checked in so bridge tests can assert contract shape using only the stdlib json module. test_contract_conformance.py sha256-locks this file against the YAML above and, when PyYAML happens to be importable in the test environment, additionally cross-checks this fixture was derived correctly. Regenerate together with the sha256 whenever the vendored YAML is re-vendored. Includes each property's \"pattern\" (e.g. MediaItem.relativePath's anti-absolute-path regex) so conformance tests can enforce it, not just required/enum.",
     "source": "medianest_bridge/contract/bridge-openapi.v1.yaml",
-    "source_sha256": "c84ab9e5512df1461600767193679f0927dda2f390bee6d44e858bd8ec7a8de7"
+    "source_sha256": "a4732d724713e9449f7e7f59042b48eb9dbf2a6336ddc54319561074fbd3057a"
   },
   "health_ready_component_names": [
     "application",
@@ -1563,6 +1563,11 @@
             "integer",
             "null"
           ],
+          "enum": null,
+          "pattern": null
+        },
+        "retainedState": {
+          "type": "object",
           "enum": null,
           "pattern": null
         },

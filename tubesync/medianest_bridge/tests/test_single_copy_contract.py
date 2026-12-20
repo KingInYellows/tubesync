@@ -87,13 +87,61 @@ class SingleCopyContractTests(SimpleTestCase):
             self.skipTest('Full OpenAPI validation needs PyYAML and jsonschema')
         doc = yaml.safe_load((CONTRACT_DIR / 'bridge-openapi.v1.yaml').read_text())
         media = doc['paths']['/sources/{sourceUuid}/media']['get']
-        param = next(
-            p for p in media['parameters'] if p.get('name') == 'occurrenceIds'
-        )
+        param = next(p for p in media['parameters'] if p.get('name') == 'occurrenceIds')
         validator = Draft202012Validator(param['schema'])
         value = 'abcd1234-1234-4321-8765-123456789abc'
         validator.validate([value])
         self.assertFalse(validator.is_valid([value + '\n']))
+
+    def test_removal_path_validates_both_uuids_without_format_checker(self):
+        try:
+            import yaml
+            from jsonschema import Draft202012Validator
+        except ImportError:
+            self.skipTest('Full OpenAPI validation needs PyYAML and jsonschema')
+        doc = yaml.safe_load((CONTRACT_DIR / 'bridge-openapi.v1.yaml').read_text())
+        route = '/sources/{sourceUuid}/media/{mediaId}/removal'
+        params = doc['paths'][route]['post']['parameters']
+        checked = set()
+        for param in params:
+            if '$ref' in param:
+                param = doc['components']['parameters'][param['$ref'].split('/')[-1]]
+            if param['in'] != 'path':
+                continue
+            checked.add(param['name'])
+            validator = Draft202012Validator(
+                param['schema'] | {'components': doc['components']}
+            )
+            valid = 'Abcdef12-3456-4789-aBCD-123456789abc'
+            validator.validate(valid)
+            for invalid in [None, valid + '\n', *self.examples['invalidUuids']]:
+                with self.subTest(name=param['name'], value=invalid):
+                    self.assertFalse(validator.is_valid(invalid))
+        self.assertEqual(checked, {'sourceUuid', 'mediaId'})
+
+    def test_retained_file_evidence_is_optional_and_only_for_a_final_detach(self):
+        validator = self._validator('SingleCopyRemoval')
+        receipt = self.examples['removals']['retained']
+        state = self.examples['states']['retained']
+        validator.validate(receipt)
+        proved = receipt | {'retainedState': state}
+        validator.validate(proved)
+        for changes in (
+            {'outcome': 'detached'},
+            {'referenceCount': 1},
+            {'reason': 'MEDIA_BUSY'},
+            {'fileId': None, 'generation': None},
+            {'retainedState': None},
+            {'retainedState': state | {'referenceCount': 1}},
+            {'retainedState': state | {'outcome': 'reused'}},
+            {'retainedState': state | {'reason': 'FILE_MISSING'}},
+            {
+                'retainedState': state
+                | {'complete': False, 'relativePath': None, 'sizeBytes': None}
+            },
+        ):
+            with self.subTest(changes=changes):
+                self.assertFalse(validator.is_valid(proved | changes))
 
     def test_uuid_constraints_without_format_checker(self):
         # JSON Schema format annotations alone cannot enforce UUID versions

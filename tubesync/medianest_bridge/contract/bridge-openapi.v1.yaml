@@ -1410,8 +1410,14 @@ paths:
         operation and retry only against the same compatible, writable dataset.
         A pending deletion can resume physical work on replay.
       parameters:
-        - $ref: "#/components/parameters/SourceUuid"
-        - $ref: "#/components/parameters/MediaId"
+        - name: sourceUuid
+          in: path
+          required: true
+          schema: { type: string, $ref: "#/components/schemas/SingleCopyUuidOrNull" }
+        - name: mediaId
+          in: path
+          required: true
+          schema: { type: string, $ref: "#/components/schemas/SingleCopyUuidOrNull" }
         - name: Idempotency-Key
           in: header
           required: true
@@ -2801,12 +2807,34 @@ components:
         then:
           properties:
             reason: { type: string }
+      dependentSchemas:
+        retainedState:
+          properties:
+            outcome: { const: retained }
+            referenceCount: { const: 0 }
+            reason: { type: "null" }
+            fileId: { type: string }
+            generation: { type: integer }
       properties:
         sourceId: { type: string, $ref: "#/components/schemas/SingleCopyUuidOrNull" }
         occurrenceId: { type: string, $ref: "#/components/schemas/SingleCopyUuidOrNull" }
         uploadId: { type: string, pattern: '^[A-Za-z0-9_-]{11}$' }
         fileId: { type: [string, "null"], $ref: "#/components/schemas/SingleCopyUuidOrNull" }
         generation: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
+        retainedState:
+          description: >-
+            Verified file at the last detach, saved with the receipt for replay.
+            Its occurrenceId, uploadId, fileId and generation must match this
+            receipt. Older receipts may omit it. Without this evidence or a
+            complete matching snapshot from before dispatch, keep the local
+            removal pending. Never expose the provider path to a member.
+          type: object
+          $ref: "#/components/schemas/SingleCopyState"
+          properties:
+            outcome: { const: retained }
+            complete: { const: true }
+            referenceCount: { const: 0 }
+            reason: { type: "null" }
         outcome:
           type: string
           enum: [detached, retained, refused, pending, verified]

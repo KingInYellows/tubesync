@@ -81,12 +81,13 @@ class ProtectedBridge(BridgeTransactionTestCase):
         file_id='Abcdef12-3456-8789-aBCD-123456789abc',
         generation=2**53 - 1,
         key='bounds',
+        upload_id='YnX_FX-aB3s',
     ):
         return self.client.post(
             f'{BASE}/sources/{source}/media/{media}/removal',
             data=json.dumps(
                 {
-                    'uploadId': 'YnX_FX-aB3s',
+                    'uploadId': upload_id,
                     'fileId': file_id,
                     'generation': generation,
                     'deleteFiles': False,
@@ -138,6 +139,123 @@ class ProtectedBridge(BridgeTransactionTestCase):
         self.assertEqual(self.removal_request(generation=1).status_code, 409)
         self.assertEqual(SharedRemoval.objects.get().response, receipt)
 
+    def test_retained_receipt_captures_completion_after_preview_and_replays(self):
+        from sync.models import Media
+
+        from ..ownership import attach
+
+        self.activate()
+        media = item(direct=True)
+        policy.update_policy(1, False)
+        preview = {}
+
+        def transfer(media, owner, target):
+            response = self.client.get(
+                f'{BASE}/sources/{media.source_id}/media', **self.auth_header()
+            )
+            self.assertEqual(response.status_code, 200, response.content)
+            preview.update(response.json()['data'][0]['singleCopy'])
+            self.assertFalse(preview['complete'])
+            self.assertIsNone(preview['relativePath'])
+            self.assertEqual(preview['fileId'], str(owner.pk))
+            target.write_bytes(b'synthetic')
+            return []
+
+        with patch.object(acquisition, 'transfer', side_effect=transfer):
+            self.assertEqual(acquisition.acquire(media), 'COMPLETE')
+        policy.update_policy(2, True)
+        owner = ManagedUpload.objects.get()
+        target = {
+            'source': media.source_id,
+            'media': preview['occurrenceId'],
+            'file_id': preview['fileId'],
+            'generation': preview['generation'],
+            'upload_id': preview['uploadId'],
+        }
+        response = self.removal_request(**target)
+        self.assertEqual(response.status_code, 200, response.content)
+        receipt = response.json()
+        self.assertEqual(receipt['outcome'], 'retained')
+        self.assertEqual(receipt['referenceCount'], 0)
+        self.assertFalse(Media.objects.filter(pk=media.pk).exists())
+        self.assertIn('retainedState', receipt)
+        state = receipt['retainedState']
+        assert_matches_schema(self, receipt, 'SingleCopyRemoval')
+        assert_matches_schema(self, state, 'SingleCopyState')
+        self.assertEqual(
+            state,
+            dict(
+                preview,
+                complete=True,
+                outcome='retained',
+                reason=None,
+                referenceCount=0,
+                revision=owner.revision + 1,
+                relativePath=owner.relative_path,
+                sizeBytes=len(b'synthetic'),
+                policyVersion=2,
+                sponsorBlock=False,
+                sidecars=owner.sidecars,
+            ),
+        )
+        owner.refresh_from_db()
+        self.assertEqual(state['revision'], owner.revision)
+        self.assertEqual(SharedRemoval.objects.get().response, receipt)
+        replacement = Media(source=media.source, key=media.key)
+        Media.objects.bulk_create([replacement])
+        self.assertGreater(attach(replacement).revision, state['revision'])
+        self.assertEqual(self.removal_request(**target).json(), receipt)
+        self.assertTrue(Media.objects.filter(pk=replacement.pk).exists())
+
+    def test_retained_receipt_omits_metadata_without_complete_proof(self):
+        from sync.models import Media
+
+        self.activate()
+
+        def transfer(media, owner, target):
+            target.write_bytes(b'synthetic')
+            return []
+
+        for i, fault in enumerate(('creator', 'conflict', 'file', 'mount', 'policy')):
+            with self.subTest(fault=fault):
+                media = item(f'YnX_FX-aB3{i}')
+                with patch.object(acquisition, 'transfer', side_effect=transfer):
+                    self.assertEqual(acquisition.acquire(media), 'COMPLETE')
+                owner = ManagedUpload.objects.get(upload_id=media.key)
+                if fault == 'creator':
+                    Media.objects.filter(pk=media.pk).update(metadata='{}')
+                elif fault == 'conflict':
+                    Media.objects.filter(pk=media.pk).update(
+                        metadata=json.dumps(
+                            {'id': media.key, 'channel_id': 'UC' + 'B' * 22}
+                        )
+                    )
+                elif fault == 'file':
+                    (settings.DOWNLOAD_ROOT / owner.relative_path).write_bytes(b'other')
+                elif fault == 'policy':
+                    ManagedUpload.objects.filter(pk=owner.pk).update(sponsor_block=None)
+                target = {
+                    'source': media.source_id,
+                    'media': media.pk,
+                    'file_id': str(owner.pk),
+                    'generation': owner.generation,
+                    'key': fault,
+                    'upload_id': media.key,
+                }
+                # Model a mount lost after the HTTP preflight.
+                with patch(
+                    'medianest_bridge.shared_reads.inventory_ready',
+                    return_value=fault != 'mount',
+                ):
+                    response = self.removal_request(**target)
+                self.assertEqual(response.status_code, 200, response.content)
+                receipt = response.json()
+                self.assertEqual(receipt['outcome'], 'retained')
+                self.assertNotIn('retainedState', receipt)
+                self.assertNotIn(owner.relative_path, response.content.decode())
+                # Even a recovered mount cannot upgrade an existing receipt.
+                self.assertEqual(self.removal_request(**target).json(), receipt)
+
     def test_delete_requires_exact_generation_and_replays_after_loss(self):
         self.activate()
         a, b = item(), item(direct=True)
@@ -171,10 +289,13 @@ class ProtectedBridge(BridgeTransactionTestCase):
         self.assertEqual(remove(a, '').status_code, 400)
         self.assertEqual(remove(a, 'shared').json()['outcome'], 'refused')
         self.assertEqual(remove(a, 'shared', False).status_code, 409)
-        self.assertEqual(remove(a, 'detach', False).json()['outcome'], 'detached')
+        detached = remove(a, 'detach', False).json()
+        self.assertEqual(detached['outcome'], 'detached')
+        self.assertNotIn('retainedState', detached)
         proof = remove(b, 'last').json()
         assert_matches_schema(self, proof, 'SingleCopyRemoval')
         self.assertEqual(proof['outcome'], 'verified')
+        self.assertNotIn('retainedState', proof)
         self.assertEqual(remove(b, 'last').json(), proof)
 
     def assert_replayed_refusal(self, media, owner=None):

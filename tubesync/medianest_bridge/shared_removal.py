@@ -18,7 +18,7 @@ from django.db import transaction
 from common.yt_dlp import retry_django_db
 from sync.models import Media
 
-from . import policy
+from . import policy, shared_reads
 from .models import ManagedUpload, SharedRemoval, UploadOccurrence
 from .ownership import (
     OwnershipHold,
@@ -30,14 +30,34 @@ from .ownership import (
 from .videolist import VIDEO_ID_PATTERN, is_videolist
 
 
-def _finish(receipt, outcome, count, reason=None):
+def _finish(receipt, outcome, count, reason=None, *, retained_state=None):
     target = receipt.request.copy()
     target.pop('deleteFiles')
     receipt.response = dict(
         target, outcome=outcome, referenceCount=count, reason=reason
     )
+    if retained_state is not None:
+        receipt.response['retainedState'] = retained_state
     receipt.save(update_fields=['response', 'files'])
     return receipt
+
+
+def _retained_state(item):
+    # The transfer may have completed since the caller's preview. Read the
+    # detached revision under the upload lock while the direct list's media
+    # row still supplies creator evidence. Preserve an unproven receipt as is.
+    snapshot = shared_reads.snapshots([item])[item.pk]
+    state = snapshot and snapshot[0]
+    if (
+        state
+        and state['outcome'] == 'retained'
+        and state['complete']
+        and state['referenceCount'] == 0
+        and state['reason'] is None
+        and state['sponsorBlock'] is not None
+    ):
+        return state
+    return None
 
 
 def _withdraw(media):
@@ -124,11 +144,18 @@ def _prepare(receipt, owner):
         except (ValueError, KeyError, TypeError):
             return _finish(receipt, 'refused', count, 'FILE_REMOVAL_UNCONFIRMED')
     binding.update(attached=False)
-    _withdraw(item)
     if not target['deleteFiles']:
         save_upload(owner)
         kept = count == 1 and owner.state == 'complete'
-        return _finish(receipt, 'retained' if kept else 'detached', count - 1)
+        retained = _retained_state(item) if kept else None
+        _withdraw(item)
+        return _finish(
+            receipt,
+            'retained' if kept else 'detached',
+            count - 1,
+            retained_state=retained,
+        )
+    _withdraw(item)
     save_upload(owner, state='deleting', reason='FILE_REMOVAL_UNCONFIRMED')
     return _finish(receipt, 'pending', 0, 'FILE_REMOVAL_UNCONFIRMED')
 
