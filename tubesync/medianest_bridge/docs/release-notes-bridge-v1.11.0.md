@@ -32,6 +32,10 @@ be unknown.
    still run. For a legacy installation keep `MEDIANEST_SINGLE_COPY`
    unset on every replica. Setting it to `enabled` before protection can
    interrupt managed downloads even when both capability flags are false.
+   Check the [prepared volumes](https://github.com/KingInYellows/tubesync/blob/main/tubesync/medianest_bridge/docs/legacy-inventory.md#container-restarts)
+   before sealing inventory. A receipt under `/config` requires both
+   `TUBESYNC_RESET_CONFIG_DIR=False` and `TUBESYNC_RESET_DOWNLOAD_DIR=False`
+   to prevent recursive permission resets on restart.
 3. From `bridge-v1.10.0`, expect `sync.0040_creator_episode` and
    `medianest_bridge.0002` through `0005`. They create seven empty tables
    without backfilling media. Verify the schema and existing files before

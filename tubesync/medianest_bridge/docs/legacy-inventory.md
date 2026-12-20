@@ -2,7 +2,8 @@
 
 A missing Media row cannot prove absence. Run the index builder only during
 an approved offline activation window on the correct mounted dataset. These
-instructions do not activate a writer.
+instructions do not activate a writer. Review [container restarts](#container-restarts)
+before sealing the index.
 
 1. Freeze source and file mutations. Stop enqueueing, drain all old workers
    and queues (including upgrades and delayed retries) and verify no other
@@ -56,3 +57,26 @@ own generation and recovery rules, including the mount gate.
 Run `python manage.py test medianest_bridge.tests.test_legacy_inventory`
 with disposable settings. Tests include synthetic retained copies, competing
 identities, damaged inventory, stale paths, workers and replacement mounts.
+
+## Container restarts
+
+TubeSync normally resets ownership and permissions recursively on startup.
+Even an unchanged mode can give a file a new change timestamp. This
+invalidates the sealed inventory, including the evidence for existing
+media files. Before sealing, rehearse startup with both
+`TUBESYNC_RESET_CONFIG_DIR=False` and `TUBESYNC_RESET_DOWNLOAD_DIR=False`.
+Keep both values on every restart. When a legacy inventory receipt exists
+in `/config`, the config initializer refuses a reset of either directory.
+
+With the config reset off, the initializer checks the existing `/config`
+directory and its `cache`, `media`, `state`, `tasks` and `tubesync` directories
+as the service user. Each must be a real directory, owned by the configured
+user and group, with read, write and search access. The check does not
+create or repair these paths. Verify all mounts, access to individual files
+and dataset identity independently. Other services can still write logs,
+run migrations and start workers. Worker and scan holds remain separate.
+
+Check file identities and the inventory receipt through a disposable
+restart and recreation. A changed receipt or mount is a hold. Keep writers
+stopped and verify the original storage. Never edit a receipt to make
+a failed check pass.

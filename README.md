@@ -276,6 +276,7 @@ useful if you are manually installing TubeSync in some other environment. These 
 | DJANGO_URL_PREFIX            | Run TubeSync in a sub-URL on the web server                   | /somepath/                                                                    |
 | TUBESYNC_DEBUG               | Enable debugging                                              | True                                                                          |
 | TUBESYNC_HOSTS               | Django's ALLOWED_HOSTS, defaults to `*`                       | tubesync.example.com,otherhost.com                 |
+| TUBESYNC_RESET_CONFIG_DIR    | Reset `/config` permissions or check a [prepared volume](tubesync/medianest_bridge/docs/legacy-inventory.md#container-restarts) | True |
 | TUBESYNC_RESET_DOWNLOAD_DIR  | Toggle resetting `/downloads` permissions, defaults to True   | True                                                                          |
 | TUBESYNC_VIDEO_HEIGHT_CUTOFF | Smallest video height in pixels permitted to download         | 240                                                                           |
 | TUBESYNC_RENAME_SOURCES      | Rename media files from selected sources                      | Source1_directory,Source2_directory                |

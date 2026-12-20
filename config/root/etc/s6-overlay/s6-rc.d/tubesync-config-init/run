@@ -1,5 +1,25 @@
 #!/command/with-contenv bash
 
+reset_config="${TUBESYNC_RESET_CONFIG_DIR-True}"
+case "${reset_config,,}" in
+    true) ;;
+    false) set -e ;;
+    *) echo "TUBESYNC_RESET_CONFIG_DIR must be True or False" >&2; exit 1 ;;
+esac
+
+# A recursive chmod or chown changes ctime even when the bytes are identical.
+# The sealed index and its file evidence require both volumes to be preserved.
+for receipt in /config/legacy-v1-*.ready
+do
+    [[ ${receipt##*/} =~ ^legacy-v1-[0-9a-f]{64}\.ready$ ]] || continue
+    reset_downloads="${TUBESYNC_RESET_DOWNLOAD_DIR-True}"
+    if [[ "${reset_config,,}" != false || "${reset_downloads,,}" != false ]]
+    then
+        echo "Legacy inventory present. Both TUBESYNC_RESET_CONFIG_DIR and TUBESYNC_RESET_DOWNLOAD_DIR must be False." >&2
+        exit 1
+    fi
+done
+
 # Change runtime user UID and GID
 groupmod -o -g "${PGID:=911}" app
 usermod -o -u "${PUID:=911}" app
@@ -8,6 +28,22 @@ usermod -o -u "${PUID:=911}" app
 mkdir -v -p /run/app
 chown -R app:app /run/app
 chmod -R 0700 /run/app
+
+if [[ "${reset_config,,}" == false ]]
+then
+    # Check the existing mount as the service user. Never repair it on startup.
+    s6-setuidgid app bash -es <<'CHECK_CONFIG'
+        for dir in /config /config/{cache,media,state,tasks,tubesync}
+        do
+            if [[ ! -d "$dir" || -L "$dir" || ! -O "$dir" || ! -G "$dir" || ! -r "$dir" || ! -w "$dir" || ! -x "$dir" ]]
+            then
+                echo "Expected a prepared directory owned and accessible by app at $dir" >&2
+                exit 1
+            fi
+        done
+CHECK_CONFIG
+    exit 0
+fi
 
 # Ensure /config directories exist
 mkdir -v -p /config/{cache,media,state,tasks,tubesync}
