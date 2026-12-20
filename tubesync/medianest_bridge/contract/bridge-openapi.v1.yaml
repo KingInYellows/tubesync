@@ -2793,7 +2793,7 @@ components:
             generation: { type: "null" }
       if:
         properties:
-          outcome: { const: verified }
+          outcome: { enum: [verified, retained] }
       then:
         properties:
           fileId: { type: string }
@@ -2811,10 +2811,6 @@ components:
         retainedState:
           properties:
             outcome: { const: retained }
-            referenceCount: { const: 0 }
-            reason: { type: "null" }
-            fileId: { type: string }
-            generation: { type: integer }
       properties:
         sourceId: { type: string, $ref: "#/components/schemas/SingleCopyUuidOrNull" }
         occurrenceId: { type: string, $ref: "#/components/schemas/SingleCopyUuidOrNull" }

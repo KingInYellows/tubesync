@@ -124,6 +124,14 @@ class SingleCopyContractTests(SimpleTestCase):
         receipt = self.examples['removals']['retained']
         state = self.examples['states']['retained']
         validator.validate(receipt)
+        for changes in (
+            {'referenceCount': 1},
+            {'referenceCount': None},
+            {'reason': 'MEDIA_BUSY'},
+            {'fileId': None, 'generation': None},
+        ):
+            with self.subTest(legacy_receipt=changes):
+                self.assertFalse(validator.is_valid(receipt | changes))
         proved = receipt | {'retainedState': state}
         validator.validate(proved)
         for changes in (
