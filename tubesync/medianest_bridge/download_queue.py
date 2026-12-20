@@ -31,7 +31,7 @@ MAX_QUEUE_BYTES = 2 * 1024 * 1024
 
 class _Occurrence(NamedTuple):
     waiting: bool
-    paused: bool
+    ineligible: bool
     source_id: UUID
     media_id: UUID
     title: str
@@ -152,18 +152,21 @@ def _media_rows(task_media_ids, protected):
         yield from rows.filter(pk__in=batch).iterator()
 
 
-def _paused_transfer(row, running):
-    # A pause prevents a new claim, but cannot stop an in-flight transfer.
-    # TaskHistory alone may just be a worker about to check eligibility.
-    return (
-        row.pk in running
-        and row.claimed_binding
-        and bool(row.owner_creator)
-        and not row.skip
-        and not row.manual_skip
-        and not row.source.index_schedule
-        and not is_videolist(row.source)
-    )
+def _claimed_transfer(row, running):
+    # A pause or an expired age cap prevents a new claim but cannot stop
+    # an in-flight transfer. TaskHistory alone does not prove a claim.
+    if (
+        row.pk not in running
+        or not row.claimed_binding
+        or not row.owner_creator
+        or row.skip
+        or row.manual_skip
+    ):
+        return False
+    if not row.source.index_schedule and not is_videolist(row.source):
+        return True
+    cutoff = row.source.download_cap_date
+    return bool(cutoff and row.published and row.published <= cutoff)
 
 
 def _count_shared(groups, owners, expected, failed, sources):
@@ -193,9 +196,9 @@ def _count_shared(groups, owners, expected, failed, sources):
                 buckets[tuple(str(row.source_id) for row in rows)] += 1
         else:
             sources[primary]['active'].append({'id': str(media_id), 'title': title})
-            # Only the primary may be a paused worker. Another running
+            # Only the primary may be ineligible to start. Another running
             # task on an eligible source wins any tie for that upload.
-            alternates = [row for row in rows[1:] if not row.paused]
+            alternates = [row for row in rows[1:] if not row.ineligible]
             if alternates:
                 active.append(
                     {
@@ -279,7 +282,7 @@ def download_queue_snapshot():
                 continue
             override = running.get(media_id, jobs.get(media_id, False))
             can_start = eligible(row, override or media_id in manual)
-            if not can_start and not _paused_transfer(row, running):
+            if not can_start and not _claimed_transfer(row, running):
                 continue
             if row.owner_state in PENDING_STATES:
                 owners.add(row.key)

@@ -369,6 +369,46 @@ class SharedReadTests(BridgeTestCase):
         )
         self.assertEqual(self.get(API + '/download-queue')['sources'], [])
 
+    def test_queue_keeps_a_claim_when_the_running_source_ages_out(self):
+        running = transfer_item(download_cap=60)
+        make_download_task(running)
+        other = self.item(direct=True)
+        snapshots = []
+
+        def transfer(media, owner, target):
+            clock.return_value = running.published + timezone.timedelta(seconds=60)
+            self.assertEqual(acquire(other), 'JOINING')
+            snapshots.append(self.get(API + '/download-queue'))
+            make_download_task(other)
+            snapshots.append(self.get(API + '/download-queue'))
+            target.write_bytes(b'fixture')
+            return []
+
+        with (
+            patch.object(timezone, 'now', return_value=running.published) as clock,
+            patch('medianest_bridge.acquisition.transfer', side_effect=transfer),
+        ):
+            self.assertEqual(acquire(running), 'COMPLETE')
+
+        occurrences = []
+        for row, result in zip((running, other), snapshots, strict=True):
+            with self.subTest(source=row.source_id):
+                assert_matches_schema(self, result, 'DownloadQueue')
+                primary = str(row.source_id)
+                item = {'id': str(row.pk), 'title': row.key}
+                occurrences.append({'sourceId': primary, **item})
+                self.assertEqual(
+                    result['sources'],
+                    [{'sourceId': primary, 'waiting': 0, 'active': [item]}],
+                )
+        self.assertEqual(
+            snapshots[0]['sharedQueue'],
+            {'waiting': [], 'active': [{'occurrences': occurrences}]},
+        )
+        # An expired occurrence cannot be an alternative to a live eligible job.
+        self.assertEqual(snapshots[1]['sharedQueue'], {'waiting': [], 'active': []})
+        self.assertEqual(self.get(API + '/download-queue')['sources'], [])
+
     def test_queue_does_not_count_a_paused_task_before_claim_or_after_detach(self):
         paused, other = self.item(), self.item(direct=True)
         attach(paused)
