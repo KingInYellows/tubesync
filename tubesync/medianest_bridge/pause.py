@@ -7,8 +7,7 @@
     Media.download_checklist() turns a queued download into a no-op when
     its source has download_media off. Nothing in TubeSync itself changes.
 
-    Telling a paused source apart, with no new model (the fork adds no
-    migrations, see docs/migration-upgrade-proof.md):
+    The pause feature distinguishes these cases without a new model.
 
     - a source being deleted (deletion.py) also has index_schedule NEVER,
       but deletion turns index_videos off too, so a source that still

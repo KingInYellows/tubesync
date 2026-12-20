@@ -40,17 +40,10 @@ building on the previous slice's branch tip:
 | T4 | `feat/medianest-bridge-hardening` | #4 | Operational hardening: deeper readiness checks, error-detail redaction, structured request/audit logging, migration/upgrade proof. One post-review fix-up commit closed a verifier FAIL (universal error-detail sanitization, a redaction regex bug, two other LOWs). |
 | T5 | `feat/medianest-bridge-release` | (this PR) | Release image: build-time `upstreamCommit` wiring, a fork-owned (not upstream-modifying) publish workflow, this compatibility matrix, AGPL verification, the upstream-sync process, and rollback evidence. |
 
-Every slice preserves upstream tests and the fork's zero upstream-app
-migrations guarantee (`medianest_bridge/docs/migration-upgrade-proof.md`,
-with any bridge-only model migrations isolated inside `medianest_bridge`); every
-slice's fork delta stays inside `medianest_bridge/` plus the small,
-explicitly enumerated set of upstream touch points documented in this
-app's `README.md` ("Fork delta" section) -- five files as of T5, four of
-them a few lines each (nine files as of the later Plex TV library
-slices, which added `sync/models/media.py`, `sync/models/source.py`,
-`sync/models/metadata.py`, `sync/templates/sync/_mediaformatvars.html` and
-`sync/tasks.py`;
-see that section for the current, authoritative list and line counts).
+T1–T5 added no migrations to upstream apps. The
+[historical upgrade rehearsal](migration-upgrade-proof.md) covers the
+schema through `bridge-v1.10.0`. The 1.11.0 candidate adds a fork migration
+in `sync` for creator episodes and four migrations in `medianest_bridge`.
 
 ## 3. Bridge contract version
 
@@ -77,9 +70,10 @@ avoid a second place that can drift out of sync with the first.
 ### Contract 1.10.0 · MED-1049
 
 The [vendored contract](../contract/bridge-openapi.v1.yaml) and
-[examples](../contract/single-copy.v1.10.json) specify the next single-copy
-extension. These fixtures do not activate a writer. Release 1.10.0 still
-implements contract 1.9.0.
+[examples](../contract/single-copy.v1.10.json) specify the single-copy
+extension implemented by the [1.11.0 candidate](release-notes-bridge-v1.11.0.md).
+Release 1.10.0 implements contract 1.9.0. Inspect the capability flags to
+determine whether a dataset is protected and whether writes are available.
 
 | Client | Server | Expected behavior |
 | --- | --- | --- |

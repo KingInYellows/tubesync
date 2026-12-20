@@ -6,8 +6,7 @@
     - `includeShorts`: also index the channel's Shorts tab. TubeSync only
       reads a channel's Videos tab, and YouTube keeps Shorts on their own
       tab, so without this a channel never downloads a Short. TubeSync has
-      no field for it, and the fork adds no migrations
-      (docs/migration-upgrade-proof.md), so the choice is a small JSON
+      no field for it. The bridge stores the choice in a small JSON
       record per source under the config directory, next to the pause
       records (pause.py). Source.indexes_shorts() (a fork touch point in
       sync/models/source.py) reads it through includes_shorts() below.

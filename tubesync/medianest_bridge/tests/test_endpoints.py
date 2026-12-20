@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from .. import readiness
+from .. import config, readiness
 from .base import BridgeTestCase
 
 FIXTURES_PATH = (
@@ -193,6 +193,7 @@ class MetaEndpointTestCase(BridgeTestCase):
         self.assertEqual(response.status_code, 200)
         body = json.loads(response.content)
         assert_matches_schema(self, body, 'Meta')
+        self.assertEqual(body['bridgeVersion'], config.BRIDGE_VERSION)
 
     def test_upstream_commit_defaults_to_unknown_sentinel(self):
         self.enable_bridge()

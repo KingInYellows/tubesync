@@ -12,8 +12,8 @@ _Avoid_: upstream head, latest upstream
 The set of fork-owned files and explicitly tracked modifications to upstream files required by `medianest_bridge` and MediaNest operational invariants.
 _Avoid_: fork patch, local diff
 
-**Zero Upstream-App Migrations**:
-The fork invariant that no fork-added Django schema migrations are placed in upstream apps (`sync` or `common`), isolating any fork-specific schema state to `medianest_bridge`.
+**Zero Upstream-App Migrations** (historical):
+Through `bridge-v1.10.0`, the fork kept its own migrations in `medianest_bridge`. The creator reservation tables introduce a fork migration in an upstream app, `sync.0040_creator_episode`.
 _Avoid_: zero migrations, migrationless fork
 
 **Feed Scan**:
