@@ -28,6 +28,7 @@ from huey.exceptions import TaskLockedException
 from common.logger import log
 from common.models import TaskHistory
 from sync.choices import TaskQueue, Val
+from sync.filtering import filter_media
 from sync.models import Media, Source
 from sync.tasks import (
     download_media_metadata,
@@ -36,7 +37,9 @@ from sync.tasks import (
     schedule_manual_media_download,
 )
 
-from . import deletion, mapping, media_options, pause, source_options
+from . import deletion, mapping, media_options, pause, policy, shared_reads, source_options
+from .models import UploadOccurrence
+from .ownership import eligible, is_managed_source
 from .errors import error_response
 from .request_schemas import validate_update_source_request
 from .sync_dedup import _REVOKED_VERBOSE_PREFIX, _revoke_pending_index_task
@@ -387,6 +390,52 @@ class _MediaControlView(BridgeView):
         return media, None
 
 
+def _shared_control_response(media, request_id, *, retry):
+    if not is_managed_source(media.source) or not policy.protected():
+        return None
+    if retry and not shared_reads.writable():
+        return error_response(
+            status=503, code='PROVIDER_UNAVAILABLE',
+            title='Downloads paused',
+            detail='Shared downloads are paused or storage is unavailable.',
+            request_id=request_id, retryable=True,
+        )
+    binding = UploadOccurrence.objects.select_related('upload').filter(pk=media.pk).first()
+    if binding:
+        owner = binding.upload
+        if (
+            not binding.attached or owner.state in ('deleting', 'removed')
+            or binding.source_uuid != media.source_id
+            or owner.upload_id != media.key or binding.generation != owner.generation
+        ):
+            return _media_busy(request_id)
+        if owner.state == 'complete' and not (retry and media.skip):
+            return _media_downloaded(request_id)
+    elif retry or eligible(media):
+        state = shared_reads.legacy_state(media)
+        if not state:
+            return None
+        if state['outcome'] == 'held':
+            return _media_busy(request_id)
+        if not retry or not (media.skip or media.manual_skip) or media.media_file:
+            return _media_downloaded(request_id)
+        # Restore only the skipped reference. The source and media are locked.
+        # Recheck the same filters as media_post_save. Supply the duration
+        # in memory so filter_duration cannot save it and trigger new work.
+        media.skip = media.manual_skip = False
+        # Duration and custom filters may read metadata. Even a refused
+        # retry must leave the stored metadata untouched.
+        media._skip_metadata_reduction = True
+        if media.source.filter_seconds and not media.duration:
+            media.duration = media.metadata_duration
+        filter_media(media)
+        if not eligible(media):
+            return _media_busy(request_id)
+        Media.objects.filter(pk=media.pk).update(skip=False, manual_skip=False)
+        return _media_response(media)
+    return None
+
+
 class RetryMediaView(_MediaControlView):
     '''
         POST /sources/{sourceUuid}/media/{mediaId}/retry -- retryMedia.
@@ -453,6 +502,9 @@ class RetryMediaView(_MediaControlView):
                 return _media_downloaded(request_id)
             if pause.is_paused(source):
                 return _source_paused(request_id)
+            response = _shared_control_response(media, request_id, retry=True)
+            if response is not None:
+                return response
             # A second retry that waited on the lock finds the first one's
             # work queued and leaves it as it is.
             if _running_download_task(media) or (
@@ -548,6 +600,9 @@ class SkipMediaView(_MediaControlView):
             media = Media.objects.select_for_update().select_related('source').get(pk=media.pk)
             if media.downloaded:
                 return _media_downloaded(request_id)
+            response = _shared_control_response(media, request_id, retry=False)
+            if response is not None:
+                return response
             # A queued download a worker started after the check above is
             # no longer selected by the revoke below (Codex review on #86).
             if _running_download_task(media) or _running_row_saving_task(media):

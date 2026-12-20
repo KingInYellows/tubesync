@@ -193,6 +193,24 @@ class UpdateMediaOptionsTestCase(ConfigDirMixin, BridgeTestCase):
 
 class ReapplyMediaDefaultsTestCase(ConfigDirMixin, BridgeTestCase):
 
+    def test_protected_reapply_omits_household_categories_from_result(self):
+        from ..models import HouseholdPolicy
+
+        self.writable()
+        HouseholdPolicy.objects.create(protected=True)
+        source = make_source(sub_langs='fr')
+        before = media_options.sponsorblock_categories(source)
+        response = self.client.post(
+            REAPPLY_URL, data='', content_type='application/json', **self.auth_header(),
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        fields = response.json()['fields']
+        self.assertNotIn('sponsorblock_categories', fields)
+        self.assertIn('sub_langs', fields)
+        source.refresh_from_db()
+        self.assertEqual(media_options.sponsorblock_categories(source), before)
+        self.assertEqual(source.sub_langs, 'en')
+
     def test_reapply_moves_categories_and_keeps_the_switches(self):
         # Built-in profile (no operator overlay).
         self.writable()

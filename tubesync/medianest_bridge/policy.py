@@ -1,4 +1,4 @@
-"""Household cuts are immutable once a transfer has been claimed."""
+"""Freeze the household policy for each transfer. Only its timeline proves cuts."""
 import os
 
 from django.db import transaction

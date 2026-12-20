@@ -87,6 +87,13 @@ class SharedRemovalTest(BridgeTransactionTestCase):
             'idempotency_key': 'attempt-1',
         }
 
+    def test_unfinished_caption_commit_blocks_deletion(self):
+        self.owner.manifest['placing'] = {'index': 0}
+        save_upload(self.owner, manifest=self.owner.manifest)
+        self.assertEqual(self.remove()['reason'], 'MEDIA_BUSY')
+        self.assertEqual(reference_count(self.owner), 1)
+        self.assertTrue(self.video.exists())
+
     def remove(self, **extra):
         return shared_removal.remove(**{**self.target, **extra})
 
@@ -237,7 +244,10 @@ class SharedRemovalTest(BridgeTransactionTestCase):
     def test_source_removal_and_queued_orphan_cleanup_leave_video_untouched(self):
         other = occurrence()
         attach(other)
-        with patch('common.models.TaskHistory.schedule'):
+        with (
+            patch('medianest_bridge.shared_reads.inventory_ready', return_value=True),
+            patch('common.models.TaskHistory.schedule'),
+        ):
             response = self.client.delete(
                 source_url(self.direct.source_id), **self.auth_header()
             )

@@ -36,7 +36,7 @@ from common.logger import log
 from sync.choices import TaskQueue, Val
 from sync.models import Media, Source
 
-from . import config, deletion
+from . import config, deletion, policy
 from .videolist import is_videolist
 
 # Per-source fields the defaults never overwrite.
@@ -168,10 +168,15 @@ def reapply_all():
     if errors:
         raise DefaultsUnavailable('; '.join(errors))
     command = Command()
+    excluded = PER_SOURCE_FIELDS
+    if policy.protected():
+        # Report only the fields eligible for this reapply. Household
+        # categories belong to the policy, even while writes are paused.
+        excluded = excluded | {'sponsorblock_categories'}
     overlays = {
         source_type: {
             field: value for field, value in (overlay or {}).items()
-            if field not in PER_SOURCE_FIELDS
+            if field not in excluded
         }
         for source_type, overlay in defaults_by_type.items()
     }

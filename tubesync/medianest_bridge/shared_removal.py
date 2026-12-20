@@ -18,7 +18,7 @@ from django.db import transaction
 from common.yt_dlp import retry_django_db
 from sync.models import Media
 
-from . import policy
+from . import policy, shared_reads
 from .models import ManagedUpload, SharedRemoval, UploadOccurrence
 from .ownership import (
     OwnershipHold,
@@ -30,14 +30,34 @@ from .ownership import (
 from .videolist import VIDEO_ID_PATTERN, is_videolist
 
 
-def _finish(receipt, outcome, count, reason=None):
+def _finish(receipt, outcome, count, reason=None, *, retained_state=None):
     target = receipt.request.copy()
     target.pop('deleteFiles')
     receipt.response = dict(
         target, outcome=outcome, referenceCount=count, reason=reason
     )
+    if retained_state is not None:
+        receipt.response['retainedState'] = retained_state
     receipt.save(update_fields=['response', 'files'])
     return receipt
+
+
+def _retained_state(item):
+    # The transfer may have completed since the caller's preview. Read the
+    # detached revision under the upload lock while the direct list's media
+    # row still supplies creator evidence. Preserve an unproven receipt as is.
+    snapshot = shared_reads.snapshots([item])[item.pk]
+    state = snapshot and snapshot[0]
+    if (
+        state
+        and state['outcome'] == 'retained'
+        and state['complete']
+        and state['referenceCount'] == 0
+        and state['reason'] is None
+        and state['sponsorBlock'] is not None
+    ):
+        return state
+    return None
 
 
 def _withdraw(media):
@@ -112,18 +132,30 @@ def _prepare(receipt, owner):
     if target['deleteFiles']:
         if count > 1:
             return _finish(receipt, 'refused', count, 'SHARED_FILE')
-        if owner.state != 'complete' or owner.claim_token or owner.lease_until:
+        if (
+            owner.state != 'complete'
+            or owner.claim_token
+            or owner.lease_until
+            or owner.manifest.get('placing')
+        ):
             return _finish(receipt, 'refused', count, 'MEDIA_BUSY')
         try:
             receipt.files = _manifest(owner)
         except (ValueError, KeyError, TypeError):
             return _finish(receipt, 'refused', count, 'FILE_REMOVAL_UNCONFIRMED')
     binding.update(attached=False)
-    _withdraw(item)
     if not target['deleteFiles']:
         save_upload(owner)
         kept = count == 1 and owner.state == 'complete'
-        return _finish(receipt, 'retained' if kept else 'detached', count - 1)
+        retained = _retained_state(item) if kept else None
+        _withdraw(item)
+        return _finish(
+            receipt,
+            'retained' if kept else 'detached',
+            count - 1,
+            retained_state=retained,
+        )
+    _withdraw(item)
     save_upload(owner, state='deleting', reason='FILE_REMOVAL_UNCONFIRMED')
     return _finish(receipt, 'pending', 0, 'FILE_REMOVAL_UNCONFIRMED')
 
@@ -256,6 +288,18 @@ def _resume(receipt):
         return _finish(receipt, 'verified', 0).response
 
 
+def _target_uuid(value):
+    """Receipts echo canonical SingleCopyUuidOrNull values, including nil and max."""
+    raw = str(value).lower()
+    parsed = UUID(raw)
+    # UUID.version is None for non-RFC variants.
+    if raw != str(parsed) or (
+        parsed.int not in (0, 2**128 - 1) and parsed.version not in range(1, 9)
+    ):
+        raise ValueError
+    return raw
+
+
 def remove(
     *,
     source_uuid,
@@ -277,15 +321,18 @@ def remove(
         or type(delete_files) is not bool
         or (file_id is None) != (generation is None)
         or (delete_files and file_id is None)
-        or (generation is not None and (type(generation) is not int or generation < 1))
+        or (
+            generation is not None
+            and (type(generation) is not int or not 1 <= generation < 2**53)
+        )
     ):
         raise OwnershipHold('INVALID_REQUEST')
     try:
         target = {
-            'sourceId': str(UUID(str(source_uuid))),
-            'occurrenceId': str(UUID(str(media_uuid))),
+            'sourceId': _target_uuid(source_uuid),
+            'occurrenceId': _target_uuid(media_uuid),
             'uploadId': upload_id,
-            'fileId': str(UUID(str(file_id))) if file_id is not None else None,
+            'fileId': _target_uuid(file_id) if file_id is not None else None,
             'generation': generation,
             'deleteFiles': delete_files,
         }

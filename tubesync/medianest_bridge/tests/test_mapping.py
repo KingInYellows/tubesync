@@ -15,7 +15,7 @@ from common.models import TaskHistory
 from sync.choices import IndexSchedule, Val, YouTube_SourceType
 from sync.models import Media, Source
 
-from .. import mapping
+from .. import mapping, shared_reads
 
 
 def make_source(**overrides):
@@ -740,17 +740,20 @@ class BatchMediaDownloadTasksTestCase(TestCase):
         )
         media_rows = [running_media, failed_media, pending_media]
 
-        with self.assertNumQueries(4):
+        with self.assertNumQueries(5):
             # Query 1: running tier. Queries 2-4: executed-sibling
             # prefetch, failed fallback tier, and pending fallback tier.
+            # Query 5 checks dataset protection once for the page.
             # Neither media.get_download_state() call below should add a
             # query if locked_by_pid_running was bound correctly.
             download_tasks = mapping.batch_media_download_tasks(
                 [m.pk for m in media_rows],
             )
+            snapshots = shared_reads.snapshots(media_rows)
             bodies = [
                 mapping.serialize_media(
                     m, download_task=download_tasks.get(str(m.pk), False),
+                    snapshot=snapshots[m.pk],
                 )
                 for m in media_rows
             ]

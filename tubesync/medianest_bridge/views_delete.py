@@ -19,7 +19,7 @@ from common.logger import log
 from sync.models import Source
 from sync.source_delete import delete_source
 
-from . import deletion, policy
+from . import deletion, policy, shared_reads
 from .errors import error_response
 from .views import BridgeView
 from .views_sources import SourceDetailView, _invalid_request, _source_not_found
@@ -65,7 +65,7 @@ class SourceDetailDeleteView(SourceDetailView):
         delete_files, problem = _parse_delete_files(request)
         if problem:
             return _invalid_request(request_id, problem)
-        if policy.protected() and (delete_files or not policy.writable()):
+        if policy.protected() and (delete_files or not shared_reads.writable()):
             return protected_conflict(request_id)
         parsed = deletion.parse_uuid(source_uuid)
         if parsed is None:
