@@ -1,5 +1,6 @@
 """File-backed legacy evidence. All media and queues here are disposable."""
 
+import subprocess
 from hashlib import sha256
 from io import StringIO
 from pathlib import Path
@@ -200,6 +201,81 @@ class LegacyInventoryTests(TestCase):
         self.assertEqual(check_legacy(upload_id=OLD).outcome, 'held')
         next(self.base.glob('*.ready')).write_text('null')
         self.assertFalse(inventory_ready())
+
+    def config_init(self, **settings):
+        """Run the packaged shell logic only on fixture paths as this user."""
+        script = (
+            Path(__file__).resolve().parents[3]
+            / 'config/root/etc/s6-overlay/s6-rc.d/tubesync-config-init/run'
+        ).read_text()
+        # No host accounts, ownership changes, service manager or absolute mounts.
+        actions = script.replace('/config', './config').replace('/run/app', './run')
+        stubs = """
+groupmod() { :; }
+usermod() { :; }
+chown() { :; }
+s6-setuidgid() { test "$1" = app || exit 1; shift; "$@"; }
+"""
+        return subprocess.run(
+            ['bash', '-c', stubs + actions],
+            cwd=self.base,
+            env={'PATH': '/usr/bin:/bin', **settings},
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=10,
+        )
+
+    def test_prepared_config_preserves_sealed_inventory_on_restart(self):
+        self.config_init().check_returncode()
+        config = self.base / 'config'
+        with self.settings(CONFIG_BASE_DIR=config):
+            self.row(self.legacy())
+            self.protect()
+            before = snapshot(config)
+            self.assertTrue(inventory_ready())
+            for _ in range(2):
+                self.config_init(
+                    TUBESYNC_RESET_CONFIG_DIR='False',
+                    TUBESYNC_RESET_DOWNLOAD_DIR='False',
+                ).check_returncode()
+                self.assertTrue(inventory_ready())
+                self.assertEqual(snapshot(config), before)
+                self.assertEqual(check_legacy(upload_id=OLD).outcome, 'legacy')
+            # The no-reset path must never repair or relax a failing receipt.
+            next(config.glob('*.sqlite3')).write_bytes(b'incomplete')
+            self.config_init(
+                TUBESYNC_RESET_CONFIG_DIR='false',
+                TUBESYNC_RESET_DOWNLOAD_DIR='false',
+            ).check_returncode()
+            self.assertFalse(inventory_ready())
+
+    def test_refuse_permission_reset_on_a_sealed_volume(self):
+        self.config_init().check_returncode()
+        config = self.base / 'config'
+        with self.settings(CONFIG_BASE_DIR=config):
+            build_inventory(drained=True)
+            before = snapshot(config)
+            for overrides in (
+                {},
+                {'TUBESYNC_RESET_CONFIG_DIR': 'False'},
+                {'TUBESYNC_RESET_DOWNLOAD_DIR': 'False'},
+            ):
+                with self.subTest(settings=overrides):
+                    self.assertNotEqual(self.config_init(**overrides).returncode, 0)
+                    self.assertEqual(snapshot(config), before)
+
+    def test_reject_missing_or_linked_directories_without_preparing_them(self):
+        config = self.base / 'config'
+        for value in ('False', 'invalid', ''):
+            init = self.config_init(TUBESYNC_RESET_CONFIG_DIR=value)
+            self.assertNotEqual(init.returncode, 0)
+            self.assertFalse(config.exists())
+        self.config_init().check_returncode()
+        (config / 'cache').rmdir()
+        (config / 'cache').symlink_to(self.root, target_is_directory=True)
+        init = self.config_init(TUBESYNC_RESET_CONFIG_DIR='False')
+        self.assertNotEqual(init.returncode, 0)
 
     def test_drain_gate_rejects_queued_and_executing_jobs(self):
         with self.assertRaisesRegex(InventoryHold, 'LEGACY_DRAIN_REQUIRED'):
