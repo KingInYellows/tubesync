@@ -21,7 +21,7 @@ from . import policy, shared_reads
 from .legacy_inventory import pending_candidates
 from .models import ManagedUpload, UploadOccurrence
 from .ownership import eligible, is_managed_source
-from .videolist import VIDEO_ID_PATTERN
+from .videolist import VIDEO_ID_PATTERN, is_videolist
 from .mapping import _iso, _task_has_override
 
 DOWNLOAD_TASK = 'sync.tasks.download_media_file'
@@ -31,6 +31,7 @@ MAX_QUEUE_BYTES = 2 * 1024 * 1024
 
 class _Occurrence(NamedTuple):
     waiting: bool
+    paused: bool
     source_id: UUID
     media_id: UUID
     title: str
@@ -125,7 +126,12 @@ def _media_rows(task_media_ids, protected):
             upload__upload_id=OuterRef('key'),
             generation=F('upload__generation'),
         )
+        claimed = bindings.filter(
+            upload__state__in=('acquiring', 'staged'),
+            upload__claim_token__isnull=False,
+        )
         rows = rows.annotate(
+            claimed_binding=Exists(claimed),
             owner_state=Subquery(owners.values('status')[:1]),
             stale_binding=Exists(stale),
             owner_creator=Subquery(owners.values('creator_id')[:1]),
@@ -144,6 +150,20 @@ def _media_rows(task_media_ids, protected):
     # Keep each lookup within SQLite's parameter limit.
     for batch in batched(task_media_ids, 500):
         yield from rows.filter(pk__in=batch).iterator()
+
+
+def _paused_transfer(row, running):
+    # A pause prevents a new claim, but cannot stop an in-flight transfer.
+    # TaskHistory alone may just be a worker about to check eligibility.
+    return (
+        row.pk in running
+        and row.claimed_binding
+        and bool(row.owner_creator)
+        and not row.skip
+        and not row.manual_skip
+        and not row.source.index_schedule
+        and not is_videolist(row.source)
+    )
 
 
 def _count_shared(groups, owners, expected, failed, sources):
@@ -166,19 +186,22 @@ def _count_shared(groups, owners, expected, failed, sources):
         rows = sorted(row for row in group if row.media_id not in failed)
         if not rows:
             continue
-        waiting, primary, media_id, title = rows[0]
+        waiting, _, primary, media_id, title = rows[0]
         if waiting:
             sources[primary]['waiting'] += 1
             if len(rows) > 1:
                 buckets[tuple(str(row.source_id) for row in rows)] += 1
         else:
             sources[primary]['active'].append({'id': str(media_id), 'title': title})
-            if len(rows) > 1:
+            # Only the primary may be a paused worker. Another running
+            # task on an eligible source wins any tie for that upload.
+            alternates = [row for row in rows[1:] if not row.paused]
+            if alternates:
                 active.append(
                     {
                         'occurrences': [
                             {'sourceId': str(source_id), 'id': str(pk), 'title': name}
-                            for _, source_id, pk, name in rows
+                            for _, _, source_id, pk, name in (rows[0], *alternates)
                         ]
                     }
                 )
@@ -255,7 +278,8 @@ def download_queue_snapshot():
             ):
                 continue
             override = running.get(media_id, jobs.get(media_id, False))
-            if not eligible(row, override or media_id in manual):
+            can_start = eligible(row, override or media_id in manual)
+            if not can_start and not _paused_transfer(row, running):
                 continue
             if row.owner_state in PENDING_STATES:
                 owners.add(row.key)
@@ -267,7 +291,9 @@ def download_queue_snapshot():
                         continue
                     expected[media_id] = (row.key, row.owner_creator)
             queued = media_id not in running
-            groups[row.key].append(_Occurrence(queued, source_id, media_id, title))
+            groups[row.key].append(
+                _Occurrence(queued, not can_start, source_id, media_id, title)
+            )
             if queued:
                 waiting[media_id] = None
             continue

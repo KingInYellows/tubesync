@@ -13,11 +13,13 @@ from huey import MemoryHuey
 from sync.choices import IndexSchedule
 from sync.models import Media, Metadata, Source
 
+from ..acquisition import acquire
 from ..legacy_inventory import build_inventory
 from ..models import HouseholdPolicy, ManagedUpload
 from ..ownership import attach, detach, save_upload
 from ..publication import proof
 from .base import BridgeTestCase
+from .test_acquisition import item as transfer_item
 from .test_endpoints import assert_matches_schema
 from .test_mapping import make_download_task
 from .test_ownership import UPLOAD, occurrence
@@ -316,6 +318,108 @@ class SharedReadTests(BridgeTestCase):
         groups = self.get(API + '/download-queue')['sources']
         self.assertEqual(sum(g['waiting'] for g in groups), 1)
         self.assertEqual(sum(len(g['active']) for g in groups), 1)
+
+    def test_queue_keeps_a_running_transfer_when_its_source_is_paused(self):
+        running = transfer_item()
+        make_download_task(running)
+        Media.objects.filter(pk=running.pk).update(title='Running title')
+        snapshots = []
+        other = self.item(direct=True)
+        Media.objects.filter(pk=other.pk).update(title='Own title', can_download=False)
+
+        def transfer(media, owner, target):
+            response = self.client.patch(
+                source_url(media.source_id),
+                data=json.dumps({'paused': True}),
+                content_type='application/json',
+                **self.auth_header(),
+            )
+            self.assertEqual(response.status_code, 200, response.content)
+            snapshots.append(self.get(API + '/download-queue'))
+            Media.objects.filter(pk=other.pk).update(can_download=True)
+            self.assertEqual(acquire(other), 'JOINING')
+            snapshots.append(self.get(API + '/download-queue'))
+            target.write_bytes(b'fixture')
+            return []
+
+        with patch('medianest_bridge.acquisition.transfer', side_effect=transfer):
+            self.assertEqual(acquire(running), 'COMPLETE')
+
+        item = {'id': str(running.pk), 'title': 'Running title'}
+        primary = str(running.source_id)
+        for joined, result in enumerate(snapshots):
+            with self.subTest(joined=joined):
+                assert_matches_schema(self, result, 'DownloadQueue')
+                self.assertEqual(
+                    result['sources'],
+                    [{'sourceId': primary, 'waiting': 0, 'active': [item]}],
+                )
+        self.assertEqual(snapshots[0]['sharedQueue'], {'waiting': [], 'active': []})
+        occurrences = [
+            {'sourceId': primary, **item},
+            {
+                'sourceId': str(other.source_id),
+                'id': str(other.pk),
+                'title': 'Own title',
+            },
+        ]
+        self.assertEqual(
+            snapshots[1]['sharedQueue'],
+            {'waiting': [], 'active': [{'occurrences': occurrences}]},
+        )
+        self.assertEqual(self.get(API + '/download-queue')['sources'], [])
+
+    def test_queue_does_not_count_a_paused_task_before_claim_or_after_detach(self):
+        paused, other = self.item(), self.item(direct=True)
+        attach(paused)
+        owner = attach(other)
+        Source.objects.filter(pk=paused.source_id).update(
+            index_schedule=IndexSchedule.NEVER, download_media=False
+        )
+        make_download_task(paused)
+
+        def only_waiting():
+            result = self.get(API + '/download-queue')
+            self.assertEqual(
+                result['sources'],
+                [{'sourceId': str(other.source_id), 'waiting': 1, 'active': []}],
+            )
+            self.assertEqual(result['sharedQueue'], {'waiting': [], 'active': []})
+
+        only_waiting()
+        save_upload(owner, state='acquiring', creator_id=CREATOR)
+        only_waiting()
+        save_upload(owner, claim_token=UUID(int=1))
+        # A claim belongs to the upload. It is not proof of membership.
+        unbound = self.item(index_schedule=IndexSchedule.NEVER, download_media=False)
+        make_download_task(unbound)
+        Media.objects.filter(pk=paused.pk).update(manual_skip=True)
+        only_waiting()
+        Media.objects.filter(pk=paused.pk).update(manual_skip=False)
+        detach(paused.pk)
+        only_waiting()
+
+    def test_queue_excludes_paused_worker_as_an_alternate_during_overlap(self):
+        paused, other = sorted(
+            (self.item(), self.item()), key=lambda media: media.source_id
+        )
+        attach(paused)
+        owner = attach(other)
+        save_upload(
+            owner, state='acquiring', creator_id=CREATOR, claim_token=UUID(int=1)
+        )
+        Source.objects.filter(pk=paused.source_id).update(
+            index_schedule=IndexSchedule.NEVER, download_media=False
+        )
+        for media in (paused, other):
+            make_download_task(media)
+        result = self.get(API + '/download-queue')
+        self.assertEqual(result['sharedQueue'], {'waiting': [], 'active': []})
+        active = [{'id': str(other.pk), 'title': other.title or other.key}]
+        self.assertEqual(
+            result['sources'],
+            [{'sourceId': str(other.source_id), 'waiting': 0, 'active': active}],
+        )
 
     def test_queue_alternate_links_survive_unlinked_primary_without_double_count(self):
         # Only MediaNest knows which of these two source IDs it has linked.
