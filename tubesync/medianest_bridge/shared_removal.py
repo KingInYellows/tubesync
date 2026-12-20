@@ -261,6 +261,18 @@ def _resume(receipt):
         return _finish(receipt, 'verified', 0).response
 
 
+def _target_uuid(value):
+    """Receipts echo canonical SingleCopyUuidOrNull values, including nil and max."""
+    raw = str(value).lower()
+    parsed = UUID(raw)
+    # UUID.version is None for non-RFC variants.
+    if raw != str(parsed) or (
+        parsed.int not in (0, 2**128 - 1) and parsed.version not in range(1, 9)
+    ):
+        raise ValueError
+    return raw
+
+
 def remove(
     *,
     source_uuid,
@@ -282,15 +294,18 @@ def remove(
         or type(delete_files) is not bool
         or (file_id is None) != (generation is None)
         or (delete_files and file_id is None)
-        or (generation is not None and (type(generation) is not int or generation < 1))
+        or (
+            generation is not None
+            and (type(generation) is not int or not 1 <= generation < 2**53)
+        )
     ):
         raise OwnershipHold('INVALID_REQUEST')
     try:
         target = {
-            'sourceId': str(UUID(str(source_uuid))),
-            'occurrenceId': str(UUID(str(media_uuid))),
+            'sourceId': _target_uuid(source_uuid),
+            'occurrenceId': _target_uuid(media_uuid),
             'uploadId': upload_id,
-            'fileId': str(UUID(str(file_id))) if file_id is not None else None,
+            'fileId': _target_uuid(file_id) if file_id is not None else None,
             'generation': generation,
             'deleteFiles': delete_files,
         }
