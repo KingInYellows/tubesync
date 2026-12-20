@@ -16,6 +16,13 @@ instructions do not activate a writer.
    or running download and upgrade history and queued Huey transfers. It
    invalidates any earlier receipt before walking the root. Failed or
    interrupted scans leave new acquisition blocked.
+
+   Both inventory and dataset protection stop with
+   `LEGACY_REMOVALS_PENDING` if an earlier video list file removal remains
+   unverified. Keep protection off and preserve the journal and files.
+   Reconcile the original operation through the legacy bridge under a
+   separately approved recovery procedure. Never mark the journal complete by
+   hand. Repeat the drain and inventory after verification.
 3. Check readiness and deploy only compatible writers before resuming.
    Keep the legacy layout frozen. Never run an older writer against this
    dataset. If the mount, layout, queue guarantees or writer set change,

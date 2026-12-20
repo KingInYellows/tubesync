@@ -2,7 +2,11 @@
 
 from django.core.management.base import BaseCommand, CommandError
 
-from medianest_bridge.legacy_inventory import build_inventory, inventory_ready
+from medianest_bridge.legacy_inventory import (
+    InventoryHold,
+    build_inventory,
+    inventory_ready,
+)
 from medianest_bridge.models import HouseholdPolicy
 
 
@@ -18,6 +22,8 @@ class Command(BaseCommand):
             raise CommandError('Confirm drained workers and compatible clients.')
         try:
             build_inventory(drained=True)
+        except InventoryHold as err:
+            raise CommandError(str(err)) from err
         except (ValueError, OSError) as err:
             raise CommandError('Legacy inventory could not be sealed.') from err
         if not inventory_ready():
