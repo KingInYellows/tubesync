@@ -37,6 +37,10 @@ limit before creating it), per-source choices (`includeShorts`,
 with `subtitleLanguages` and `sponsorBlockCategories` in `Source.settings`
 (`mediaOptions` capability). See "Endpoints."
 
+**Contract 1.10.0** adds source occurrence filtering, [shared reads](docs/shared-reads.md),
+household policy and generation-bound removal. See the [bridge 1.11.0
+upgrade notes](docs/release-notes-bridge-v1.11.0.md) before deployment.
+
 Every slice deliberately implements only the endpoints the vendored
 contract actually defines: no general paginated source list, no `GET
 /media/{mediaId}`, no `/tasks` endpoint. The M0 contract is scoped to the vertical-slice minimum by
@@ -60,7 +64,12 @@ signal-driven task scheduling.
 
 ## Fork delta
 
-Twenty-three upstream files are touched at twenty-two points (`settings.py` three times; point 13 spans two files, point 14 two, point 16 three), sixteen of the twenty-two minimal; the fork also owns `.github/workflows/medianest-bridge-release.yaml`, `.github/workflows/medianest-bridge-refresh.yaml`, `.github/workflows/medianest-bridge-github-release.yaml` and a job-level `bridge-v*` guard in the inherited `.github/workflows/release.yml`:
+The 1.11.0 changes extend the earlier list below. They add [creator
+reservations](docs/creator-episodes.md) in `sync`, including a fork migration,
+and integrate ownership checks into tasks, signals, native views and
+management commands. The fork also owns the `medianest-bridge-*.yaml`
+release workflows and a job-level `bridge-v*` guard in the inherited
+`.github/workflows/release.yml`.
 
 1. `tubesync/tubesync/settings.py` -- `INSTALLED_APPS += 'medianest_bridge'`.
 2. `tubesync/tubesync/urls.py` -- one `include('medianest_bridge.urls')` at
@@ -480,6 +489,7 @@ text never contains the bearer token.
 | --- | --- | --- |
 | `MEDIANEST_BRIDGE_TOKEN_FILE` | unset (disabled) | Path to a file whose stripped contents are the bearer token. Unset/missing/empty ⇒ bridge disabled, `503` on every request. |
 | `MEDIANEST_BRIDGE_READ_ONLY` | `true` | Any value other than exactly `false` (case-insensitive) is treated as `true` -- fails closed to read-only. |
+| `MEDIANEST_SINGLE_COPY` | unset | Leave unset for legacy installations. The exact value `enabled` intercepts managed downloads even before protection. [Protected writes](docs/shared-reads.md) also require a writable bridge and valid inventory. |
 | `MEDIANEST_BRIDGE_MAX_BODY_BYTES` | `65536` | Integer. Enforced via `Content-Length` before any field-level validation. |
 | `MEDIANEST_BRIDGE_ALLOWED_CIDRS` | unset (gate disabled) | Comma-separated CIDR list, e.g. `192.168.1.68/32`. A malformed entry fails closed to an empty (deny-all) list rather than silently admitting everything. |
 | `MEDIANEST_BRIDGE_UPSTREAM_SHA` | `unknown` | Build-time git SHA of the tracked upstream commit, injected at image build time via the `Dockerfile`'s `ARG MEDIANEST_BRIDGE_UPSTREAM_SHA` (T5). `GET /meta`'s `upstreamCommit` reports the literal string `"unknown"` (not a fabricated value) whenever this is unset or empty -- true for the bare/local path (no container involved at all) and for any image build that omits the build-arg. See "Compatibility reporting" below for the wired value, its single canonical source, and build+run proof. |
@@ -496,12 +506,9 @@ text never contains the bearer token.
 | `TUBESYNC_DJANGO_TASKS_WORKERS` | `1` on SQLite (`determine_cores 2` with `DATABASE_CONNECTION`) | **Not a `medianest_bridge` setting** -- read by `django-tasks-default/run` (fork point 21). Defaults to `1` worker on SQLite (MED-636) to avoid `django_tasks_db` write-lock contention; set explicitly to override. |
 | `LISTEN_HOST` | `127.0.0.1` | **Not a `medianest_bridge` setting** -- read by `gunicorn.py` to choose gunicorn's bind address. Must stay loopback (the default) for the CIDR gate's `X-Real-IP` trust to hold; see the warning behavior described just above. |
 
-None of these are registered as Django settings in `settings.py` -- the app
-reads them directly from the environment (via `common.utils.getenv`, reused
-rather than reimplemented) each time they're needed, so the fork's
-upstream-touch list stays limited to the three files listed above, and an
-operator can rotate the token file's contents or flip `MEDIANEST_BRIDGE_READ_ONLY`
-without a process restart.
+The app reads these values directly from the environment. An operator can
+rotate the token file's contents without a process restart. The HTTP
+read-only gate does not stop background workers.
 
 ## Compatibility reporting
 
@@ -660,8 +667,8 @@ choices inline -- most notably, TubeSync's `MediaState.UNKNOWN` maps to
 - `POST /sources` and `PATCH /sources/{sourceUuid}` take
   `downloadSubtitles`, `includeAutoSubtitles` and `sponsorBlock`
   (booleans, channels and playlists alike). They map to TubeSync's own
-  `write_subtitles`, `auto_subtitles` and `enable_sponsorblock`, so the
-  fork still adds no migration (`media_options.py`). A change reaches
+  `write_subtitles`, `auto_subtitles` and `enable_sponsorblock` without
+  a migration for these switches (`media_options.py`). A change reaches
   videos downloaded after it; a downloaded video is never downloaded again.
 - `Source.settings` reports the three switches plus `subtitleLanguages`
   (`sub_langs`) and `sponsorBlockCategories` (`sponsorblock_categories`,
@@ -962,7 +969,9 @@ uuid, none of which can carry either.
 ## Contract
 
 `medianest_bridge/contract/bridge-openapi.v1.yaml` is a vendored, read-only
-copy of the canonical MediaNest contract. Contract 1.9.0 (MED-931) adds the
+copy of the canonical MediaNest contract. See the [1.10.0 compatibility
+matrix](docs/compatibility-matrix.md) for protected
+datasets. Contract 1.9.0 (MED-931) adds the
 `mediaOptions` capability and the subtitle and SponsorBlock switches (see
 "Endpoints"). Contract 1.9.0 (MED-925) also adds the
 `verifyVideoFileRemoval` capability. For single-video deletion with

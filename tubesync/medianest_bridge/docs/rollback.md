@@ -2,6 +2,14 @@
 
 ## Check schema compatibility first
 
+**Never start legacy writers on a protected dataset**, even when single-copy
+writes are paused. For the [bridge 1.11.0 upgrade](release-notes-bridge-v1.11.0.md#upgrade-and-rollback),
+keep both services' writes and workers stopped until a compatible pair has
+been verified against the current schema, ownership records and media.
+Preserve removal receipts and reconcile pending operations on both sides
+before any coordinated restore. Reversing the new table migrations can
+destroy ownership and recovery evidence.
+
 **After the [1.10.0 upgrade](release-notes-bridge-v1.10.0.md#upgrade-and-rollback),
 do not start 1.9.0 against the upgraded database.** Both versions implement
 HTTP contract 1.9.0, but the upstream database schema changed.

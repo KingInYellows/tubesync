@@ -10,16 +10,10 @@ a process that exists only in principle.
 
 ## Before syncing: know what "the fork delta" actually is
 
-Everything the bridge needs lives in `medianest_bridge/` plus twelve
-explicitly enumerated upstream touch points (see
-`medianest_bridge/README.md`'s "Fork delta" section for the exact
-files/lines -- not repeated here, so this doc can't drift out of sync with
-that one). A sync that touches anything outside that list has, by
-definition, either picked up an unrelated upstream change (expected and
-fine) or introduced a merge conflict against one of those nine files
-(expected occasionally, and the specific reason this fork's delta is kept
-deliberately small -- a nine-file, mostly-few-line delta is cheap to
-re-apply by hand if a merge conflicts).
+Compare the fork with the pinned upstream commit and review the
+[fork delta](../README.md#fork-delta). Include fork-owned files inside
+upstream apps, especially `sync.0040_creator_episode`. Check for divergent
+migration branches before accepting any new upstream `sync` migrations.
 
 ## Step 1 -- fetch upstream
 
@@ -72,13 +66,14 @@ an acceptable second source of truth.
 
 ## Step 4 -- re-run the migration-upgrade rehearsal
 
-A re-pin changes what "zero upstream-app migrations against an
-upstream-migrated database" actually claims to be true of. Re-run
+Compare the migration plan against both the new upstream base and the
+previous bridge release. Account for fork-added migrations in `sync`
+and `medianest_bridge`. Re-run
 `medianest_bridge/docs/migration-upgrade-proof.md`'s reproducible
 procedure end to end against the *new* pinned commit (the procedure
 already reads the upstream-base commit as a parameter -- update it to the
-new `UPSTREAM_SHA` value, per Step 3, before running) and replace that
-document's "Captured result" section with the new run's actual output.
+new `UPSTREAM_SHA` value, per Step 3, before running) and record the
+new output separately from historical results.
 Do not carry forward the old captured output under a new claimed SHA --
 if the procedure hasn't actually been re-run against the new pin, the doc
 must say so plainly rather than imply it has.

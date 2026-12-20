@@ -1,16 +1,18 @@
 # Migration/upgrade proof (T4)
 
-Two claims, verified separately, per the T4 hardening brief:
+**Historical evidence through `bridge-v1.10.0`.** The captured runs below
+predate `sync.0040_creator_episode` and `medianest_bridge.0002` through
+`0005`. The [1.11.0 upgrade](release-notes-bridge-v1.11.0.md#upgrade-and-rollback)
+requires a separate rehearsal.
 
-1. **The fork adds zero upstream-app migrations.** Automated, in the test suite:
+1. **Check for unrecorded model changes.** The test suite's
    `medianest_bridge/tests/test_migrations.py::ZeroMigrationsTestCase`
    runs `manage.py makemigrations --check --dry-run` as a genuinely
    separate `subprocess.run(...)` call and fails the test if its exit
    code is non-zero -- i.e. if any model change (in `medianest_bridge` or
    anywhere else) is ever left uncaptured by an existing migration file.
-   Bridge-only model migrations (`medianest_bridge.0001_video_file_removal`)
-   stay isolated inside `medianest_bridge`; upstream `sync` and `common`
-   never carry fork-added migrations.
+   This check permits committed migrations in any app. Inspect the actual
+   migration files and upgrade plan separately.
    **Not** `django.core.management.call_command()` in-process: an earlier
    version tried exactly that, and it corrupted shared Django app/
    migration-loader state for every test running afterward in the same
@@ -25,9 +27,8 @@ Two claims, verified separately, per the T4 hardening brief:
    message/PR body), but it is now a standing assertion in the suite
    itself, not only a command someone has to remember to run.
 
-2. **A container upgrade from the pinned upstream base
-   (`docs/UPSTREAM_SHA`) to the fork's codebase applies cleanly against
-   an existing (already-migrated) TubeSync database.** This is not a
+2. **Rehearse the upgrade from the pinned upstream base
+   (`docs/UPSTREAM_SHA`) on an existing TubeSync database.** This is not a
    rehearsal against whatever `meeb/tubesync` `main` is today. Not
    expressible as a single `manage.py test` run --
    requires two different code checkouts running sequentially against
@@ -149,8 +150,8 @@ Followed by `No changes detected` (`makemigrations --check --dry-run`) and
 
 ## What this does and does not prove
 
-Proves: the fork adds zero migrations to upstream `sync`/`common` and
-cleanly applies both (a) from an upstream `v0.19.4` database (applying
+The rehearsed revision added no migrations to upstream `sync`/`common` and
+upgraded cleanly both (a) from an upstream `v0.19.4` database (applying
 only `medianest_bridge.0001_video_file_removal`), and (b) from a
 `bridge-v1.9.0` database (applying only upstream `django_tasks_database`,
 `hueystats`, and `sync.0038`/`0039`), with zero unrecorded model changes

@@ -1,14 +1,7 @@
 '''
-    T4 migration/upgrade proof, item (a): the fork adds zero upstream-app
-    migrations (no migrations added to upstream `sync` or `common`;
-    `medianest_bridge` owns its own isolated migrations).
-    This has been checked manually on every T1-T4 commit via
-    `manage.py makemigrations --check --dry-run` in the container harness
-    (see every T1-T4 commit message and PR body for the exact command +
-    "No changes detected" result) -- this test encodes that same check
-    into the automated suite itself, so it can never silently regress on
-    a future change without a test failing, not just a CI-gate command
-    someone has to remember to run.
+    Check for model changes missing a migration. Despite the historical
+    test name, committed migrations in any app are allowed, including
+    the fork's sync.0040_creator_episode.
 
     Runs `makemigrations --check` as a genuinely separate subprocess
     (`manage.py`, not `django.core.management.call_command` in-process)
@@ -23,12 +16,8 @@
     doesn't share that state with the surrounding test run at all, so
     it's the correct isolation here, not merely a workaround.
 
-    Item (b) -- a real container upgrade from an upstream-migrated
-    database to the fork's codebase applying cleanly -- is likewise not
-    expressible as a single `manage.py test` run. That was dynamically
-    executed as a scripted procedure instead; see
-    medianest_bridge/docs/migration-upgrade-proof.md for the exact
-    commands and captured output.
+    Rehearse upgrades separately for each release. Historical commands and
+    results are in medianest_bridge/docs/migration-upgrade-proof.md.
 '''
 import subprocess
 import sys
