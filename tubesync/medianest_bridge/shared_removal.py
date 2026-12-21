@@ -13,12 +13,13 @@ from pathlib import Path
 from uuid import UUID
 
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, transaction
 
+from common.logger import log
 from common.yt_dlp import retry_django_db
 from sync.models import Media
 
-from . import policy, shared_reads
+from . import acquisition, policy, shared_reads
 from .models import ManagedUpload, SharedRemoval, UploadOccurrence
 from .ownership import (
     OwnershipHold,
@@ -288,6 +289,27 @@ def _resume(receipt):
         return _finish(receipt, 'verified', 0).response
 
 
+def _recover_busy(target):
+    """Let a *later* request succeed. This one keeps its recorded refusal."""
+    try:
+        acquisition.recover_captions(target['fileId'], target['generation'])
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        AttributeError,
+        DatabaseError,
+    ) as error:
+        # A live worker or an unproven file. Deletion stays refused.
+        log.warning(
+            'Caption work is still unsettled for upload %s: %s',
+            target['uploadId'],
+            getattr(error, 'reason', type(error).__name__),
+        )
+
+
 def _target_uuid(value):
     """Receipts echo canonical SingleCopyUuidOrNull values, including nil and max."""
     raw = str(value).lower()
@@ -346,4 +368,8 @@ def remove(
         except (OSError, ValueError, TypeError, KeyError, ManagedUpload.DoesNotExist):
             # Never convert a missing mount or changed identity to absence.
             receipt.refresh_from_db()
+    elif receipt.response['reason'] == 'MEDIA_BUSY':
+        # After an interruption with no eligible source, nothing else would
+        # ever finish the caption work that caused this refusal.
+        _recover_busy(target)
     return receipt.response

@@ -40,3 +40,25 @@ precedence over waiting occurrences.
 Run `python manage.py test medianest_bridge.tests.test_shared_reads`
 against a disposable database. These are authenticated bridge tests with
 synthetic storage and a local memory queue.
+
+## Interrupted subtitle placement (MED-1092)
+
+A worker records a subtitle file's proof before linking it into the library.
+If it stops before the link, or after the link but before the final commit,
+that record stays behind and file deletion answers `MEDIA_BUSY`.
+
+Two callers settle the record: the queued subtitle job, and a deletion request
+that was refused with `MEDIA_BUSY`. They work with every source paused, never
+contact the provider and never make a source eligible. Both check the
+generation, take the worker's file lock and the upload lock, and compare the
+private and library names with the stored size, times, inode and hash.
+
+| Found on disk | Result |
+| --- | --- |
+| Library file matches | Recorded as ready |
+| Only the private file matches, a source still wants it | Linked, then recorded as ready |
+| Only the private file matches, no eligible source | Dropped. The track stays pending for a later resume |
+| Anything else, including neither file or an extra link | Nothing changes and deletion stays refused |
+
+The refused request keeps its recorded answer on every replay. After a
+successful recovery, deletion needs a new request with a new idempotency key.
