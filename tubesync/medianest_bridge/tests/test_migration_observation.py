@@ -38,7 +38,7 @@ class SyntheticDecoder:
         )
 
 
-class ObservationTests(TestCase):
+class ObservationFixture:
     def setUp(self):
         self.base = Path(self.enterContext(TemporaryDirectory()))
         self.root = self.base / 'library'
@@ -127,6 +127,8 @@ class ObservationTests(TestCase):
     def evidence(self):
         return load_export(self.output, self.scan()['manifestDigest'])
 
+
+class ObservationTests(ObservationFixture, TestCase):
     def test_observe_partial_then_resume_before_protection(self):
         partial = self.scan(pages=1)
         self.assertEqual(partial['status'], 'partial')

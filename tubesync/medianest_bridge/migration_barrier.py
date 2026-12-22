@@ -193,7 +193,9 @@ class Barrier:
         except (OSError, sqlite3.Error) as error:
             raise ValueError('barrier-unavailable') from error
 
-    def acquire(self, plan_hash, upload_id, resources, expires_at_ms):
+    def acquire(
+        self, plan_hash, upload_id, resources, expires_at_ms, *, reversing=False
+    ):
         holder = _holder(plan_hash, upload_id)
         keys = sorted(set(_scope(resources)) | {'upload:' + upload_id})
         scope = json.dumps(keys)
@@ -204,7 +206,11 @@ class Barrier:
                 'SELECT token,expires,scope FROM claim WHERE holder=?', (holder,)
             ).fetchone()
             if previous:
-                if previous[2] != scope or previous[1] > expires_at_ms:
+                # An explicitly approved reversal may shorten an open forward
+                # window after the plan-wide reversal marker is durable.
+                if previous[2] != scope or (
+                    not reversing and previous[1] > expires_at_ms
+                ):
                     raise ValueError('lease-changed')
                 if previous[1] == expires_at_ms:
                     return previous[0]

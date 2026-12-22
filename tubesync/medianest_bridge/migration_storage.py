@@ -1,6 +1,7 @@
-"""Linux no-replace transitions for a frozen, synthetic download root."""
+"""Linux no-replace transitions for a frozen download root."""
 
 import ctypes
+from contextvars import ContextVar
 import hashlib
 import json
 import os
@@ -9,8 +10,11 @@ import stat
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from .cleanup_hold import cleanup_held
 from .migration_bridge import fingerprint, require
 from .migration_walk import _generation, relative
+
+operator_io = ContextVar('operator_io', default=None)
 
 
 def private(path):
@@ -52,7 +56,10 @@ def proof(path):
     before = path.lstat()
     require(stat.S_ISREG(before.st_mode) and before.st_size > 0)
     with path.open('rb') as handle:
-        sha = hashlib.file_digest(handle, 'sha256').hexdigest()
+        if io := operator_io.get():
+            sha = io.sha256(handle, before)
+        else:
+            sha = hashlib.file_digest(handle, 'sha256').hexdigest()
     after = path.lstat()
     require(_generation(before) == _generation(after))
     return dict(
@@ -106,6 +113,8 @@ def move(source, target):
 
 def save(path, content, mode=0o600, *, guard=lambda: None):
     """Materialize an independent copy. Incomplete temporaries are never authoritative."""
+    if io := operator_io.get():
+        return io.save(path, content, mode, guard)
     guard()
     name = None
     try:
@@ -124,7 +133,7 @@ def save(path, content, mode=0o600, *, guard=lambda: None):
     finally:
         # A failed directory sync can leave the destination published.
         # Only the private, unpublished temporary belongs to this cleanup.
-        if name is not None:
+        if name is not None and not cleanup_held():
             name.unlink(missing_ok=True)
 
 
@@ -136,6 +145,14 @@ def journal(path, record):
 
 def load(path):
     require(not path.is_symlink())
+    if cleanup_held():
+        info = path.lstat()
+        require(
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == os.geteuid()
+            and info.st_nlink == 1
+            and not info.st_mode & 0o077
+        )
     digest, record = json.loads(path.read_text())
     require(digest == fingerprint(record))
     # A preceding attempt could have failed after the no-replace rename.

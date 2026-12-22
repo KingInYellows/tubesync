@@ -384,5 +384,8 @@ def walk(
                 if siblings := trickplay.get(str(path).casefold()):
                     row['unsupportedSidecars'] = siblings
                     row['holds'].append('unsupported-trickplay')
+        from .migration_custody import classify
+
+        classify(root, files)
         check_mounts(root, mounts)
         return files

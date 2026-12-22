@@ -14,6 +14,7 @@ from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from uuid import UUID
 
+from .migration_custody import catalog as custody_catalog
 from .migration_export import SHA256, load_export, private, private_file, publish
 from .migration_probe import decoder, probe_version, seek_probe
 from .migration_runtime import (
@@ -37,6 +38,7 @@ from .migration_walk import (
     _generation,
     _kind,
     _read,
+    _shared_extents,
     beneath,
     check_mounts,
     digest,
@@ -132,7 +134,7 @@ def _validate(request):
         check(os.statvfs(path).f_flag & os.ST_RDONLY, 'read-only-mount-required')
 
 
-def _bootstrap(request):
+def _bootstrap(request, *, operator=False):
     """Use the shipped model definitions, never the normal writable SQLite setup."""
     import django
     from common import huey
@@ -159,7 +161,11 @@ def _bootstrap(request):
     local.DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': sqlite_uri(config / 'db.sqlite3'),
+            'NAME': (
+                (config / 'db.sqlite3').as_uri() + '?mode=rw'
+                if operator
+                else sqlite_uri(config / 'db.sqlite3')
+            ),
             'OPTIONS': {
                 'timeout': 0.25,
                 'uri': True,
@@ -275,6 +281,9 @@ class _Observer:
         self.charged = sum(n for n in charges if n > 0)
         self.reused = -sum(n for n in charges if n < 0)
         self.cache = _file_cache(request['cache'], scope) if 'cache' in request else {}
+        self.retained = custody_catalog(
+            request['downloadRoot'], request['configRoot'], digests=True
+        )
         self.snapshot = None
 
     def _record(self, value):
@@ -319,6 +328,26 @@ class _Observer:
     def read(self, fd, info, name):
         self.guard()
         kind = _kind(Path(name))
+        if name in self.retained:
+            stamp, sha = self.retained[name]
+            check(stamp == _generation(info), 'custody-changed')
+            self.reused += info.st_size
+            self._record(-info.st_size)
+            return dict(
+                relativePath=name,
+                kind='custody',
+                holds=[],
+                generation=stamp,
+                sizeBytes=info.st_size,
+                sha256=sha,
+                device=str(info.st_dev),
+                inode=str(info.st_ino),
+                links=info.st_nlink,
+                allocatedBytes=info.st_blocks * 512,
+                mtimeNs=str(info.st_mtime_ns),
+                ctimeNs=str(info.st_ctime_ns),
+                sharedExtents=_shared_extents(fd),
+            )
         previous = self.cache.get(_generation(info))
         if previous and kind == 'video':
             self.reused += info.st_size

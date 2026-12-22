@@ -119,6 +119,11 @@ def publish(directory, evidence, page_size, guard):
 
 def load_export(directory, expected_digest, *, fenced=False):
     """The expected digest comes from the private operator receipt, never a page."""
+    return _read_export(directory, expected_digest, fenced=fenced, archive=False)
+
+
+def _read_export(directory, expected_digest, *, fenced, archive):
+    """An expired forward preimage is evidence only for a separately granted undo."""
     directory = Path(directory)
     manifest = read(directory / 'manifest.json', expected_digest)
     check(manifest['format'] == FORMAT, 'wrong-format')
@@ -138,7 +143,8 @@ def load_export(directory, expected_digest, *, fenced=False):
             runtime['mode'] == 'fenced' and SHA256.fullmatch(runtime['fenceDigest']),
             'unfenced',
         )
-    window(runtime)
+    if not archive:
+        window(runtime)
     counts = manifest['counts']
     check(set(counts) == set(COLLECTIONS), 'missing-collection')
     expected = []
@@ -158,7 +164,8 @@ def load_export(directory, expected_digest, *, fenced=False):
         data = read(directory / f'page-{index:06}.json', page['sha256'])
         check(isinstance(data, list) and len(data) == count, 'truncated-page')
         evidence[key].extend(data)
-    window(runtime)
+    if not archive:
+        window(runtime)
     return evidence
 
 
