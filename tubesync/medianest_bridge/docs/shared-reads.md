@@ -91,7 +91,14 @@ cannot release the proof. Without a requester for that language the wait
 is indefinite. Detaching with `deleteFiles=false` still retains the owner
 and the private file. Never clear the proof to make a deletion succeed.
 
-An interruption before a proof commits can also leave private bytes.
+The worker writes and syncs each subtitle under a unique private name.
+It requires Linux atomic no-replace rename support to install the completed
+`caption-N.vtt`. A failed write can retry. Under the hold, preserve every
+`caption-write-*` attempt with its generation, including incomplete files.
+These attempts block deletion and never serve as proof of a complete track.
+
+An interruption after the rename but before a proof commits can also leave
+an unrecorded `caption-N.vtt`.
 This blocks file deletion and can stop the caption job at that language,
 including later tracks in the same job. Preserve the entire generation
 and investigate before retrying. A replayed refusal can settle an

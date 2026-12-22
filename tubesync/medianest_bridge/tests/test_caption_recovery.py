@@ -1,5 +1,6 @@
 """MED-1092: settle an interrupted caption placement without a live requester."""
 
+import errno
 import fcntl
 import os
 from pathlib import Path
@@ -398,6 +399,117 @@ class CaptionRecoveryTests(AcquisitionCase):
         self.assertEqual(self.staged.read_bytes(), BODY)
         self.assertFalse(self.track.exists())
         self.assert_untouched()
+
+    def check_failed_caption_write(self, held):
+        self.media = item(write_subtitles=True, sub_langs='en', auto_subtitles=False)
+        opened = Path.open
+
+        def full(path, mode='r', *args, **kwargs):
+            handle = opened(path, mode, *args, **kwargs)
+            if mode == 'xb' and 'caption-write-' in path.name:
+                write = handle.write
+
+                def partial(content):
+                    write(content[:4])
+                    raise OSError(errno.ENOSPC, 'disk full')
+
+                handle.write = partial
+            return handle
+
+        self.enterContext(patch.dict(os.environ, MEDIANEST_CLEANUP_HOLD=held))
+        with (
+            patch.object(Path, 'open', full),
+            self.assertRaisesRegex(OSError, 'disk full'),
+        ):
+            acquisition.acquire(self.media)
+        stage = self.downloads / self.owner().staging_path
+        self.assertFalse((stage / 'caption-0.vtt').exists())
+        attempts = list(stage.glob('*caption-write-*'))
+        self.assertEqual(len(attempts), 1 if held == 'true' else 0)
+        self.resume_job()
+        self.assertEqual(self.owner().sidecars[0]['state'], 'ready')
+        track = self.final()[0].with_suffix('.en.vtt')
+        self.assertEqual(track.read_bytes(), BODY)
+        self.assertEqual(track.stat().st_nlink, 1)
+        self.assertEqual(len(self.transfers), 1)
+        if attempts:
+            self.assertEqual(attempts[0].read_bytes(), BODY[:4])
+            with patch.dict(os.environ, MEDIANEST_CLEANUP_HOLD='false'):
+                self.assertEqual(self.remove('after-restart')['reason'], 'MEDIA_BUSY')
+        else:
+            self.assertEqual(self.remove('after-retry')['outcome'], 'verified')
+
+    def test_failed_caption_write_leaves_nothing_and_can_run_again(self):
+        self.check_failed_caption_write('false')
+
+    def test_failed_caption_write_is_retained_without_blocking_retry(self):
+        self.check_failed_caption_write('true')
+
+    def test_temporary_name_collision_never_unlinks_an_existing_file(self):
+        path = self.root / 'caption-0.vtt'
+        for held, prefix in (('false', '.'), ('true', '')):
+            temp = self.root / f'{prefix}caption-write-collision'
+            temp.write_bytes(b'other')
+            with (
+                patch.dict(os.environ, MEDIANEST_CLEANUP_HOLD=held),
+                patch.object(publication, 'uuid4', return_value='collision'),
+                self.assertRaises(FileExistsError),
+            ):
+                publication.stage_caption(path, BODY)
+            self.assertEqual(temp.read_bytes(), b'other')
+            self.assertFalse(path.exists())
+
+    def test_late_staged_file_collision_preserves_both_files_under_hold(self):
+        path = self.root / 'caption-0.vtt'
+        path.write_bytes(b'prior')
+        with (
+            patch.dict(os.environ, MEDIANEST_CLEANUP_HOLD='true'),
+            self.assertRaises(FileExistsError),
+        ):
+            publication.stage_caption(path, BODY)
+        self.assertEqual(path.read_bytes(), b'prior')
+        (attempt,) = self.root.glob('caption-write-*')
+        self.assertEqual(attempt.read_bytes(), BODY)
+        self.assertEqual(attempt.stat().st_nlink, 1)
+
+    def test_failed_flush_leaves_a_replaced_temporary_untouched(self):
+        path = self.root / 'caption-0.vtt'
+        replacement = self.root / 'replacement'
+        replacement.write_bytes(b'other')
+
+        def fail(temp):
+            replacement.replace(temp)
+            raise OSError(errno.EIO, 'sync failed')
+
+        with patch.object(publication, 'proof', fail), self.assertRaises(OSError):
+            publication.stage_caption(path, BODY)
+        (attempt,) = self.root.glob('.caption-write-*')
+        self.assertEqual(attempt.read_bytes(), b'other')
+        self.assertFalse(path.exists())
+
+    def test_interrupted_stage_install_leaves_one_unproven_name(self):
+        self.media = item(write_subtitles=True, sub_langs='en', auto_subtitles=False)
+        sync = publication.sync_directory
+
+        def interrupt(directory):
+            if (directory / 'caption-0.vtt').exists():
+                raise OSError(errno.EIO, 'sync failed')
+            sync(directory)
+
+        with (
+            patch.object(publication, 'sync_directory', interrupt),
+            self.assertRaisesRegex(OSError, 'sync failed'),
+        ):
+            acquisition.acquire(self.media)
+        owner = self.owner()
+        self.assertNotIn('placing', owner.manifest)
+        staged = self.downloads / owner.staging_path / 'caption-0.vtt'
+        self.assertEqual(staged.stat().st_nlink, 1)
+        self.assertEqual(staged.read_bytes(), BODY)
+        with self.assertRaises(acquisition.OwnershipHold):
+            self.resume_job()
+        self.assertEqual(self.remove('first')['reason'], 'MEDIA_BUSY')
+        self.fetch.assert_called_once()
 
     def test_hold_covers_a_previously_committed_discard(self):
         self.interrupt(linked=False)

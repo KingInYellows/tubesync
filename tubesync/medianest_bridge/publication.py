@@ -1,5 +1,6 @@
 """Non-overwriting publication, restartable from a durable staging manifest."""
 
+import ctypes
 import errno
 import hashlib
 import json
@@ -68,6 +69,46 @@ def proof(path):
     if identity(path) != info:
         raise OwnershipHold('FILE_CHANGED')
     return dict(info, sha256=digest)
+
+
+def stage_caption(path, content):
+    """Install a complete private caption with a single no-replace rename."""
+    # As in migration storage, require Linux renameat2(RENAME_NOREPLACE).
+    # A link followed by an unlink can strand an extra name on a crash.
+    rename = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
+    if rename is None:
+        raise OSError(errno.ENOSYS, 'Atomic caption staging unavailable')
+    held = cleanup_held()
+    # Retained attempts keep the generation protected by _staged_caption.
+    prefix = 'caption-write-' if held else '.caption-write-'
+    temp = path.with_name(f'{prefix}{uuid4()}')
+    created = None
+    try:
+        with temp.open('xb') as handle:
+            created = os.fstat(handle.fileno())
+            if handle.write(content) != len(content):
+                raise OSError(errno.EIO, 'Incomplete caption write')
+        stamp = proof(temp)  # Includes fsync, before the canonical name exists.
+        current = temp.lstat()
+        if (
+            not os.path.samestat(created, current)
+            or current.st_nlink != 1
+            or stamp['sha256'] != hashlib.sha256(content).hexdigest()
+        ):
+            raise OwnershipHold('CAPTION_UNCONFIRMED')
+        if rename(-100, os.fsencode(temp), -100, os.fsencode(path), 1):
+            raise OSError(ctypes.get_errno(), 'Caption staging refused')
+        return stamp
+    except OSError:
+        if created is not None and not held and not cleanup_held():
+            try:
+                current = temp.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                if os.path.samestat(created, current) and current.st_nlink == 1:
+                    temp.unlink()
+        raise
 
 
 def matches(path, expected):
