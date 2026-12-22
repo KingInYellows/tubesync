@@ -1,0 +1,39 @@
+tubesync/medianest_bridge/acquisition.py
+  s_6f27e1bf03b166::t_6929152faca8ac 18,113-114,257-261,535,613,630-631
+tubesync/medianest_bridge/adopted_files.py
+  s_7639bfcdaf0b12::t_5c63ff21b54ce0 1-70
+tubesync/medianest_bridge/migration_adoption.py
+  s_6f27e1bf03b166::t_61d7e142ec14b3 406
+tubesync/medianest_bridge/migration_bindings.py
+  s_7639bfcdaf0b12::t_ee4b7fbd2926c1 13,68,80,159-162,202,229,239-241,243-244,254-257,275-276,292-315
+tubesync/medianest_bridge/shared_reads.py
+  s_7639bfcdaf0b12::t_a0ba3a636d6353 14,40-44,106-110,142-147
+tubesync/medianest_bridge/shared_removal.py
+  s_7639bfcdaf0b12::t_127970d18f9dfe 59-61
+tubesync/medianest_bridge/tests/test_migration_adoption.py
+  s_6f27e1bf03b166::t_96df1f2dc1ea71 57-58,126,161,201-279,288-294,299
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2c562bfb0841716fea63aef3af44ddedab6ac7f2",
+  "prompts": {},
+  "sessions": {
+    "s_6f27e1bf03b166": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29a6d-ac18-7e63-863b-521ad2ef4337",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    },
+    "s_7639bfcdaf0b12": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b4f-da38-78b3-a590-4022a688f774",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
