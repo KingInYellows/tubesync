@@ -1,0 +1,29 @@
+tubesync/healthcheck.py
+  s_6f27e1bf03b166::t_4f16be5dc68314 264-275,279,324
+tubesync/medianest_bridge/tests/test_runtime_holds.py
+  s_7639bfcdaf0b12::t_4527d69dd47f95 151-155,158-163,174
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "070050d47a209d1b1d2e76ad919f457c7ec30521",
+  "prompts": {},
+  "sessions": {
+    "s_6f27e1bf03b166": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29a6d-ac18-7e63-863b-521ad2ef4337",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    },
+    "s_7639bfcdaf0b12": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b4f-da38-78b3-a590-4022a688f774",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
