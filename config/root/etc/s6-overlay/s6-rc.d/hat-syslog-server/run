@@ -9,9 +9,18 @@ DEFAULT_LOW_SIZE=100000
 DIR="${XDG_STATE_HOME:-/config/state}/hat"
 DATABASE="${DIR}/syslog.db"
 
-mkdir -p "${DIR}"
-chown -R app:app "${DIR}"
-chmod 0700 "${DIR}"
+if [[ "${MEDIANEST_CLEANUP_HOLD-false}" != false || "${MEDIANEST_WORKERS_HELD-false}" != false ]]; then
+    # Never recursively reset ownership of old archives on a held restart.
+    if [[ ! -e "$DIR" && ! -L "$DIR" ]]; then
+        s6-setuidgid app mkdir -m 0700 "$DIR"
+    fi
+    [[ ! -L "$DIR" ]]
+    s6-setuidgid app test -w "$DIR"
+else
+    mkdir -p "${DIR}"
+    chown -R app:app "${DIR}"
+    chmod 0700 "${DIR}"
+fi
 
 # Retention for the log viewer database (fork point, MED-655).
 # hat-syslog-server deletes the oldest rows once the database holds more

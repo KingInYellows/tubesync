@@ -108,6 +108,12 @@ class CleanupHoldTest(BridgeTransactionTestCase):
             write_text_file(self.video.with_suffix('.nfo'), 'replacement')
         self.assert_preserved()
 
+    def test_periodic_cleanup_does_not_even_enqueue_under_hold(self):
+        at = timezone.now().replace(minute=29)
+        self.assertFalse(tasks._cleanup_due(at))
+        with env_override(MEDIANEST_CLEANUP_HOLD='false'):
+            self.assertTrue(tasks._cleanup_due(at))
+
     def test_delayed_tasks_do_not_modify_files_or_dispatch_retention(self):
         with (
             patch.object(tasks, 'create_cleanup_threads') as pruning,

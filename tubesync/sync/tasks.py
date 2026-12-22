@@ -349,8 +349,15 @@ def retry_long_running_tasks():
     )
 
 
+_CLEANUP_SCHEDULE = huey_crontab(minute=29, strict=True)
+
+
+def _cleanup_due(timestamp):
+    return not cleanup_held() and _CLEANUP_SCHEDULE(timestamp)
+
+
 @db_periodic_task(
-    huey_crontab(minute=29, strict=True,),
+    _cleanup_due,
     priority=10,
     expires=10*60,
     queue=Val(TaskQueue.DB),
