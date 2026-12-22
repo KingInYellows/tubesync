@@ -495,7 +495,7 @@ def _still_complete(owner, row):
     )
 
 
-def recover_captions(file_id, generation):
+def recover_captions(file_id, generation, *, check_binding):
     """Settle interrupted caption work without resuming any source.
 
     Raises, changing nothing, while a worker is alive or an identity is
@@ -508,7 +508,9 @@ def recover_captions(file_id, generation):
     with (stage / 'worker.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with locked_upload(row.upload_id) as owner:
-            if _still_complete(owner, row):
+            # A refused request may be replayed after its source detached.
+            # Require that same binding under the generation and upload locks.
+            if _still_complete(owner, row) and check_binding(owner):
                 _recover(owner, stage, _requesters(owner))
 
 

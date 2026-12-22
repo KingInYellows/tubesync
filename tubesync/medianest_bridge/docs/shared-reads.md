@@ -85,7 +85,18 @@ A later request for that language rechecks the file and uses those same
 bytes without another provider request. Unrequested tracks stay private
 and do not prevent work on other languages. Neither removing the flag nor
 a crash while resuming allows the worker to drop a retained private track.
-If a private file has no proof, preserve it and investigate before retrying.
+While any retained proof remains, a request to delete the last copy returns
+`MEDIA_BUSY`, even after a restart without the flag. A new request key
+cannot release the proof. Without a requester for that language the wait
+is indefinite. Detaching with `deleteFiles=false` still retains the owner
+and the private file. Never clear the proof to make a deletion succeed.
+
+An interruption before a proof commits can also leave private bytes.
+This blocks file deletion and can stop the caption job at that language,
+including later tracks in the same job. Preserve the entire generation
+and investigate before retrying. A replayed refusal can settle an
+interruption only while its original occurrence is still attached to that
+generation. It always returns the recorded refusal.
 
 In ordinary operation, a discard is recorded before the private file is
 deleted. The callback rechecks the owner revision, marker, requesters and

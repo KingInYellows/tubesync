@@ -183,6 +183,41 @@ class CaptionRecoveryTests(AcquisitionCase):
         self.assertTrue(self.track.exists())
         self.assertEqual(len(self.transfers), 1)
 
+    def test_unrecorded_staged_track_keeps_its_owner(self):
+        self.interrupt(linked=False, killed=True)
+        # Simulate interruption after writing the file but before committing
+        # its placement. The remaining token may expire or be released.
+        manifest = self.owner().manifest
+        del manifest['placing']
+        ManagedUpload.objects.update(manifest=manifest)
+        for key in ('first', 'first', 'second'):
+            self.assertEqual(self.remove(key)['reason'], 'MEDIA_BUSY')
+        self.assertEqual(self.staged.read_bytes(), BODY)
+        self.assertEqual(self.owner().state, 'complete')
+        self.assert_untouched()
+
+    def test_refusal_replay_cannot_settle_work_after_detach(self):
+        self.interrupt(linked=False, killed=True)
+        with (self.staged.parent / 'worker.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            refused = self.remove('busy')
+        self.assertEqual(refused['reason'], 'MEDIA_BUSY')
+        detached = shared_removal.remove(
+            source_uuid=self.media.source_id,
+            media_uuid=self.media.pk,
+            upload_id=self.media.key,
+            file_id=self.owner().pk,
+            generation=1,
+            delete_files=False,
+            idempotency_key='detach',
+        )
+        self.assertEqual(detached['outcome'], 'retained')
+        before = self.owner()
+        self.assertEqual(self.remove('busy'), refused)
+        self.assertEqual(self.owner().revision, before.revision)
+        self.assertEqual(self.owner().manifest, before.manifest)
+        self.assertEqual(self.staged.read_bytes(), BODY)
+
     def test_claim_abandoned_during_the_provider_request(self):
         self.media = item(write_subtitles=True, sub_langs='en', auto_subtitles=False)
         self.fetch.side_effect = SystemExit

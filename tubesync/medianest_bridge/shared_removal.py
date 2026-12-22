@@ -19,7 +19,7 @@ from common.logger import log
 from common.yt_dlp import retry_django_db
 from sync.models import Media
 
-from . import acquisition, policy, shared_reads
+from . import acquisition, policy, publication, shared_reads
 from .cleanup_hold import cleanup_held
 from .models import ManagedUpload, SharedRemoval, UploadOccurrence
 from .ownership import (
@@ -113,14 +113,43 @@ def _begin(key, target):
         return _finish(receipt, 'refused', None, 'STALE_GENERATION')
 
 
-def _prepare(receipt, owner):
-    target = receipt.request
-    binding = owner.occurrences.filter(
+def _staged_caption(owner):
+    # A crash between the exclusive write and the manifest commit leaves
+    # a private file without a marker. Do not retire its generation.
+    try:
+        stage = publication.local(f'.medianest-staging/{owner.pk}/{owner.generation}')
+        return any(path.name.startswith('caption-') for path in stage.iterdir())
+    except FileNotFoundError:
+        # Historical owners can have no stage. A missing expected one is drift.
+        return bool(owner.staging_path)
+    except (OSError, RuntimeError, OwnershipHold):
+        return True
+
+
+def _deletion_held(owner):
+    return (
+        cleanup_held()
+        or owner.claim_token
+        or owner.lease_until
+        or not isinstance(owner.manifest, dict)
+        or 'placing' in owner.manifest
+        or 'retainedCaptions' in owner.manifest
+        or _staged_caption(owner)
+    )
+
+
+def _binding(owner, target):
+    return owner.occurrences.filter(
         pk=target['occurrenceId'],
         source_uuid=target['sourceId'],
         generation=target['generation'],
         attached=True,
     )
+
+
+def _prepare(receipt, owner):
+    target = receipt.request
+    binding = _binding(owner, target)
     if (
         str(owner.pk) != target['fileId']
         or owner.generation != target['generation']
@@ -134,15 +163,7 @@ def _prepare(receipt, owner):
     if target['deleteFiles']:
         if count > 1:
             return _finish(receipt, 'refused', count, 'SHARED_FILE')
-        if (
-            owner.state != 'complete'
-            or owner.claim_token
-            or owner.lease_until
-            or not isinstance(owner.manifest, dict)
-            or 'placing' in owner.manifest
-            or 'retainedCaptions' in owner.manifest
-            or cleanup_held()
-        ):
+        if owner.state != 'complete' or _deletion_held(owner):
             return _finish(receipt, 'refused', count, 'MEDIA_BUSY')
         try:
             receipt.files = _manifest(owner)
@@ -265,9 +286,9 @@ def _resume(receipt):
             or owner.generation != target['generation']
             or owner.relative_path != str(video)
             or reference_count(owner)
-            or _manifest(owner) != receipt.files
             or not policy.writable()
-            or cleanup_held()
+            or _deletion_held(owner)
+            or _manifest(owner) != receipt.files
         ):
             return receipt.response
         _, paths = _inspect(receipt, video)
@@ -299,7 +320,15 @@ def _resume(receipt):
 def _recover_busy(target):
     """Let a *later* request succeed. This one keeps its recorded refusal."""
     try:
-        acquisition.recover_captions(target['fileId'], target['generation'])
+        acquisition.recover_captions(
+            target['fileId'],
+            target['generation'],
+            check_binding=lambda owner: (
+                owner.upload_id == target['uploadId']
+                and _binding(owner, target).exists()
+                and _media(target) is not None
+            ),
+        )
     except (
         OSError,
         RuntimeError,  # Path.resolve() on a symlink loop before Python 3.13

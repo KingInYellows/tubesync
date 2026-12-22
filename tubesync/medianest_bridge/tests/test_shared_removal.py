@@ -164,6 +164,18 @@ class SharedRemovalTest(BridgeTransactionTestCase):
         with env_override(MEDIANEST_CLEANUP_HOLD='false'):
             self.assertEqual(self.remove()['outcome'], 'verified')
 
+    def test_pending_delete_cannot_retire_unrecorded_private_caption(self):
+        with patch.object(Path, 'unlink', side_effect=PermissionError):
+            first = self.remove()
+        self.assertEqual(first['outcome'], 'pending')
+        stage = self.root / '.medianest-staging' / str(self.owner.pk) / '1'
+        stage.mkdir(parents=True)
+        caption = stage / 'caption-0.vtt'
+        caption.write_bytes(b'private')
+        self.assertEqual(self.remove(), first)
+        self.assertTrue(all(p.exists() for p in self.files))
+        self.assertEqual(caption.read_bytes(), b'private')
+
     def test_lost_reply_retry_is_bound_to_original_generation(self):
         receipt = self.remove()
         self.assertEqual(receipt['outcome'], 'verified')
