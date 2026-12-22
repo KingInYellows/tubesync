@@ -347,8 +347,23 @@ class _Operation:
             )
         require(self.moves.pending is None)
 
+    def _sync_serving_parents(self, names):
+        # folders() persists each mkdir before creating the next child. A
+        # stopped attempt may still have left the last directory visible
+        # without persisting its name. Retry that barrier before moving files.
+        parents = set()
+        for name in names:
+            folder = self._original(name).parent
+            while folder != self.root and not folder.exists():
+                folder = folder.parent
+            if folder != self.root:
+                parents.add(folder.parent)
+        for parent in parents:
+            _sync(parent)
+
     def _adopt(self, state, layout):
         self._check(state, layout)
+        self._sync_serving_parents(layout['publish'])
         for name, expected in state['originals'].items():
             if name not in layout['keep']:
                 self.moves.shift(
@@ -414,6 +429,7 @@ class _Operation:
 
     def _undo(self, state, layout):
         self._check(state, layout)
+        self._sync_serving_parents(self.originals)
         if layout['show'] in layout['publish']:
             require(
                 not self.db.episode.model.objects.filter(show__in=self.db.show)

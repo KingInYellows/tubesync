@@ -635,6 +635,34 @@ class SupervisedTests(ObservationFixture, TransactionTestCase):
         for path, (inode, body) in self.originals.items():
             self.assertEqual((path.stat().st_ino, path.read_bytes()), (inode, body))
 
+    def test_undo_requires_durable_scope_after_interrupted_custody_creation(self):
+        self.step('prepare')
+        fsync = os.fsync
+
+        def fail(fd):
+            if any(self.depot.iterdir()) and os.path.samestat(
+                os.fstat(fd), self.depot.stat()
+            ):
+                raise OSError('custody directory sync failed')
+            fsync(fd)
+
+        with patch.object(os, 'fsync', fail):
+            with self.assertRaisesRegex(OSError, 'custody directory sync failed'):
+                self.step('stage')
+            (folder,) = self.depot.iterdir()
+            identity = folder.stat()
+            self.grant['direction'] = 'undo'
+            self.step('lockUndo')
+            with self.assertRaisesRegex(OSError, 'custody directory sync failed'):
+                self.step('undo')
+            self.assertFalse(any((self.config / custody.CONTROL).glob('*.undo')))
+        for action in ('undo', 'verifyUndo', 'finishUndo'):
+            self.step(action)
+        self.assertTrue(os.path.samestat(identity, folder.stat()))
+        self.assertEqual(custody.catalog(self.root, self.config), {})
+        for path, (inode, data) in self.originals.items():
+            self.assertEqual((path.stat().st_ino, path.read_bytes()), (inode, data))
+
     def test_interrupted_custody_copy_has_separate_non_serving_evidence(self):
         self.step('prepare')
         self.step('stage')
@@ -654,6 +682,20 @@ class SupervisedTests(ObservationFixture, TransactionTestCase):
             self.step('adopt')
         (partial,) = self.depot.glob('*/partial-*')
         self.assertTrue(self.movie.exists())
+        fsync = os.fsync
+
+        def refuse_partial(fd):
+            if os.path.samestat(os.fstat(fd), partial.stat()):
+                raise OSError('partial custody sync failed')
+            fsync(fd)
+
+        with (
+            patch.object(os, 'fsync', refuse_partial),
+            self.assertRaisesRegex(OSError, 'partial custody sync failed'),
+        ):
+            self.step('adopt')
+        self.assertTrue(self.movie.exists())
+        self.assertFalse(any((self.config / custody.CONTROL).glob('*.apply')))
         self.step('adopt')
         self.assertEqual(len(partial.read_bytes()), 1)
         self.assertIn(

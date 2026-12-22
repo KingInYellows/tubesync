@@ -585,6 +585,34 @@ class AdoptionTests(TestCase):
             late.rename(late.parent / 'unrelated.srt')
         self.step('undo')
 
+    def check_serving_parent_retry(self, folder):
+        self.prepare()
+        self.step('stage')
+        fsync = os.fsync
+
+        def fail(fd):
+            if folder.exists() and os.path.samestat(os.fstat(fd), folder.parent.stat()):
+                raise OSError('serving directory sync failed')
+            fsync(fd)
+
+        with patch.object(os, 'fsync', fail):
+            for _ in range(2):
+                with self.assertRaisesRegex(OSError, 'serving directory sync failed'):
+                    self.step('adopt')
+                self.assertTrue(folder.is_dir())
+                self.assertFalse(any(folder.iterdir()))
+                self.assertFalse(self.owner.objects.exists())
+        self.step('adopt')
+        self.assertEqual(self.target.read_bytes(), b'synthetic')
+        self.step('undo')
+        self.assertEqual(self.asset.read_bytes(), b'synthetic')
+
+    def test_interrupted_creator_directory_sync_precedes_every_publication(self):
+        self.check_serving_parent_retry(self.target.parent.parent)
+
+    def test_interrupted_season_directory_sync_precedes_every_publication(self):
+        self.check_serving_parent_retry(self.target.parent)
+
     def test_existing_staged_entry_requires_successful_parent_sync(self):
         self.prepare()
         self.step('stage')

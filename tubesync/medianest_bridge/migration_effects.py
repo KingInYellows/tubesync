@@ -23,7 +23,7 @@ from .migration_bridge import (
 from .migration_effect_io import EffectIO
 from .migration_export import SHA256, private_file
 from .migration_operations import _mount
-from .migration_storage import journal, load, private, private_directory
+from .migration_storage import _sync, journal, load, private, private_directory
 
 
 SUPERVISED = dict.fromkeys(FEATURES, True) | {
@@ -121,6 +121,18 @@ class _Supervised(_Operation):
         if self.layout.exists():
             allowed.update(self._parked(name).name for name in self.originals)
         require(members['files'].keys() <= allowed)
+        if action in ('adopt', 'undo'):
+            # A stopped stage may leave an unflushed mkdir. A failed copy can
+            # also leave a retained partial without a file or directory sync.
+            # Persist both before any new effects can rely on this custody.
+            _sync(self.work.parent)
+            for name in members['files']:
+                if name.startswith('partial-'):
+                    with (self.work / name).open('rb') as handle:
+                        require(os.fstat(handle.fileno()).st_nlink == 1)
+                        os.fsync(handle.fileno())
+            _sync(self.work)
+            require(custody.members(self.work) == members)
 
     def _record(self, reverse):
         """Bind the private tree for later sealed reads, including interrupted writes."""
