@@ -4,6 +4,7 @@ import errno
 import hashlib
 import json
 import os
+from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
@@ -11,6 +12,7 @@ from uuid import uuid4
 from django.conf import settings
 from PIL import Image
 
+from .cleanup_hold import cleanup_held
 from .ownership import OwnershipHold
 
 
@@ -89,16 +91,50 @@ def receipt(stage, data, name='transfer.json'):
         json.dump(data, handle)
         handle.flush()
         os.fsync(handle.fileno())
-    os.replace(tmp, stage / name)
+    if cleanup_held():
+        try:
+            os.link(tmp, stage / name)
+        except FileExistsError as error:
+            raise OwnershipHold('STAGING_MISMATCH') from error
+        tmp.unlink()  # Same inode, now anchored by the receipt name.
+    else:
+        os.replace(tmp, stage / name)
     sync_directory(stage)
+
+
+def _stage_sidecar(path, body):
+    if not cleanup_held():
+        path.write_bytes(body)
+        return
+    try:
+        with path.open('xb') as output:
+            output.write(body)
+            output.flush()
+            os.fsync(output.fileno())
+    except FileExistsError:
+        # Interrupted after writing a sidecar but before committing the
+        # bundle manifest. Reuse only the same private, byte-exact file.
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or path.stat().st_nlink != 1
+            or path.stat().st_size != len(body)
+            or path.read_bytes() != body
+        ):
+            raise OwnershipHold('STAGING_MISMATCH') from None
 
 
 def stage_bundle(stage, episode, media, cuts):
     files = [episode.nfo_path]
-    (stage / Path(episode.nfo_path).name).write_bytes(episode.episode_nfo())
+    _stage_sidecar(stage / Path(episode.nfo_path).name, episode.episode_nfo())
     if media.thumb_file_exists:
         with Image.open(media.thumb.path) as image:
-            image.convert('RGB').save(stage / Path(episode.artwork_path).name)
+            artwork = stage / Path(episode.artwork_path).name
+            data = BytesIO()
+            image.convert('RGB').save(
+                data, format=Image.registered_extensions()[artwork.suffix]
+            )
+            _stage_sidecar(artwork, data.getvalue())
         files.append(episode.artwork_path)
     files.append(episode.relative_path)
     entries = {key: proof(stage / Path(key).name) for key in files}
@@ -126,14 +162,17 @@ def publish(owner, episode, stage):
     show.parent.mkdir(parents=True, exist_ok=True)
     if not show.exists():
         temp = stage / 'tvshow.nfo'
-        temp.write_bytes(episode.show_nfo())
+        _stage_sidecar(temp, episode.show_nfo())
         try:
             os.link(temp, show)
             sync_directory(show.parent)
         except FileExistsError:
             pass  # Another episode may have created this same show.
         finally:
-            temp.unlink()
+            if not cleanup_held() or (
+                show.is_file() and not show.is_symlink() and temp.samefile(show)
+            ):
+                temp.unlink()
     if show.is_symlink() or show.read_bytes() != episode.show_nfo():
         raise OwnershipHold('SHOW_CONFLICT')
     # Make the video visible last, including after a JSONB round trip.

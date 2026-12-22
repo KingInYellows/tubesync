@@ -6,7 +6,6 @@ import json
 import os
 from datetime import timedelta
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from django.conf import settings
@@ -20,6 +19,7 @@ from . import captions, policy, publication
 from .cleanup_hold import cleanup_held
 from .legacy_inventory import check_legacy, inventory_ready
 from .models import ManagedUpload
+from .retention import workspace
 from .ownership import (
     OwnershipHold,
     attach,
@@ -149,6 +149,10 @@ def _reserve_transfer(owner, stage, target):
             or target.is_symlink()
         ):
             raise OwnershipHold('UNCONFIRMED_VIDEO')
+        # A persisted attempt without a usable processing receipt may have
+        # left raw streams even when yt-dlp never produced the final name.
+        if cleanup_held() and (target.exists() or current.manifest):
+            raise OwnershipHold('UNCONFIRMED_VIDEO')
         if target.exists():
             # An interrupted transfer never attested successful processing.
             # Never unlink a final file, a shared inode or an unknown target.
@@ -200,7 +204,7 @@ def _prepare(media, owner, episode, stage):
     try:
         cuts = _stage_video(media, owner, episode, stage)
     except OwnershipHold as error:
-        if error.reason == 'INVALID_VIDEO':
+        if error.reason == 'INVALID_VIDEO' and not cleanup_held():
             # Only a definitive rejection invalidates a probe receipt. A
             # timeout or interrupted probe retries the same attested video.
             probe = stage / 'probe.json'
@@ -439,7 +443,7 @@ def _captions(owner, stage):
         if reuse:
             _publish_caption(owner, stage)
             continue
-        with TemporaryDirectory(dir=stage) as tmp:
+        with workspace(stage, f'caption-raw-{index}-') as tmp:
             try:
                 content = captions.fetch_track(media[0].url, track, tmp, cuts)
                 state = 'ready' if content else 'unavailable'
@@ -583,7 +587,7 @@ def acquire(media, override=False, *, on_published=None):
         return error.reason
     token = uuid4()
     stage = publication.local(f'.medianest-staging/{owner.pk}/{owner.generation}')
-    stage.mkdir(parents=True, exist_ok=True)
+    stage.mkdir(mode=0o700, parents=True, exist_ok=True)
     # A slow but live transfer retains this OS lock past a lease timeout.
     # Process exit releases the lock. The durable token also fences stale
     # workers after a storage interruption or manual recovery.

@@ -82,3 +82,25 @@ and schedules before and after every start.
 The readiness YouTube probe retains the legacy default when its setting is
 absent. When supplied only the exact value `true` enables the probe, and the
 worker hold always suppresses it.
+
+## Private material and retries
+
+Keep `DOWNLOAD_ROOT/.medianest-staging` outside every library and automated
+cleanup root. It must support hard links into the library. Protect the entire
+tree and the corresponding owner database together. A transfer uses a private
+raw directory per generation. yt-dlp keeps the constituent streams, fragments
+and uncut output. A completion hook anchors the input before metadata or
+timeline processing. Caption attempts retain raw provider files separately
+from the aligned VTT. A fulfilled publication retires a staging name only
+when the identical inode is anchored by the published name. An uncertain
+attempt with no verified transfer receipt stops for investigation. A rejected
+probe stays private. Do not retry by removing evidence or resetting the owner.
+
+Raw metadata responses may contain private URLs. Each attempt uses a private
+`.medianest-raw-info-*` directory under `CONFIG_BASE_DIR`. Replaced pause,
+source option and legacy inventory records retain their previous inodes in
+private `.medianest-history` directories next to the active records. Back up
+these directories and failed workspaces. Keep all of them indefinitely.
+Allow for the private inputs and intermediate streams when budgeting space.
+A retained hard link preserves a name on one device. Take independent backups
+as well. Never use an inventory rebuild to check readiness.

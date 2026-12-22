@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from hashlib import sha256
 from itertools import chain
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 
 from django.conf import settings
@@ -27,6 +26,7 @@ from django_huey import get_queue
 from sync.choices import TaskQueue, Val
 
 from .models import VideoFileRemoval
+from .retention import retain_record, workspace
 from .videolist import VIDEO_ID_PATTERN
 
 MAX_REFERENCES = 32
@@ -259,18 +259,20 @@ def _index(db, root):
 def build_inventory(*, dataset='default', drained=False):
     """Offline only. Invalidate the prior receipt even on an interrupted rebuild."""
     index, ready = _files(dataset)
+    retain_record(ready)
     ready.unlink(missing_ok=True)
     if drained is not True:
         raise InventoryHold('LEGACY_DRAIN_REQUIRED')
     _attest_drain()
     mount = _mount()
-    with TemporaryDirectory(dir=index.parent) as tmp:
+    with workspace(index.parent, '.medianest-seal-') as tmp:
         staged = Path(tmp) / index.name
         with closing(sqlite3.connect(staged)) as db, db:
             _index(db, Path(mount[0][0]))
         _attest_drain()
         if _mount() != mount:
             raise InventoryHold('LEGACY_MOUNT_UNAVAILABLE')
+        retain_record(index)
         os.replace(staged, index)
         marker = Path(tmp) / ready.name
         marker.write_text(json.dumps([mount, _fingerprint(index)]), encoding='utf-8')
