@@ -337,7 +337,7 @@ def _s6_path_wanted_up(service_path):
     output = _svstat_field(service_path, 'wantedup')
     if output is None:
         return None
-    return output.strip() == b'true'
+    return {b'true': True, b'false': False}.get(output.strip())
 
 
 def _s6_service_wanted_up(service_name):

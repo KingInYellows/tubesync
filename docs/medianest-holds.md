@@ -104,3 +104,45 @@ these directories and failed workspaces. Keep all of them indefinitely.
 Allow for the private inputs and intermediate streams when budgeting space.
 A retained hard link preserves a name on one device. Take independent backups
 as well. Never use an inventory rebuild to check readiness.
+
+## One supervised managed occurrence
+
+This foreground operation is separate from worker release. It never starts a
+consumer, claims the next queued task, schedules a scan or opens intake.
+It needs one pre-indexed, eligible occurrence with exact provider metadata
+and an eligible format. No discovery, metadata refresh or bulk retry is part
+of this command.
+
+After explicit authorization, keep all three holds at `true`, the YouTube
+readiness probe at `false`, and independently confirm zero writers and
+scans. Only during approved activation set `MEDIANEST_SINGLE_COPY=enabled` and
+`MEDIANEST_BRIDGE_READ_ONLY=false` on compatible processes. Run as the app
+user on the prepared image with its normal isolated storage and settings.
+The operator must enforce the authorized stop time for the whole process
+group, including child processes. The command rechecks the window after
+rate-limit pacing and before starting video and caption requests. An active
+provider call may outlive a check. Do not start if the window cannot cover
+the work.
+
+```sh
+python /app/manage.py medianest_acquire_one \
+  --source-id "$SOURCE_UUID" --media-id "$MEDIA_UUID" \
+  --upload-id "$UPLOAD_ID" --creator-id "$CHANNEL_ID" \
+  --policy-version "$POLICY_VERSION" --sponsor-block on \
+  --expires-at "$APPROVAL_EXPIRY_UTC" --writers-drained --new --execute
+```
+
+For an approved reuse, substitute the exact new occurrence and source IDs
+and replace `--new` with `--file-id "$FILE_UUID" --generation "$GENERATION"`.
+Use the frozen policy from that transfer. Do not retry `--new` after an
+uncertain result. Inspect the committed owner, generation, claims, receipts,
+staged and final files, pending work and audit evidence first. Retain the
+private JSON receipt. Check the timeline, requested captions, NFO identity,
+reference count, file checksum and actual source memberships independently.
+A complete video can have failed or unavailable captions. Pending caption
+work does not schedule a continuation while workers are held. More than four
+tracks or requests outside the approved occurrence need separate handling.
+
+Close intake, restore read-only containment and compare the independent
+worker, scan and queue evidence again. Existing queued work stays queued.
+Reconcile it before any general worker release.

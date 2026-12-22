@@ -49,7 +49,7 @@ from common.errors import (
 from common.utils import (  django_queryset_generator as qs_gen,
                             remove_enclosed, seconds_to_timestr, )
 from common.yt_dlp import retry_django_db
-from medianest_bridge.cleanup_hold import cleanup_held, plex_scan_held
+from medianest_bridge.cleanup_hold import cleanup_held, plex_scan_held, workers_held
 from .choices import Val, IndexSchedule, MediaServerType, TaskQueue
 from .models import Source, Media, MediaServer, Metadata
 from .tvshow_nfo import write_tvshow_nfo
@@ -592,7 +592,8 @@ def wait_for_errors(model, /, *, queue_name=None, task_name=None):
     elif isinstance(task_name, str):
         task_name = tuple((task_name,))
     tasks = list()
-    for tn in task_name:
+    # A supervised transfer never edits the queued task's history.
+    for tn in (() if workers_held() else task_name):
         ft = get_first_task(tn, instance=model)
         if ft:
             tasks.append(ft)

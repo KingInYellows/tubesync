@@ -19,7 +19,7 @@ from tempfile import TemporaryDirectory, mkdtemp
 from urllib.parse import urlsplit, parse_qs
 
 from django.conf import settings
-from medianest_bridge.cleanup_hold import cleanup_held
+from medianest_bridge.cleanup_hold import cleanup_held, workers_held
 from medianest_bridge.retention import keep_raw_stream, raw_metadata_directory
 from .choices import Val, FileExtension
 from .hooks import postprocessor_hook, progress_hook
@@ -514,11 +514,11 @@ def download_media(
     if timeline_hook is not None:
         ytopts['postprocessor_hooks'].append(timeline_hook)
     postprocessor_hook_func = postprocessor_hook.get('function', None)
-    if postprocessor_hook_func:
+    if postprocessor_hook_func and not workers_held():
         ytopts['postprocessor_hooks'].append(postprocessor_hook_func)
 
     progress_hook_func = progress_hook.get('function', None)
-    if progress_hook_func:
+    if progress_hook_func and not workers_held():
         ytopts['progress_hooks'].append(progress_hook_func)
 
     codec_options = list()
