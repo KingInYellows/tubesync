@@ -219,7 +219,9 @@ release workflows and a job-level `bridge-v*` guard in the inherited
    -- the SQLite `init_command` PRAGMAs moved into
    `common.utils.sqlite_init_command()`, and
    `TUBESYNC_SQLITE_JOURNAL_MODE` (`TRUNCATE` default, `DELETE`, `WAL`)
-   picks the journal mode. Unset, the PRAGMAs match upstream's exactly.
+   picks the journal mode. The default matches upstream when both holds
+   are off. Either the cleanup hold or the worker hold skips both vacuum
+   PRAGMAs in every journal mode, including on health checks.
    `WAL` also sets `synchronous = NORMAL` and skips the per-connection
    `auto_vacuum = INCREMENTAL` and `incremental_vacuum(100)`, which need
    the write lock and would make every new connection wait behind the

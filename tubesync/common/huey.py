@@ -21,7 +21,11 @@ from huey.api import Task, TaskLock
 from huey.exceptions import TaskLockedException
 from huey.storage import SqliteStorage as huey_SqliteStorage
 
-from medianest_bridge.cleanup_hold import cleanup_held, workers_held
+from medianest_bridge.cleanup_hold import (
+    cleanup_held,
+    sqlite_maintenance_held,
+    workers_held,
+)
 from .batched import batched
 from .timestamp import datetime_to_timestamp, timestamp_to_datetime
 from .utils import get_usable_cpu_count
@@ -55,7 +59,9 @@ class SqliteStorage(huey_SqliteStorage):
 
     def _create_connection(self):
         conn = super()._create_connection()
-        conn.execute(f'PRAGMA auto_vacuum = {self.auto_vacuum}')
+        maintenance_held = sqlite_maintenance_held()
+        if not maintenance_held:
+            conn.execute(f'PRAGMA auto_vacuum = {self.auto_vacuum}')
         conn.execute('PRAGMA foreign_keys = ON')
         conn.execute(f'PRAGMA journal_size_limit = {self.journal_size_limit}')
         conn.execute(f'PRAGMA wal_autocheckpoint={self.wal_autocheckpoint}')
@@ -63,7 +69,7 @@ class SqliteStorage(huey_SqliteStorage):
         # instead of FULL or OFF
         conn.execute('pragma synchronous=%s' % (3 if self._fsync else 1))
         # take at most vacuum_pages off the free list
-        if not cleanup_held():
+        if not maintenance_held:
             conn.execute(f'PRAGMA incremental_vacuum({self.vacuum_pages})')
         return conn
 
@@ -75,7 +81,8 @@ class SqliteStorage(huey_SqliteStorage):
         return curs.fetchone() is not None
 
     def initialize_schema(self):
-        if cleanup_held():
+        maintenance_held = sqlite_maintenance_held()
+        if maintenance_held:
             # A management command can load all five queues. Never let a
             # held boot convert an old queue, drop its prior table or index,
             # or issue our normal truncate checkpoint. Provisioned empty
@@ -158,7 +165,7 @@ class SqliteStorage(huey_SqliteStorage):
             if 2 == version and 'result_bool' in table_columns:
                 curs.execute(trigger_kv_updated_at)
 
-        if cleanup_held():
+        if maintenance_held:
             return
         with self.db(close=True) as curs:
             curs.execute('PRAGMA auto_vacuum')

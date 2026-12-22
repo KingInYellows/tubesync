@@ -27,6 +27,13 @@ link. A nonempty marker, extra hard link, symbolic link or unknown transfer
 artifact still blocks the seal. Preserve these inputs and investigate them
 without editing or moving them to pass the check.
 
+Either the cleanup hold or the worker hold suppresses automatic SQLite
+vacuum on Django and Huey connections, queue schema conversion, the explicit
+queue truncate checkpoint and syslog trimming or archiving on start and stop.
+Use the existing journal mode on every start. SQLite can still create WAL and
+shared-memory files, and the log server continues to record new events. Check
+the effective database settings and preserve the entire set of files.
+
 ## Restricted startup and restart
 
 1. Drain writers and stop the old consumers and schedulers. Stop competing
@@ -87,6 +94,17 @@ refuses startup instead of being converted. A hold is application containment.
 Restrict shell access, maintain independently protected copies, disable
 external disposal and verify all queue files, sidecars, results, pending jobs
 and schedules before and after every start.
+
+Before any restricted web start, verify offline that all five expected queue
+databases are already provisioned. Check both the version 2 marker and the
+current tables and columns on isolated copies with the matching sidecars.
+A first open can commit tables before stamping the version. An interrupted
+initialization, a missing queue or an older schema requires operator recovery.
+Django can open queues before serving HTTP, even with only the worker hold.
+Leave the service stopped and keep every file and sidecar. Do not clear
+the hold, stamp a version, initialize over a queue or retry startup to repair
+it. Reconcile the frozen set against the coordinated backup and qualify the
+complete set on isolated copies before an approved recovery.
 
 The readiness YouTube probe retains the legacy default when its setting is
 absent. When supplied only the exact value `true` enables the probe, and the

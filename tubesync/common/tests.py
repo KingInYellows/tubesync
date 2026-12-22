@@ -333,6 +333,16 @@ class SqliteJournalModeTestCase(TestCase):
         self.assertIn(('Requested SQLite journal mode: TRUNCATE',), db['_msgs'])
         self.assertIn(('SQLite lock timeout: 30 s',), db['_msgs'])
 
+    def test_container_skips_sqlite_reclamation_for_either_hold(self):
+        from unittest.mock import patch
+
+        for flag in ('MEDIANEST_CLEANUP_HOLD', 'MEDIANEST_WORKERS_HELD'):
+            with self.subTest(flag=flag), patch.dict(os.environ, {flag: ''}):
+                db = self._container_databases('TRUNCATE')
+                command = db['OPTIONS']['init_command']
+                self.assertNotIn('vacuum', command.lower())
+                self.assertIn('PRAGMA journal_mode = TRUNCATE;', command)
+
     def test_container_settings_timeout_from_env(self):
         db = self._container_databases(None, '45')
         self.assertEqual(db['OPTIONS']['timeout'], 45)
