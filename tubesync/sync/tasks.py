@@ -49,7 +49,8 @@ from common.errors import (
 from common.utils import (  django_queryset_generator as qs_gen,
                             remove_enclosed, seconds_to_timestr, )
 from common.yt_dlp import retry_django_db
-from .choices import Val, IndexSchedule, TaskQueue
+from medianest_bridge.cleanup_hold import plex_scan_held
+from .choices import Val, IndexSchedule, MediaServerType, TaskQueue
 from .models import Source, Media, MediaServer, Metadata
 from .tvshow_nfo import write_tvshow_nfo
 from .utils import get_remote_image, resize_image_to_height, filter_response
@@ -562,6 +563,8 @@ def schedule_media_servers_update():
     # Schedule a task to update media servers
     log.info('Scheduling media server updates')
     for mediaserver in MediaServer.objects.all():
+        if plex_scan_held() and mediaserver.server_type == Val(MediaServerType.PLEX):
+            continue
         rescan_media_server(
             str(mediaserver.pk),
             delay=rescan_media_server.settings.get('delay'),
@@ -1901,7 +1904,9 @@ def rescan_media_server(mediaserver_id):
     except MediaServer.DoesNotExist as e:
         # Task triggered but the media server no longer exists, do nothing
         raise CancelExecution(_('no such server'), retry=False) from e
-    # Request an rescan / update
+    if plex_scan_held() and mediaserver.server_type == Val(MediaServerType.PLEX):
+        raise CancelExecution(_('Plex scans are held'), retry=False)
+    # Request a rescan / update
     log.info(f'Updating media server: {mediaserver}')
     mediaserver.update()
 

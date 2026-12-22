@@ -12,6 +12,8 @@ from django.test import TestCase, TransactionTestCase
 BRIDGE_TOKEN = 'unit-test-bridge-token-do-not-use-in-prod'
 BRIDGE_ENV_VARS = (
     'MEDIANEST_CLEANUP_HOLD',
+    'MEDIANEST_WORKERS_HELD',
+    'MEDIANEST_PLEX_SCAN_HOLD',
     'MEDIANEST_BRIDGE_TOKEN_FILE',
     'MEDIANEST_BRIDGE_READ_ONLY',
     'MEDIANEST_BRIDGE_MAX_BODY_BYTES',

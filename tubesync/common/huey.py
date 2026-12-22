@@ -300,6 +300,10 @@ def h_q_tuple(q, /):
 
 
 def start_consumer(queue_name):
+    from medianest_bridge.cleanup_hold import workers_held
+
+    if workers_held():
+        return
     assert isinstance(queue_name, str), type(queue_name)
     svc_name = queue_name.replace('_', '-')
     svc_dir = Path('/run') / 'service' / svc_name

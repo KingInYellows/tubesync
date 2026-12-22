@@ -9,6 +9,7 @@ from django.forms import ValidationError
 from django.utils.translation import gettext_lazy as _
 
 from common.logger import log
+from medianest_bridge.cleanup_hold import plex_scan_held
 
 
 class MediaServerError(Exception):
@@ -92,12 +93,14 @@ class PlexMediaServer(MediaServer):
              'target="_blank">here</a></p>.')
 
     def make_request(self, uri='/', /, *, headers=None, params=None):
+        if plex_scan_held():
+            raise MediaServerError('Plex requests are held')
         if headers is None:
             headers = dict()
         if params is None:
             params = dict()
         url, kwargs = self.make_request_args(uri=uri, headers=headers, token_param='X-Plex-Token', params=params)
-        log.debug(f'[plex media server] Making HTTP GET request to: {url}')
+        log.debug('[plex media server] Making HTTP GET request')
         if self.object.use_https and not kwargs['verify']:
             # If not validating SSL, given this is likely going to be for an internal
             # or private network, that Plex issues certs *.hash.plex.direct and that
@@ -189,6 +192,8 @@ class PlexMediaServer(MediaServer):
         return True
 
     def update(self):
+        if plex_scan_held():
+            raise MediaServerError('Plex scans are held')
         # For each section / library ID pop off a request to refresh it
         libraries = self.object.options.get('libraries', '')
         for library_id in libraries.split(','):

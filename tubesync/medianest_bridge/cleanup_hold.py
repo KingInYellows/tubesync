@@ -6,3 +6,13 @@ import os
 def cleanup_held():
     """Preserve legacy defaults. Treat any unrecognized setting as a hold."""
     return os.getenv('MEDIANEST_CLEANUP_HOLD', 'false') != 'false'
+
+
+def workers_held():
+    """Keep background consumers, schedulers and external probes stopped."""
+    return os.getenv('MEDIANEST_WORKERS_HELD', 'false') != 'false'
+
+
+def plex_scan_held():
+    """Keep Plex registered while preventing explicit dispatch."""
+    return os.getenv('MEDIANEST_PLEX_SCAN_HOLD', 'false') != 'false'

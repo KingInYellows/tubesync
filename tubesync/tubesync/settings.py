@@ -46,6 +46,7 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
+    'common.middleware.NativeOperationHoldMiddleware',
     'common.middleware.MaterializeDefaultFieldsMiddleware',
     'common.middleware.BasicAuthMiddleware',
 ]

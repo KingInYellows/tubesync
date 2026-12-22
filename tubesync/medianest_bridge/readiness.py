@@ -166,6 +166,8 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
 import requests
 
+from .cleanup_hold import plex_scan_held, workers_held
+
 _SUBPROCESS_TIMEOUT_SECONDS = 2
 _BLOCKING_CALL_TIMEOUT_SECONDS = 2
 _CACHE_TTL_SECONDS = 5
@@ -397,6 +399,12 @@ def check_workers():
         # `if pid` test counted a stopped huey-net-limited as up. 0 and a
         # failed/timed-out call (None) are down too.
         (up if pid is not None and pid > 0 else down).append(label)
+    if workers_held():
+        return _status(
+            'unavailable',
+            detail=f'worker hold active, {len(up)}/{len(targets)} positive PIDs',
+            reason=REASON_WORKER_DOWN,
+        )
     if not down:
         return _status('healthy', detail=f'{len(up)}/{len(targets)} task consumers running')
     if not up:
@@ -442,6 +450,12 @@ def check_queues():
                 'queue wantedup state could not be determined: '
                 f'{", ".join(indeterminate)}'
             ),
+        )
+    if workers_held():
+        return _status(
+            'degraded',
+            detail=f'worker hold active, {len(paused)}/{len(targets)} paused',
+            reason=REASON_QUEUE_PAUSED,
         )
     if not paused:
         return _status('healthy', detail='no queue is administratively paused')
@@ -688,6 +702,8 @@ def _probe_youtube():
 
 
 def check_youtube():
+    if workers_held():
+        return _status('not_configured', detail='probe disabled by worker hold')
     if not _youtube_probe_enabled():
         return _status(
             'not_configured',
@@ -754,10 +770,10 @@ def check_plex():
         return _status('unknown', detail='plex configuration could not be queried')
     if not configured:
         return _status('not_configured', detail='no Plex media server configured')
-    return _status(
-        'unknown',
-        detail='a Plex media server is configured; reachability is not checked',
-    )
+    detail = 'a Plex media server is configured; reachability is not checked'
+    if plex_scan_held():
+        detail += '. Explicit Plex scans are held'
+    return _status('unknown', detail=detail)
 
 
 CHECKS = {

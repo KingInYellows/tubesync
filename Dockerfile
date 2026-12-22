@@ -141,7 +141,7 @@ RUN --mount=type=cache,id=apt-lib-cache-${TARGETARCH},sharing=private,target=/va
 # installs. Publish the merged root filesystem so the image keeps the
 # updates and drops the old copies.
 # PATH and CMD match debian:13-slim, which this stage stands in for.
-# The final ENTRYPOINT ["/init"] resets CMD to empty, just as with debian:13-slim.
+# The final TubeSync ENTRYPOINT resets CMD to empty, just as with debian:13-slim.
 FROM scratch AS tubesync-base
 ARG TARGETARCH
 COPY --from=tubesync-base-root / /
@@ -882,4 +882,4 @@ EXPOSE 4848
 VOLUME ["/config", "/downloads"]
 
 # Entrypoint, start s6 init
-ENTRYPOINT ["/init"]
+ENTRYPOINT ["/usr/local/bin/tubesync-init"]
