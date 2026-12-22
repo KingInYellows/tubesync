@@ -10,6 +10,7 @@ from django.db.models import Q
 
 from sync.models import Media
 
+from . import adopted_files
 from .migration_bridge import fingerprint, require
 from .migration_catalog import _jobs, jobs_clear
 from .migration_storage import journal, load
@@ -64,6 +65,7 @@ class Bindings:
         files[stem + '.nfo'] = dict.fromkeys(
             ('dev', 'ino', 'size', 'mtime_ns', 'sha256')
         )
+        adopted_files.tracks(destination, files)
         self.removal_manifest(
             SimpleNamespace(
                 relative_path=destination,
@@ -75,6 +77,7 @@ class Bindings:
         )
 
     def check_manifest(self, owner, expected_paths):
+        require(adopted_files.verified_policy(owner))
         files = self.removal_manifest(owner)
         require(set(files) == expected_paths)
         # The pinned removal service also requires a single link and a
@@ -153,6 +156,10 @@ class Bindings:
                 and owner['creator_id'] == self.item['creatorId']
                 and not owner['claim_token']
                 and not owner['lease_until']
+                and not owner['reason']
+                and 'placing' not in owner['manifest']
+                and 'retainedCaptions' not in owner['manifest']
+                and all(track.get('state') != 'pending' for track in owner['sidecars'])
             )
         for link in links:
             require(
@@ -192,6 +199,7 @@ class Bindings:
             episode=bool(slots),
             show=bool(shows),
             owner=str(owners[0]['id']) if owners else None,
+            revision=owners[0]['revision'] if owners else None,
             links=[str(link['media_uuid']) for link in links],
             paths=[
                 dict(
@@ -218,7 +226,7 @@ class Bindings:
                 for name, stamp in owner.manifest['files'].items():
                     require(manifest['files'][name] == stamp)
             else:
-                owner = self.owner.create(
+                owner = self.owner.model(
                     id=uuid5(NAMESPACE_URL, scope),
                     dataset=self.dataset,
                     upload_id=self.item['uploadId'],
@@ -228,7 +236,12 @@ class Bindings:
                     creator_id=slot.show.channel_id,
                     size_bytes=manifest['files'][slot.relative_path]['size'],
                     manifest=manifest,
+                    sidecars=adopted_files.tracks(
+                        slot.relative_path, manifest['files']
+                    ),
                 )
+                owner.manifest['adoption'] = adopted_files.origin(scope, owner)
+                owner.save(force_insert=True)
             self.check_manifest(owner, set(manifest['files']))
             for row in self.item['occurrences']:
                 if row['mediaId'] not in before['links']:
@@ -238,6 +251,10 @@ class Bindings:
                         upload=owner,
                         generation=owner.generation,
                     )
+            if before['owner'] and len(before['links']) != len(self.ids):
+                from .ownership import save_upload
+
+                save_upload(owner)
             self.media.update(media_file='', downloaded=False)
             journal(after_path, self.snapshot())
             fault('before-owner')
@@ -255,6 +272,8 @@ class Bindings:
             self.links.exclude(media_uuid__in=before['links']).delete()
             if not before['owner']:
                 self.owner.delete()
+            else:
+                self.owner.update(revision=before['revision'])
             for row in before['paths']:
                 self.media.filter(pk=row['id']).update(
                     media_file=row['path'], downloaded=row['downloaded']
@@ -270,3 +289,27 @@ class Bindings:
             fault('before-unbind')
             guard()
         fault('after-unbind')
+
+    def evidence(self, owner):
+        """Only transmit the public occurrence state, without local paths or grants."""
+        from .shared_reads import _state
+
+        require(adopted_files.verified_policy(owner))
+        rows = list(self.media.order_by('pk'))
+        require(len(rows) == len(self.ids))
+        binding = SimpleNamespace(upload=owner, references=len(rows))
+        occurrences = []
+        for media in rows:
+            state = _state(
+                media,
+                'new' if media.pk == owner.trigger_media_uuid else 'reused',
+                binding=binding,
+                path=owner.relative_path,
+                size=owner.size_bytes,
+            )
+            state['revision'] = str(owner.revision)
+            occurrences.append(dict(sourceId=str(media.source_id), singleCopy=state))
+        return dict(
+            provenance='historical' if adopted_files.historical(owner) else 'managed',
+            occurrences=occurrences,
+        )
