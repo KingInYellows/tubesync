@@ -1,0 +1,37 @@
+tubesync/medianest_bridge/pause.py
+  s_7639bfcdaf0b12::t_7cc608724628d0 51,125,158,169,219
+tubesync/medianest_bridge/publication.py
+  s_7639bfcdaf0b12::t_7cc608724628d0 7,15,94-101,105-126,129,132-137,165,172-175
+tubesync/medianest_bridge/legacy_inventory.py
+  s_7639bfcdaf0b12::t_7cc608724628d0 29,262,268,275
+tubesync/sync/youtube.py
+  s_7639bfcdaf0b12::t_7cc608724628d0 18,22,262-266,288-293,298-301,319,487-497,499-507
+  s_7639bfcdaf0b12::t_aa7e2920009f0c 15,23
+tubesync/medianest_bridge/acquisition.py
+  s_7639bfcdaf0b12::t_7cc608724628d0 22,152-155,207,446,588
+tubesync/medianest_bridge/source_options.py
+  s_7639bfcdaf0b12::t_7cc608724628d0 35,82,94
+tubesync/medianest_bridge/retention.py
+  s_7639bfcdaf0b12::t_7cc608724628d0 1-60,66,68,72,77,81
+  s_7639bfcdaf0b12::t_5e190d480df382 61-65,67,69-71,73-76,78-80,82-84
+docs/medianest-holds.md
+  s_7639bfcdaf0b12::t_3fb5a7531e3632 85-106
+tubesync/medianest_bridge/tests/test_retained_material.py
+  s_7639bfcdaf0b12::t_63ca309c26f49b 1-186
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "728257639e5357ed7ee8e6330f881dbf58c8d9cc",
+  "prompts": {},
+  "sessions": {
+    "s_7639bfcdaf0b12": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b4f-da38-78b3-a590-4022a688f774",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
