@@ -162,6 +162,13 @@ Only the local operator exposes `supervisedMigration=true`. Ordinary
 - Undo needs an explicit separate `direction: "undo"` grant. A later approved
   recovery rehearsal and fresh external stop may bind the exact original
   manifest after the forward deadline. They cannot extend forward authority.
+  MediaNest must prove the same restore point, components and versions. The
+  proof digest includes the rehearsal dates and can change for reversal.
+  TubeSync pins the original digest on prepare, checks it on forward work
+  and records each new grant separately. If prepare never arrived, undo
+  inspection revalidates the unchanged tree and catalog against the archived
+  export and returns its digest and the fresh stop. An absent preparation
+  confers no permission to lock or undo an item.
   Keep the same plan, host, target, ordered items, stores, sealed controls
   and queue generations. Lock prepared items in reverse order, undo and
   verify each, then reconcile the controller and Plex before finishing.

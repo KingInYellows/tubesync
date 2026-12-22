@@ -20,7 +20,7 @@ from .migration_bridge import (
     validate_prior,
 )
 from .migration_effect_io import EffectIO
-from .migration_export import private_file
+from .migration_export import SHA256, private_file
 from .migration_operations import _mount
 from .migration_runtime import identity
 from .migration_storage import journal, load, private, private_directory
@@ -390,6 +390,8 @@ def _validate_items(session):
 
 
 def dispatch(session):
+    from .migration_inspect import inspect, refreshed_runtime
+
     _validate_items(session)
     grant, request = session.grant, session.request
     action = request['action']
@@ -400,6 +402,7 @@ def dispatch(session):
         planHash=plan,
         manifestDigest=grant['export']['sha256'],
         items=fingerprint(grant['items']),
+        forwardRecoveryHash=grant['recoveryHash'],
     )
     initial = not os.path.lexists(plan_path)
     if initial:
@@ -416,16 +419,27 @@ def dispatch(session):
                     ).fetchone()
                 )
         if action == 'inspect':
+            inventory = session.evidence
+            if session.reverse:
+                # A lost prepare request can leave no plan or stores at all.
+                # The full catalog and generations matched the original above.
+                inventory = inventory | dict(runtime=refreshed_runtime(session))
             return dict(
                 version=1,
                 target=grant['target'],
                 features=SUPERVISED,
-                inventory=session.evidence,
+                inventory=inventory,
             )
         if action == 'status':
             return dict(prepared=False, pending=False)
         journal(plan_path, pin)
     private_file(plan_path)
+    if session.reverse:
+        # MediaNest verifies the same recovery binding for a fresh rehearsal.
+        # Retain the original proof and record the new grant independently.
+        original = load(plan_path)['forwardRecoveryHash']
+        require(SHA256.fullmatch(original))
+        pin['forwardRecoveryHash'] = original
     require(claims is not None and load(plan_path) == pin)
     reversal = session.state / ('reverse-' + plan)
     if os.path.lexists(reversal):
@@ -464,8 +478,6 @@ def dispatch(session):
     if action == 'status':
         return service.status(plan, request['uploadId'])
     if action == 'inspect':
-        from .migration_inspect import inspect
-
         return dict(
             version=1,
             target=grant['target'],

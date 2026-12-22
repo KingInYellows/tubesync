@@ -122,6 +122,14 @@ def _controls(catalog, uploads):
     )
 
 
+def refreshed_runtime(session):
+    return session.runtime | dict(
+        capacity=capacity(session.runtime),
+        fenceDigest=session.grant['fence']['sha256'],
+        basisDigest=session.grant['export']['sha256'],
+    )
+
+
 def inspect(session, service):
     """Never infer completion from an intent or turn a missing file into absence."""
     before = session.evidence
@@ -142,12 +150,9 @@ def inspect(session, service):
         _observe(session, service.adapter.io, changed[name], name, files[name])
         for name in sorted(files)
     ]
-    runtime = session.runtime | dict(
+    runtime = refreshed_runtime(session) | dict(
         catalogDigest=digest(current),
         directoryDigest=directories,
-        capacity=capacity(session.runtime),
-        fenceDigest=session.grant['fence']['sha256'],
-        basisDigest=session.grant['export']['sha256'],
     )
     require(runtime['catalogDigest'] == digest(_catalog(session.runtime, [])))
     # Reconcile only the covered paths. Already verified control rows retain

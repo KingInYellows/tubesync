@@ -23,6 +23,7 @@ from ..migration_bridge import fingerprint, original
 from ..migration_effect_io import EffectIO
 from ..migration_effects import Adapter
 from ..migration_export import _save, load_export
+from ..migration_storage import load
 from ..migration_walk import InventoryHold
 from ..models import ManagedUpload
 from .test_migration_inventory import CREATOR, isolate_queues
@@ -355,6 +356,73 @@ class SupervisedTests(ObservationFixture, TransactionTestCase):
             for action in ('lockUndo', 'undo', 'verifyUndo', 'finishUndo'):
                 self.step(action)
         self.assertTrue(self.movie.exists())
+
+    def renew_undo(self, later, proof):
+        interval = dict(startsAtMs=later - 1, expiresAtMs=later + 600000)
+        fence = json.loads(self.fence.read_bytes()) | interval
+        path, sha = self.document(fence | dict(observationDigest=proof))
+        self.grant.update(
+            direction='undo',
+            fence=dict(path=str(path), sha256=sha),
+            recoveryHash=proof,
+            **interval,
+        )
+        return sha
+
+    def test_missing_prepare_can_reverse_inspect_without_opening_stores(self):
+        self.assertEqual(self.step('inspect')['inventory'], self.inventory)
+        later = self.grant['expiresAtMs'] + 1000
+        with patch('time.time_ns', return_value=later * 1000000):
+            sha = self.renew_undo(later, '5' * 64)
+            inventory = self.step('inspect')['inventory']
+            self.assertEqual(inventory['runtime']['fenceDigest'], sha)
+            self.assertEqual(inventory['runtime']['basisDigest'], self.manifest)
+            self.assertEqual(inventory['runtime']['startsAtMs'], later - 1)
+            self.assertEqual(inventory['files'], self.inventory['files'])
+            self.assertEqual(self.step('status'), dict(prepared=False, pending=False))
+            with self.assertRaises(ValueError):
+                self.step('lockUndo')
+            self.assertFalse(any(self.state.iterdir()))
+            self.assertFalse((self.config / custody.CONTROL).exists())
+            self.movie.write_bytes(b'changed-before-undo')
+            with self.assertRaises(ValueError):
+                self.step('inspect')
+
+    def test_undo_rehearsal_rotates_proof_for_the_same_campaign_and_lease(self):
+        self.step('prepare')
+        with self.assertRaises(ValueError):
+            self.step('stage', grant=self.grant | dict(recoveryHash='2' * 64))
+        self.step('stage')
+        self.step('adopt')
+        self.grant.update(direction='undo', recoveryHash='3' * 64)
+        locked = self.step('lockUndo')
+        later = self.grant['expiresAtMs'] + 1000
+        with (
+            patch('time.time_ns', return_value=later * 1000000),
+            patch('time.time', return_value=later / 1000),
+        ):
+            sha = self.renew_undo(later, '4' * 64)
+            current = self.step('inspect')['inventory']
+            self.assertEqual(current['runtime']['fenceDigest'], sha)
+            self.assertEqual(current['runtime']['basisDigest'], self.manifest)
+            with self.assertRaises(ValueError):
+                self.step(
+                    'inspect',
+                    grant=self.grant | dict(target=self.target | dict(epoch='other')),
+                )
+            self.assertEqual(self.step('lockUndo'), locked)
+            for action in ('undo', 'verifyUndo', 'finishUndo'):
+                self.step(action)
+            self.assertEqual(self.step('inspect')['inventory']['managed'], [])
+        grants = [load(path) for path in self.state.glob('grant-*')]
+        self.assertEqual(
+            {row['recoveryHash'] for row in grants}, {'c' * 64, '3' * 64, '4' * 64}
+        )
+        self.assertEqual(
+            {row['pin']['forwardRecoveryHash'] for row in grants}, {'c' * 64}
+        )
+        for path, (inode, body) in self.originals.items():
+            self.assertEqual((path.stat().st_ino, path.read_bytes()), (inode, body))
 
     def test_interrupted_custody_copy_has_separate_non_serving_evidence(self):
         self.step('prepare')
