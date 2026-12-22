@@ -1,0 +1,19 @@
+tubesync/medianest_bridge/tests/test_migration_adoption.py
+  s_6f27e1bf03b166::t_0297ae9c13738f 16-17,219-222
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9bac94cb97c74431236a83d8c3768c133f30ef7f",
+  "prompts": {},
+  "sessions": {
+    "s_6f27e1bf03b166": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29a6d-ac18-7e63-863b-521ad2ef4337",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
