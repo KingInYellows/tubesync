@@ -1,0 +1,40 @@
+tubesync/medianest_bridge/README.md
+  s_7639bfcdaf0b12::t_58493ab33bb838 222-224
+tubesync/medianest_bridge/tests/test_cleanup_holds.py
+  s_7639bfcdaf0b12::t_58493ab33bb838 34-37,39-40,51,57-59,82,290,296-298
+  s_7639bfcdaf0b12::t_fa84d3cdfd6f21 71
+  s_7639bfcdaf0b12::t_6f99e933b53f2c 15,19,38,41-50,52-56,60-65,74-81,83-84,91-96,284-285,295,305-309
+  s_7639bfcdaf0b12::t_7b593f7d49090f 67-69
+  s_7639bfcdaf0b12::t_a7aa5c680d6eb7 66,70,72-73,85-90
+tubesync/common/tests.py
+  s_7639bfcdaf0b12::t_fa84d3cdfd6f21 336-345
+config/root/etc/s6-overlay/s6-rc.d/hat-syslog-server/finish
+  s_7639bfcdaf0b12::t_58493ab33bb838 7
+tubesync/common/huey.py
+  s_7639bfcdaf0b12::t_58493ab33bb838 62-64,72,84-85,168
+  s_7639bfcdaf0b12::t_fa84d3cdfd6f21 24-28
+tubesync/common/utils.py
+  s_7639bfcdaf0b12::t_58493ab33bb838 17,264-266
+config/root/etc/s6-overlay/s6-rc.d/hat-syslog-server/run
+  s_7639bfcdaf0b12::t_58493ab33bb838 65
+docs/medianest-holds.md
+  s_7639bfcdaf0b12::t_58493ab33bb838 30-36
+tubesync/medianest_bridge/cleanup_hold.py
+  s_7639bfcdaf0b12::t_58493ab33bb838 16-20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f0adc34bb8437ef54ee25abb5889f02ef2ea9fdf",
+  "prompts": {},
+  "sessions": {
+    "s_7639bfcdaf0b12": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b4f-da38-78b3-a590-4022a688f774",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
