@@ -13,6 +13,8 @@ from django.apps import apps
 from django.db import transaction
 from django.test import TestCase, SimpleTestCase
 
+from huey import MemoryHuey
+
 from sync.choices import YouTube_SourceType
 from sync.models import Media, Source
 
@@ -214,7 +216,10 @@ class AdoptionTests(TestCase):
             write_subtitles=True,
             sub_langs='fr',
         )
-        build_inventory(drained=True)
+        with patch(
+            'medianest_bridge.legacy_inventory.get_queue', return_value=MemoryHuey()
+        ):
+            build_inventory(drained=True)
         self.prepare()
         self.step('stage')
         receipt = self.step('adopt')
