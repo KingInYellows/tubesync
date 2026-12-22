@@ -238,6 +238,9 @@ def stores(session, pin, barrier_type):
     private_file(registry)
     private_file(replica)
     record = load(registry)
+    # Earlier preview stores have no initialization proof. Only the image
+    # that activated one can reconcile it. Never infer or add that proof.
+    require(isinstance(record, dict) and 'bootstrap' in record)
     digest = record['bootstrap']
     intent = read(state / INTENT, digest, maximum=65536)
     first = intent['plan']

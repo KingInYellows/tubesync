@@ -5,6 +5,22 @@ continuously supervised maintenance interval. It has no URL or scheduled
 entry point. The existing disposable adapter still requires its private
 `.synthetic` marker. An ordinary read-only export grants no write authority.
 
+## Preserve the writer that activated the store
+
+Before changing images, pin the exact TubeSync and controller images, their
+configuration, and the original registry and ledger. A pre-release store
+whose `identity.json` lacks `bootstrap` requires its matching preview writer.
+This command refuses that format, and the earlier writer cannot read an
+activated bootstrap store. There is no in-place conversion.
+
+Keep the matching pair available until all receipt, reconciliation and
+reversal obligations are settled. If an older campaign is still active,
+hold the upgrade. Under separate recovery authority, use that campaign's
+compatible pair and original mounts to inspect and settle it. Preserve all
+evidence and protection. Do not edit a registry, run bootstrap recovery on
+an activated store, substitute a fresh store or switch to a legacy writer.
+If the matching pair is unavailable, keep writers stopped.
+
 ## Prepare the stop and independent evidence
 
 1. Preserve the release, controller state, databases, queues and all source

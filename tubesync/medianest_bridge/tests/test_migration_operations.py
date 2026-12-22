@@ -25,7 +25,7 @@ from ..migration_bridge import fingerprint, original
 from ..migration_effect_io import EffectIO
 from ..migration_effects import Adapter
 from ..migration_export import _save, load_export
-from ..migration_storage import load
+from ..migration_storage import journal, load
 from ..migration_walk import InventoryHold
 from ..models import ManagedUpload
 from .test_migration_inventory import CREATOR, isolate_queues
@@ -348,6 +348,27 @@ class SupervisedTests(ObservationFixture, TransactionTestCase):
         self.assertTrue(any(self.config.glob(bootstrap.PENDING + '*')))
         with self.assertRaises(ValueError):
             self.step('prepare')
+
+    def test_pre_bootstrap_registry_requires_its_own_writer(self):
+        self.step('prepare')
+        identities = [
+            self.state / 'identity.json',
+            self.config / custody.CONTROL / 'identity.json',
+        ]
+        for index, path in enumerate(identities):
+            previous = load(path)
+            previous.pop('control')
+            previous.pop('bootstrap')
+            path.rename(self.base / f'retained-identity-{index}')
+            journal(path, previous)
+        paths = [*identities, self.state / 'migration.sqlite3']
+        before = [(path.stat().st_ino, path.read_bytes()) for path in paths]
+        for action in ('inspect', 'status', 'prepare'):
+            with self.assertRaisesRegex(ValueError, 'migration hold'):
+                self.step(action)
+        self.assertEqual(
+            before, [(path.stat().st_ino, path.read_bytes()) for path in paths]
+        )
 
     def test_activated_bootstrap_cannot_recreate_its_missing_first_plan(self):
         self.stop_bootstrap('migration.sqlite3')
