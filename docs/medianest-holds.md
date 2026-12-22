@@ -19,6 +19,14 @@ Keep the existing single-copy policy appropriate to the dataset. The holds
 do not authorize activation or removal. Keep the cleanup hold through rollback
 and recovery. Never run an older writer against a protected dataset.
 
+Held startup leaves the download cache and its marker untouched. Include
+the entire cache in the inventory and backup. When the configured yt-dlp
+temporary directory is exactly `DOWNLOAD_ROOT/cache`, the protection command
+recognizes an existing `cache/.ignore` only as an empty regular file with one
+link. A nonempty marker, extra hard link, symbolic link or unknown transfer
+artifact still blocks the seal. Preserve these inputs and investigate them
+without editing or moving them to pass the check.
+
 ## Restricted startup and restart
 
 1. Drain writers and stop the old consumers and schedulers. Stop competing

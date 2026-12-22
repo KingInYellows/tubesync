@@ -31,6 +31,38 @@ NO_RESET = {
 }
 
 
+class DownloadCacheStartupTest(SimpleTestCase):
+    def test_unheld_import_prepares_the_legacy_cache(self):
+        with TemporaryDirectory() as tmp:
+            cache = Path(tmp) / 'cache'
+            with (
+                self.settings(YOUTUBE_DL_TEMPDIR=cache, YOUTUBE_DEFAULTS={}),
+                env_override(MEDIANEST_CLEANUP_HOLD='false', MEDIANEST_WORKERS_HELD='false'),
+            ):
+                runpy.run_path(str(APP / 'sync/youtube.py'), run_name='sync._legacy')
+            self.assertEqual((cache / '.ignore').read_bytes(), b'')
+
+    def test_held_import_never_creates_or_touches_scratch(self):
+        for flag in ('MEDIANEST_CLEANUP_HOLD', 'MEDIANEST_WORKERS_HELD'):
+            with self.subTest(flag=flag), TemporaryDirectory() as tmp:
+                cache = Path(tmp) / 'cache'
+                marker = cache / '.ignore'
+                with (
+                    self.settings(YOUTUBE_DL_TEMPDIR=cache, YOUTUBE_DEFAULTS={}),
+                    env_override(**{flag: 'true'}),
+                ):
+                    runpy.run_path(str(APP / 'sync/youtube.py'), run_name='sync._held')
+                    self.assertFalse(cache.exists())
+                    cache.mkdir()
+                    target = Path(tmp) / 'original'
+                    target.write_bytes(b'preserve this input')
+                    marker.symlink_to(target)
+                    before = target.stat()
+                    runpy.run_path(str(APP / 'sync/youtube.py'), run_name='sync._held')
+                    self.assertEqual(before.st_ctime_ns, target.stat().st_ctime_ns)
+                    self.assertEqual(target.read_bytes(), b'preserve this input')
+
+
 class StartupTest(SimpleTestCase):
     def setUp(self):
         temp = TemporaryDirectory()

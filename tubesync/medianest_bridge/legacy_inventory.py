@@ -226,7 +226,14 @@ def _index(db, root):
         else:
             db.execute('INSERT INTO media VALUES (?, ?, ?)', (path, key, size))
 
+    # The container's legacy yt-dlp setup leaves an empty cache/.ignore.
+    # Keep inspecting the entire directory, including interrupted transfers.
+    cache = root / 'cache'
+    temp = getattr(settings, 'YOUTUBE_DL_TEMPDIR', None)
+    configured_cache = bool(temp) and Path(temp) == cache
     for directory, dirs, files in root.walk(on_error=_raise):
+        if directory == cache and '.ignore' in dirs:
+            raise InventoryHold('LEGACY_INVENTORY_INCOMPLETE')
         if directory == root and '.medianest-staging' in dirs:
             # Reserved for fenced managed transfers only. Legacy writers
             # must be drained before introducing this private directory.
@@ -236,8 +243,17 @@ def _index(db, root):
         }
         for name in files:
             path = directory / name
-            if not stat.S_ISREG(path.lstat().st_mode):
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
                 raise InventoryHold('LEGACY_INVENTORY_INCOMPLETE')
+            if (
+                configured_cache
+                and directory == cache
+                and name == '.ignore'
+                and info.st_size == 0
+                and info.st_nlink == 1
+            ):
+                continue
             ext = path.suffix.lower()
             if ext in VIDEO:
                 _record(db, root, path)

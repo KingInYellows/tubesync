@@ -38,8 +38,11 @@ _youtubedl_tempdir = getattr(settings, 'YOUTUBE_DL_TEMPDIR', None)
 if _youtubedl_tempdir:
     _youtubedl_tempdir = str(_youtubedl_tempdir)
     _youtubedl_tempdir_path = Path(_youtubedl_tempdir)
-    mkdir_p(_youtubedl_tempdir_path)
-    (_youtubedl_tempdir_path / '.ignore').touch(exist_ok=True)
+    # Even a read-only management command imports this module. Leave old
+    # scratch and any existing marker (including links) untouched on hold.
+    if not cleanup_held() and not workers_held():
+        mkdir_p(_youtubedl_tempdir_path)
+        (_youtubedl_tempdir_path / '.ignore').touch(exist_ok=True)
     _paths = _defaults.get('paths', {})
     _paths.update({ 'temp': _youtubedl_tempdir, })
     _defaults['paths'] = _paths

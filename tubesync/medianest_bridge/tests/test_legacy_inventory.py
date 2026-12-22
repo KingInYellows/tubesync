@@ -185,6 +185,52 @@ class LegacyInventoryTests(TestCase):
             path.unlink()
             build_inventory(drained=True)
 
+    def test_only_the_configured_empty_download_cache_marker_is_metadata(self):
+        cache = self.root / 'cache'
+        cache.mkdir()
+        marker = cache / '.ignore'
+        marker.touch()
+        self.legacy()
+        before = snapshot(self.root)
+        with self.settings(YOUTUBE_DL_TEMPDIR=str(cache)):
+            build_inventory(drained=True)
+            self.assertTrue(inventory_ready())
+            self.assertEqual(check_legacy(upload_id=OLD).outcome, 'legacy')
+            self.assertEqual(before, snapshot(self.root))
+            # A legitimate marker never exempts its siblings.
+            (cache / 'transfer.part').write_bytes(b'still downloading')
+            with self.assertRaises(InventoryHold):
+                build_inventory(drained=True)
+            self.assertFalse(inventory_ready())
+
+    def test_cache_marker_must_not_hide_inputs_or_links(self):
+        for kind in ('wrong-root', 'misconfigured', 'nonempty', 'link', 'alias', 'directory'):
+            with self.subTest(kind=kind), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / 'video').mkdir()
+                cache = root / 'cache'
+                cache.mkdir()
+                marker = (root if kind == 'wrong-root' else cache) / '.ignore'
+                original = self.base / ('input-' + kind)
+                original.touch()
+                if kind == 'nonempty':
+                    marker.write_bytes(b'unclassified')
+                elif kind == 'link':
+                    marker.symlink_to(original)
+                elif kind == 'alias':
+                    marker.hardlink_to(original)
+                elif kind == 'directory':
+                    marker.mkdir()
+                else:
+                    marker.touch()
+                before = original.stat()
+                configured = None if kind == 'misconfigured' else cache
+                with self.settings(DOWNLOAD_ROOT=root, YOUTUBE_DL_TEMPDIR=configured):
+                    with self.assertRaises(InventoryHold):
+                        build_inventory(drained=True)
+                    self.assertFalse(inventory_ready())
+                self.assertEqual(before.st_ctime_ns, original.stat().st_ctime_ns)
+
     def test_missing_mount_replaced_mount_and_bad_index(self):
         self.assertEqual(check_legacy(upload_id=OLD).outcome, 'held')
         build_inventory(drained=True)
