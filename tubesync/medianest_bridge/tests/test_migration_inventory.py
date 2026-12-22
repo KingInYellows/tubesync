@@ -467,3 +467,10 @@ class MigrationInventoryTests(TestCase):
             'owner-unverified',
             next(f for f in after['files'] if f['kind'] == 'video')['holds'],
         )
+        owner.objects.filter(pk=row.pk).update(claim_token=None)
+        self.file(f'.medianest-staging/{row.pk}/{row.generation}/caption-0.vtt')
+        interrupted = self.scan(checkpoint=self.home / 'third.db')
+        self.assertIn(
+            'caption-pending',
+            next(f for f in interrupted['files'] if f['kind'] == 'video')['holds'],
+        )

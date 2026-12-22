@@ -57,6 +57,7 @@ def sidecar_stems(path, kind):
 def _sidecars(files):
     by_stem = defaultdict(list)
     source_art = set()
+    unsupported = set()
     videos = []
     for item in files:
         path = Path(item['relativePath'])
@@ -64,6 +65,11 @@ def _sidecars(files):
             videos.append(item)
             continue
         item['videoPaths'] = []
+        if item['kind'] in ('unknown', 'partial'):
+            candidate = path
+            while candidate.suffix:
+                candidate = candidate.with_suffix('')
+                unsupported.add(candidate)
         if _source_art(path, item['kind']):
             stem = str(path.with_suffix('')).casefold()
             source_art.update((stem, stem.removesuffix('-poster')))
@@ -74,6 +80,8 @@ def _sidecars(files):
         if str(Path(name).with_suffix('')).casefold() in source_art:
             video['holds'].append('source-artwork-conflict')
         siblings = by_stem[Path(name).with_suffix('')]
+        if Path(name).with_suffix('') in unsupported:
+            video['holds'].append('unrecognized-sidecar')
         video['sidecars'] = [s['relativePath'] for s in siblings]
         for sibling in siblings:
             sibling['videoPaths'].append(name)
@@ -157,6 +165,7 @@ def _identify(video, media, owners, episodes, files):
         if (
             owner['state'] != 'complete'
             or owner['claimed']
+            or owner.get('unsettledCaptions')
             or not episodes
             or owner['proof'] != stamp
             or owner['sizeBytes'] != video['sizeBytes']
@@ -170,6 +179,18 @@ def _identify(video, media, owners, episodes, files):
 
 def reconcile(result):
     files = {row['relativePath']: row for row in result['files']}
+    staged = {
+        str(path.parent)
+        for name in files
+        if name.startswith('.medianest-staging/')
+        and (path := Path(name)).match('caption-*.vtt')
+    }
+    unsettled = {
+        owner['uploadId']
+        for owner in result['managed']
+        if owner.get('unsettledCaptions')
+        or (f'.medianest-staging/{owner["ownerId"]}/{owner["generation"]}' in staged)
+    }
     media = _index(result['media'], 'relativePath')
     owners = _index(result['managed'], 'relativePath')
     episodes = _index(result['episodes'], 'relativePath')
@@ -204,6 +225,8 @@ def reconcile(result):
     for video in videos:
         name = video['relativePath']
         _identify(video, media[name], owners[name], episodes[name], files)
+        if not unsettled.isdisjoint(video['candidateIds']):
+            video['holds'].append('caption-pending')
         if jobs is None or not pending_uploads.isdisjoint(video['candidateIds']):
             video['holds'].append('job-pending')
         if (
