@@ -37,6 +37,11 @@ limit before creating it), per-source choices (`includeShorts`,
 with `subtitleLanguages` and `sponsorBlockCategories` in `Source.settings`
 (`mediaOptions` capability). See "Endpoints."
 
+**Contract 1.11.0** adds explicit historical file provenance. See the
+[bridge 1.12.0 upgrade notes](docs/release-notes-bridge-v1.12.0.md)
+for the new registration archive, maintenance holds, supervised commands
+and recovery requirements.
+
 **Contract 1.10.0** adds source occurrence filtering, [shared reads](docs/shared-reads.md),
 household policy and generation-bound removal. See the [bridge 1.11.0
 upgrade notes](docs/release-notes-bridge-v1.11.0.md) before deployment.

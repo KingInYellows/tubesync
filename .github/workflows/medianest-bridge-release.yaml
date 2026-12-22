@@ -87,6 +87,8 @@ jobs:
       channel-tag: ${{ steps.tag.outputs.channel-tag }}
       publish: ${{ steps.tag.outputs.publish }}
       upstream-sha: ${{ steps.upstream-sha.outputs.sha }}
+      source-revision: ${{ steps.source.outputs.revision }}
+      bridge-version: ${{ steps.source.outputs.version }}
       lowercase-github-repository_owner: ${{ steps.owner.outputs.lowercase }}
       ffmpeg-date: ${{ steps.ffmpeg.outputs.date }}
       ffmpeg-version: ${{ steps.ffmpeg.outputs.version }}
@@ -96,6 +98,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref }}
+
+      - name: Pin the checked-out fork revision and bridge version
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision="$(git rev-parse --verify HEAD)"
+          version="$(sed -nE "s/^BRIDGE_VERSION = '([0-9]+[.][0-9]+[.][0-9]+)'$/\1/p" tubesync/medianest_bridge/config.py)"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ && "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          printf 'revision=%s\nversion=%s\n' "$revision" "$version" >> "$GITHUB_OUTPUT"
 
       - name: Resolve image tag
         id: tag
@@ -221,7 +233,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.ref }}
+          # Reuse the exact tree that supplied the version and upstream pin.
+          ref: ${{ needs.info.outputs.source-revision }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
@@ -308,6 +321,10 @@ jobs:
           tags: |
             ${{ needs.info.outputs.REGISTRY }}/${{ needs.info.outputs.lowercase-github-repository_owner }}/${{ needs.info.outputs.IMAGE_NAME }}:${{ needs.info.outputs.tag }}
             ${{ needs.info.outputs.channel-tag && format('{0}/{1}/{2}:{3}', needs.info.outputs.REGISTRY, needs.info.outputs.lowercase-github-repository_owner, needs.info.outputs.IMAGE_NAME, needs.info.outputs.channel-tag) || '' }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.info.outputs.source-revision }}
+            org.opencontainers.image.version=${{ needs.info.outputs.bridge-version }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           build-args: |
             IMAGE_NAME=${{ needs.info.outputs.IMAGE_NAME }}
             FFMPEG_DATE=${{ needs.info.outputs.ffmpeg-date }}
