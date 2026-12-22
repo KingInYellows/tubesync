@@ -148,9 +148,19 @@ class OperationHoldTest(BridgeTestCase):
                 launch.assert_not_called()
 
     def test_held_healthcheck_makes_one_local_request_only(self):
+        for host, port in (('127.0.0.1', '8080'), ('127.0.0.5', '8901')):
+            with self.subTest(host=host, port=port):
+                self._check_held_bind(host, port)
+
+    def _check_held_bind(self, host, port):
         with (
             patch.dict(
-                os.environ, {'MEDIANEST_WORKERS_HELD': 'true', 'LISTEN_PORT': '8080'}
+                os.environ,
+                {
+                    'MEDIANEST_WORKERS_HELD': 'true',
+                    'LISTEN_HOST': host,
+                    'LISTEN_PORT': port,
+                },
             ),
             patch('requests.get') as get,
             patch('threading.Thread') as thread,
@@ -161,7 +171,7 @@ class OperationHoldTest(BridgeTestCase):
                 runpy.run_path(str(APP / 'healthcheck.py'), run_name='__main__')
             self.assertEqual(result.exception.code, 0)
             get.assert_called_once()
-            self.assertEqual(get.call_args.args[0], 'http://127.0.0.1:8080/healthcheck')
+            self.assertEqual(get.call_args.args[0], f'http://{host}:{port}/healthcheck')
             thread.assert_not_called()
             popen.assert_not_called()
 
