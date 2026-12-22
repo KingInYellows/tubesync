@@ -5,7 +5,6 @@ import fcntl
 import json
 import os
 from datetime import timedelta
-from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -278,6 +277,26 @@ def _next_track(owner, media):
     )
 
 
+def _discard_caption(owner, staged):
+    """Drop a withdrawn private track, and only then its durable marker.
+
+    Runs after the discard is committed. Any failure leaves the marker, so
+    that deletion stays refused and the next recovery tries again.
+    """
+    staged.unlink(missing_ok=True)
+    publication.sync_directory(staged.parent)
+    with locked_upload(owner.upload_id) as current:
+        pending = current.manifest.get('placing')
+        if (
+            current.pk == owner.pk
+            and current.generation == owner.generation
+            and pending
+            and pending.get('discard')
+        ):
+            del current.manifest['placing']
+            save_upload(current, manifest=current.manifest)
+
+
 def _settle_caption(current, stage, media):
     """Finish one interrupted placement from its stored proof, never a guess.
 
@@ -301,22 +320,24 @@ def _settle_caption(current, stage, media):
     # Before the link only the staged name exists. After it both share one
     # inode, until the staged name is dropped. Allow no other link.
     names = [path for path in (staged, final) if os.path.lexists(path)]
-    if not names or any(
+    # Our own committed discard is the one explanation for finding neither.
+    if not (names or pending.get('discard')) or any(
         publication.proof(path) != stamp or path.stat().st_nlink != len(names)
         for path in names
     ):
         raise OwnershipHold('CAPTION_UNCONFIRMED')
-    if final in names or (lang, auto) in captions.requested(media):
+    if final in names or (names and (lang, auto) in captions.requested(media)):
         publication.place(staged, key, stamp)
         current.manifest['files'][key] = stamp
         track['state'] = 'ready'
+        publication.sync_directory(stage)
+        del current.manifest['placing']
     else:
-        # The last requester withdrew or paused before publication. Drop the
-        # private copy only once the marker is gone, so that a failed commit
-        # can still be reconciled. The track stays pending for a later resume.
-        transaction.on_commit(partial(staged.unlink, missing_ok=True), robust=True)
-    publication.sync_directory(stage)
-    del current.manifest['placing']
+        # The last requester withdrew or paused before publication. Commit
+        # the decision before touching the only copy. The track stays pending
+        # for a later resume.
+        pending['discard'] = True
+        transaction.on_commit(lambda: _discard_caption(current, staged))
     save_upload(current, sidecars=current.sidecars, manifest=current.manifest)
 
 

@@ -301,6 +301,7 @@ def _recover_busy(target):
         IndexError,
         AttributeError,
         DatabaseError,
+        ManagedUpload.DoesNotExist,
     ) as error:
         # A live worker or an unproven file. Deletion stays refused.
         log.warning(

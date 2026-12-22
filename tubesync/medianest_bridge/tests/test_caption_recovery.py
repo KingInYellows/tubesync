@@ -2,6 +2,7 @@
 
 import fcntl
 import os
+from pathlib import Path
 from unittest.mock import patch
 
 from sync.choices import IndexSchedule, Val
@@ -207,6 +208,57 @@ class CaptionRecoveryTests(AcquisitionCase):
         self.assertEqual(self.owner().manifest, before)
         self.resume_job()
         self.assert_settled(ready=False)
+
+    def fail_unlink(self):
+        unlink = Path.unlink
+
+        def fail(path, *args, **kwargs):
+            if path == self.staged:
+                raise PermissionError('read-only staging')
+            return unlink(path, *args, **kwargs)
+
+        return patch.object(Path, 'unlink', fail)
+
+    def test_failed_discard_keeps_deletion_refused_and_retries(self):
+        self.interrupt(linked=False)
+        with self.fail_unlink():
+            with self.assertRaises(PermissionError):
+                self.resume_job()
+            for key in ('first', 'second'):
+                self.assertEqual(self.remove(key)['reason'], 'MEDIA_BUSY')
+        self.assertTrue(self.staged.exists())
+        self.assertTrue(self.owner().manifest['placing']['discard'])
+        self.assertEqual(self.remove('third')['reason'], 'MEDIA_BUSY')
+        self.assert_settled(ready=False)
+        self.assert_deletable()
+
+    def test_crash_after_the_discard_before_the_marker_is_cleared(self):
+        self.interrupt(linked=False)
+        with (
+            patch.object(publication, 'sync_directory', side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            self.resume_job()
+        self.assertFalse(self.staged.exists())
+        self.assertIn('placing', self.owner().manifest)
+        self.assertEqual(self.remove('first')['reason'], 'MEDIA_BUSY')
+        self.assert_settled(ready=False)
+        self.assert_deletable()
+
+    def test_resume_can_still_publish_a_track_that_failed_to_discard(self):
+        self.interrupt(linked=False)
+        with self.fail_unlink(), self.assertRaises(PermissionError):
+            self.resume_job()
+        self.pause(False)
+        self.resume_job()
+        self.assert_settled(ready=True)
+
+    def test_removed_row_keeps_the_recorded_refusal(self):
+        self.interrupt(linked=False)
+        with patch.object(
+            acquisition, 'locked_upload', side_effect=ManagedUpload.DoesNotExist
+        ):
+            self.assertEqual(self.remove('first')['reason'], 'MEDIA_BUSY')
 
     def edit_in_place(self, path):
         """Same inode, size and mtime. Only the content hash can tell."""

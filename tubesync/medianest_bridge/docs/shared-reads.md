@@ -60,5 +60,10 @@ private and library names with the stored size, times, inode and hash.
 | Only the private file matches, no eligible source | Dropped. The track stays pending for a later resume |
 | Anything else, including neither file or an extra link | Nothing changes and deletion stays refused |
 
+A drop is recorded before the private file is deleted, and the record is cleared
+only after the delete succeeds. If the delete fails or the process stops in
+between, deletion stays refused and the next caller finishes the drop. Finding
+neither file is accepted only when a drop was recorded.
+
 The refused request keeps its recorded answer on every replay. After a
 successful recovery, deletion needs a new request with a new idempotency key.
