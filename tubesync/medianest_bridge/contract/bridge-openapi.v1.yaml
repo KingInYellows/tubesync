@@ -1,3 +1,6 @@
+# MED-1068 contract 1.11.0 vendored from KingInYellows/medianest
+# 2921c376d96822cb7c894e997b52f0b0dc190d42 with byte-identical examples.
+#
 # MED-1049 contract 1.10.0 vendored from KingInYellows/medianest
 # feat/med1049-contract. The versioned examples are copied byte for byte.
 #
@@ -108,7 +111,7 @@
 openapi: 3.1.0
 info:
   title: MediaNest TubeSync Bridge API
-  version: "1.10.0"
+  version: "1.11.0"
   summary: >-
     Slice-1 minimal server-to-server bridge exposed by the medianest_bridge
     Django app inside the KingInYellows/tubesync fork. Consumed only by the
@@ -156,6 +159,12 @@ info:
     includeAutoSubtitles and sponsorBlock on create and on PATCH, reported
     with subtitleLanguages and sponsorBlockCategories in Source.settings
     (Capabilities.mediaOptions).
+    Contract 1.11.0 (MED-1068) adds explicit provenance for adopted files.
+    Upgrade all readers before any historical adoption. A protected row
+    awaiting migration still uses singleCopyKind historical. An adopted row
+    uses singleCopyKind managed and a verified owner, without inventing a
+    SponsorBlock choice. The single-copy flags do not authorize migration.
+
     Contract 1.10.0 (MED-1049) adds singleCopy and singleCopyWrites.
     Existing source indexing and direct adds attach idempotently by occurrence
     and exact upload ID. Retry joins or recovers the same generation subject to
@@ -2657,6 +2666,30 @@ components:
         upload, path and member access. No bridge state grants playback.
       required: [occurrenceId, uploadId, fileId, generation, revision, creatorId, relativePath, sizeBytes, referenceCount, outcome, complete, reason, policyVersion, sponsorBlock, sidecars]
       allOf:
+        - if:
+            required: [provenance]
+          then:
+            properties:
+              complete: { const: true }
+              fileId: { type: string }
+              creatorId: { type: string }
+              reason: { type: "null" }
+              outcome: { enum: [new, reused, retained] }
+              policyVersion: { type: "null" }
+              sponsorBlock: { type: "null" }
+              sidecars:
+                items:
+                  properties:
+                    state: { not: { const: pending } }
+            if:
+              properties:
+                outcome: { const: retained }
+            then:
+              properties:
+                referenceCount: { const: 0 }
+            else:
+              properties:
+                referenceCount: { type: integer, minimum: 1 }
         - oneOf:
             - properties:
                 fileId: { type: string }
@@ -2703,7 +2736,11 @@ components:
             then:
               properties:
                 creatorId: { type: string }
-                policyVersion: { type: integer }
+              if:
+                not: { required: [provenance] }
+              then:
+                properties:
+                  policyVersion: { type: integer }
           else:
             properties:
               relativePath: { type: "null" }
@@ -2745,6 +2782,12 @@ components:
           type: [string, "null"]
           pattern: '^[A-Z][A-Z0-9_]{0,63}$'
           examples: [INVENTORY_INCOMPLETE, MOUNT_MISSING, LEGACY_IN_FLIGHT, CREATOR_CONFLICT, FILE_MISSING, TRANSFER_FAILED]
+        provenance:
+          const: historical
+          description: >-
+            Only for an intact historical file adopted into managed ownership.
+            The original timeline and sidecars are preserved. There is no
+            attested acquisition policy or safe basis for automatic recutting.
         policyVersion: { type: [integer, "null"], minimum: 1, maximum: 9007199254740991 }
         sponsorBlock: { type: [boolean, "null"] }
         sidecars:
