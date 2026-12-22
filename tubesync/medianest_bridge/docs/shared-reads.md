@@ -40,3 +40,70 @@ precedence over waiting occurrences.
 Run `python manage.py test medianest_bridge.tests.test_shared_reads`
 against a disposable database. These are authenticated bridge tests with
 synthetic storage and a local memory queue.
+
+## Interrupted subtitle placement (MED-1092)
+
+A worker records a subtitle file's proof before linking it into the library.
+If it stops before the link, or after the link but before the final commit,
+that record stays behind and file deletion answers `MEDIA_BUSY`.
+
+The queued subtitle job and a deletion request refused with `MEDIA_BUSY`
+can both settle that record. Recovery works with every source paused. It
+never contacts the provider or makes a source eligible. Both callers check
+the generation, take the worker's file lock and the upload lock, and compare
+the private and library names with the stored size, times, inode and hash.
+
+| Found on disk | Result |
+| --- | --- |
+| Library file matches | Recorded as ready |
+| Only the private file matches, an eligible source still wants it | Linked, then recorded as ready |
+| Only the private file matches, no requester, cleanup held | Kept in private staging with its proof, pending reuse |
+| Only the private file matches, no requester, ordinary operation | Dropped unless already retained. The track stays pending |
+| Unexplained absence, changed bytes, malformed marker or extra link | Nothing changes and deletion stays refused |
+
+The refused request keeps its recorded answer on replay. A new deletion
+decision requires a new idempotency key. A fresh request still checks all
+current holds, memberships and file proofs.
+
+### Cleanup hold
+
+Set `MEDIANEST_CLEANUP_HOLD=true` on the bridge and every worker before
+starting them. Unset and the exact value `false` preserve ordinary behavior.
+Any other value enables the hold. Apply the same setting after a restart or
+recreation. Drain old processes first. A new setting cannot interrupt an
+operation in a process that started without it.
+
+With the hold enabled, a new shared file deletion is refused. Replaying a
+pending deletion leaves it pending. A request to detach and retain the file
+still works. Unpublished captions stay under the generation's private
+`.medianest-staging` directory. Exclude it from all scanners and cleanup,
+preserve it with the owner database and include it in backup and recovery.
+Keep writers that do not understand retained captions away from this dataset.
+
+The owner's private manifest records each retained proof by track index.
+A later request for that language rechecks the file and uses those same
+bytes without another provider request. Unrequested tracks stay private
+and do not prevent work on other languages. Neither removing the flag nor
+a crash while resuming allows the worker to drop a retained private track.
+While any retained proof remains, a request to delete the last copy returns
+`MEDIA_BUSY`, even after a restart without the flag. A new request key
+cannot release the proof. Without a requester for that language the wait
+is indefinite. Detaching with `deleteFiles=false` still retains the owner
+and the private file. Never clear the proof to make a deletion succeed.
+
+An interruption before a proof commits can also leave private bytes.
+This blocks file deletion and can stop the caption job at that language,
+including later tracks in the same job. Preserve the entire generation
+and investigate before retrying. A replayed refusal can settle an
+interruption only while its original occurrence is still attached to that
+generation. It always returns the recorded refusal.
+
+In ordinary operation, a discard is recorded before the private file is
+deleted. The callback rechecks the owner revision, marker, requesters and
+file identity. It clears the record only after deletion succeeds. If the
+process stops in between, the next caller can finish the discard. Finding
+neither name is accepted only for a recorded discard outside the hold.
+
+This setting covers shared file removal and interrupted subtitle placement
+here. Verify the controls on older removal paths, native jobs and external
+cleanup separately.

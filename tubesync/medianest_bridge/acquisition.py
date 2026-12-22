@@ -17,6 +17,7 @@ from sync.choices import TaskQueue, Val, YouTube_SourceType
 from sync.creator_episode import EpisodeHold, reserve_episode
 
 from . import captions, policy, publication
+from .cleanup_hold import cleanup_held
 from .legacy_inventory import check_legacy, inventory_ready
 from .models import ManagedUpload
 from .ownership import (
@@ -41,11 +42,9 @@ def _active():
         raise OwnershipHold('WRITER_PAUSED')
 
 
-def _require_claim(owner, token):
-    if owner.claim_token != token:
-        raise OwnershipHold('STALE_WORKER')
-    _active()
-    media = [
+def _requesters(owner):
+    """Eligible memberships whose own metadata agrees with the stored identity."""
+    return [
         item
         for item in eligible_media(owner)
         if item.loaded_metadata.get('channel_id') == owner.creator_id
@@ -55,6 +54,13 @@ def _require_claim(owner, token):
             or item.source.key == owner.creator_id
         )
     ]
+
+
+def _require_claim(owner, token):
+    if owner.claim_token != token:
+        raise OwnershipHold('STALE_WORKER')
+    _active()
+    media = _requesters(owner)
     if not media:
         raise OwnershipHold('NO_ELIGIBLE_SOURCE')
     return media
@@ -272,33 +278,151 @@ def _next_track(owner, media):
     )
 
 
+def _caption_names(staged, final, pending):
+    """Check both paths. Only a committed discard explains two absent names."""
+    names = []
+    for path in (staged, final):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        if path.is_symlink() or path.resolve() != path:
+            raise OwnershipHold('CAPTION_UNCONFIRMED')
+        names.append(path)
+    if not names and pending.get('discard') is not True:
+        raise OwnershipHold('CAPTION_UNCONFIRMED')
+    # Before the link only the staged name exists. After it both share one
+    # inode, until the staged name is dropped. Allow no other link.
+    if any(
+        publication.proof(path) != pending['proof']
+        or path.stat().st_nlink != len(names)
+        for path in names
+    ):
+        raise OwnershipHold('CAPTION_UNCONFIRMED')
+    return names
+
+
+def _discard_caption(owner, staged, final):
+    """Recheck the committed intent before discarding an unwanted track."""
+    with locked_upload(owner.upload_id) as current:
+        pending = current.manifest.get('placing')
+        if (
+            cleanup_held()
+            or current.revision != owner.revision
+            or not _still_complete(current, owner)
+            or pending != owner.manifest['placing']
+        ):
+            return
+        _active()
+        names = _caption_names(staged, final, pending)
+        if final in names:
+            raise OwnershipHold('CAPTION_UNCONFIRMED')
+        track = current.sidecars[pending['index']]
+        if names and (track['language'], track['automatic']) in captions.requested(
+            _requesters(current)
+        ):
+            return
+        staged.unlink(missing_ok=True)
+        publication.sync_directory(staged.parent)
+        del current.manifest['placing']
+        save_upload(current, manifest=current.manifest)
+
+
+def _settle_caption(current, stage, media):
+    """Finish one interrupted placement from its stored proof, never a guess.
+
+    Call under the upload lock while holding this generation's worker.lock.
+    A track already linked into the library keeps its recorded identity. One
+    that never got there is published only for a source that still wants it.
+    Anything the proof cannot explain raises, so the marker keeps deletion
+    refused.
+    """
+    if 'placing' not in current.manifest:
+        return
+    pending = current.manifest['placing']
+    if not isinstance(pending, dict):
+        raise OwnershipHold('CAPTION_UNCONFIRMED')
+    index = pending.get('index')
+    stamp = pending.get('proof')
+    if (
+        type(index) is not int
+        or not 0 <= index < len(current.sidecars)
+        or not isinstance(stamp, dict)
+        or set(stamp) != {'dev', 'ino', 'size', 'mtime_ns', 'sha256'}
+    ):
+        raise OwnershipHold('CAPTION_UNCONFIRMED')
+    track = current.sidecars[index]
+    lang, auto = track['language'], track['automatic']
+    key = str(
+        Path(current.relative_path).with_suffix(f'.{"auto." if auto else ""}{lang}.vtt')
+    )
+    staged = stage / f'caption-{index}.vtt'
+    final = publication.local(key)
+    names = _caption_names(staged, final, pending)
+    if final in names or (names and (lang, auto) in captions.requested(media)):
+        publication.place(staged, key, stamp)
+        current.manifest['files'][key] = stamp
+        track['state'] = 'ready'
+        publication.sync_directory(stage)
+        del current.manifest['placing']
+    elif cleanup_held() or pending.get('retained') is True:
+        # No move, no disposal. The generation's private stage stays outside
+        # library scans. Keep its proof until a requester can use these bytes.
+        if not names:
+            raise OwnershipHold('CAPTION_UNCONFIRMED')
+        retained = current.manifest.setdefault('retainedCaptions', {})
+        if str(index) in retained:
+            raise OwnershipHold('CAPTION_UNCONFIRMED')
+        retained[str(index)] = stamp
+        del current.manifest['placing']
+    else:
+        # Commit before touching the only copy. A failed discard leaves the
+        # marker in place, even if the failure is after the unlink.
+        pending['discard'] = True
+        transaction.on_commit(lambda: _discard_caption(current, staged, final))
+    save_upload(current, sidecars=current.sidecars, manifest=current.manifest)
+
+
+def _resume_retained(current, stage, index):
+    """Commit the proof as a pending placement before linking retained bytes."""
+    if 'placing' in current.manifest:
+        raise OwnershipHold('CAPTION_UNCONFIRMED')
+    retained = current.manifest.get('retainedCaptions', {})
+    if str(index) not in retained:
+        try:
+            (stage / f'caption-{index}.vtt').lstat()
+        except FileNotFoundError:
+            return False
+        # Refuse to fetch a replacement for unrecorded private bytes.
+        raise OwnershipHold('CAPTION_UNCONFIRMED')
+    current.manifest['placing'] = {
+        'index': index,
+        'proof': retained.pop(str(index)),
+        'retained': True,
+    }
+    if not retained:
+        del current.manifest['retainedCaptions']
+    save_upload(current, manifest=current.manifest)
+    return True
+
+
 def _publish_caption(owner, stage):
     """Replay the exact inode across a crash after link or before commit."""
     with locked_upload(owner.upload_id) as current:
         media = _require_claim(current, owner.claim_token)
-        pending = current.manifest.get('placing')
-        if not pending:
-            return
-        track = current.sidecars[pending['index']]
-        lang, auto = track['language'], track['automatic']
-        key = str(
-            Path(current.relative_path).with_suffix(
-                f'.{"auto." if auto else ""}{lang}.vtt'
-            )
-        )
-        stamp = pending['proof']
-        staged = stage / f'caption-{pending["index"]}.vtt'
-        final = publication.local(key)
-        if (lang, auto) in captions.requested(media) or final.exists():
-            publication.place(staged, key, stamp)
-            current.manifest['files'][key] = stamp
-            track['state'] = 'ready'
-        elif publication.matches(staged, stamp):
-            # The last requester withdrew before publication.
-            staged.unlink()
-        publication.sync_directory(stage)
-        del current.manifest['placing']
-        save_upload(current, sidecars=current.sidecars, manifest=current.manifest)
+        _settle_caption(current, stage, media)
+
+
+def _recover(owner, stage, media):
+    """Settle abandoned local caption work. Never contacts the provider.
+
+    The caller holds the upload lock and this generation's worker.lock, which
+    rules out a live worker. As in _claim, any claim still stored is stale.
+    """
+    _active()
+    _settle_caption(owner, stage, media)
+    if owner.claim_token or owner.lease_until:
+        save_upload(owner, claim_token=None, lease_until=None)
 
 
 def _captions(owner, stage):
@@ -309,7 +433,12 @@ def _captions(owner, stage):
             track = _next_track(current, media)
             if not track:
                 return
+            index = current.sidecars.index(track)
+            reuse = _resume_retained(current, stage, index)
             cuts = current.manifest.get('cuts')
+        if reuse:
+            _publish_caption(owner, stage)
+            continue
         with TemporaryDirectory(dir=stage) as tmp:
             try:
                 content = captions.fetch_track(media[0].url, track, tmp, cuts)
@@ -328,10 +457,10 @@ def _captions(owner, stage):
             # Write into the private staging area and commit the proof
             # BEFORE linking. Never truncate a potentially published inode.
             path = stage / f'caption-{index}.vtt'
-            temp = stage / str(uuid4())
-            with temp.open('xb') as handle:
+            # A crash before the database commit can leave an unproven
+            # file at this name. Never overwrite it on retry.
+            with path.open('xb') as handle:
                 handle.write(content)
-            os.replace(temp, path)
             current.manifest['placing'] = {
                 'index': index,
                 'proof': publication.proof(path),
@@ -345,14 +474,52 @@ def _captions(owner, stage):
         _queue_captions(current)
 
 
-def continue_captions(file_id, generation):
-    """A delayed job can never claim a new video or generation."""
-    from sync.tasks import wait_for_errors
-
+def _complete_row(file_id, generation):
     row = ManagedUpload.objects.filter(
         pk=file_id, generation=generation, state='complete', dataset='default'
     ).first()
     if not row or not policy.writable() or not inventory_ready():
+        return None
+    return row
+
+
+def _still_complete(owner, row):
+    return (
+        owner.pk == row.pk
+        and owner.generation == row.generation
+        and owner.state == 'complete'
+        and publication.matches(
+            publication.local(owner.relative_path),
+            owner.manifest['files'][owner.relative_path],
+        )
+    )
+
+
+def recover_captions(file_id, generation, *, check_binding):
+    """Settle interrupted caption work without resuming any source.
+
+    Raises, changing nothing, while a worker is alive or an identity is
+    uncertain.
+    """
+    row = _complete_row(file_id, generation)
+    if not row or not (row.claim_token or row.lease_until or 'placing' in row.manifest):
+        return
+    stage = publication.local(f'.medianest-staging/{row.pk}/{generation}')
+    with (stage / 'worker.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with locked_upload(row.upload_id) as owner:
+            # A refused request may be replayed after its source detached.
+            # Require that same binding under the generation and upload locks.
+            if _still_complete(owner, row) and check_binding(owner):
+                _recover(owner, stage, _requesters(owner))
+
+
+def continue_captions(file_id, generation):
+    """A delayed job can never claim a new video or generation."""
+    from sync.tasks import wait_for_errors
+
+    row = _complete_row(file_id, generation)
+    if not row:
         return
     wait_for_errors(
         row,
@@ -364,21 +531,14 @@ def continue_captions(file_id, generation):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         token = uuid4()
         with locked_upload(row.upload_id) as owner:
-            if (
-                owner.pk != row.pk
-                or owner.generation != generation
-                or owner.state != 'complete'
-                or not publication.matches(
-                    publication.local(owner.relative_path),
-                    owner.manifest['files'][owner.relative_path],
-                )
-            ):
+            if not _still_complete(owner, row):
+                return
+            media = _requesters(owner)
+            if not media:
+                _recover(owner, stage, media)
                 return
             # As in _claim, the generation lock permits immediate takeover.
             # Rotate the token before replaying any pending caption placement.
-            media = eligible_media(owner)
-            if not media:
-                return
             save_upload(
                 owner,
                 claim_token=token,

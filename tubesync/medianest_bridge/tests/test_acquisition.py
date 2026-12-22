@@ -39,7 +39,7 @@ def item(key=UPLOAD, **kwargs):
     return media
 
 
-class AcquisitionTests(BridgeTransactionTestCase):
+class AcquisitionCase(BridgeTransactionTestCase):
     def setUp(self):
         super().setUp()
         self.root = Path(self.enterContext(TemporaryDirectory()))
@@ -75,6 +75,8 @@ class AcquisitionTests(BridgeTransactionTestCase):
     def final(self):
         return list((self.downloads / 'video').rglob('*.mkv'))
 
+
+class AcquisitionTests(AcquisitionCase):
     def test_three_memberships_and_distinct_case(self):
         for media in [item(), item(direct=True), item()]:
             self.assertEqual(acquisition.acquire(media), 'COMPLETE')
