@@ -62,7 +62,8 @@ changes. Jellyfin dispatch is independent. A configured Plex server still
 reports `unknown` reachability. Only zero actual Plex registrations reports
 `not_configured`. The hold neither changes registration records nor empties
 queued tasks. If a release needs zero registrations, keep it blocked until
-reversible isolation is separately performed and verified. Check all running,
+[reversible isolation](medianest-plex-registration.md) is separately performed
+and verified. Check all running,
 pending and scheduled scan work before any transition. The switch cannot
 stop Plex's own scheduled, automatic or external scans.
 

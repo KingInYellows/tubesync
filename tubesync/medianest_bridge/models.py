@@ -107,3 +107,36 @@ class SharedVideoAdd(models.Model):
     upload_id = ExactIdField(max_length=11)
     media_uuid = models.UUIDField()
     scheduled = models.BooleanField(default=False)
+
+
+class PlexRegistrationArchive(models.Model):
+    """Private database custody. Never register in admin or serialize to the bridge."""
+
+    operation_id = models.UUIDField(primary_key=True, editable=False)
+    server_id = models.PositiveIntegerField(editable=False)
+    fingerprint = models.CharField(max_length=64, editable=False)
+    registration = models.JSONField(editable=False)
+    isolated_at = models.DateTimeField(auto_now_add=True)
+    # Portable uniqueness, including MySQL. Only the open archive has slot 1.
+    active_slot = models.PositiveSmallIntegerField(
+        unique=True, null=True, default=1, editable=False
+    )
+    restore_id = models.UUIDField(unique=True, null=True, editable=False)
+    restored_at = models.DateTimeField(null=True, editable=False)
+
+    class Meta:
+        constraints = (
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        active_slot=1, active_slot__isnull=False,
+                        restore_id__isnull=True, restored_at__isnull=True,
+                    )
+                    | models.Q(
+                        active_slot__isnull=True,
+                        restore_id__isnull=False, restored_at__isnull=False,
+                    )
+                ),
+                name='plex_archive_state',
+            ),
+        )
