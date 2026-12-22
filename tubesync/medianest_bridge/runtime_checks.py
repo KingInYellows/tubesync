@@ -1,5 +1,7 @@
 """Read-only preconditions for supervised operations."""
 
+import os
+
 from django.core.management.base import CommandError
 from django.db.models import F, Q
 from django_huey import get_queue
@@ -12,12 +14,18 @@ from . import readiness
 def check_stopped():
     """Require externally drained writers plus observable worker and scan checks."""
     if readiness._s6_root_present():
-        targets = readiness._worker_targets()
-        if any(label.startswith('django-tasks-default#') for label, _ in targets):
-            targets.append(
-                ('django-tasks-default', '/run/service/django-tasks-default')
-            )
-        for _, path in targets:
+        # Check the static bundle AND every dynamic instance. The status
+        # endpoint tolerates an unreadable directory, a write cannot.
+        paths = [f'/run/service/{name}' for name in readiness.WORKER_SERVICE_NAMES]
+        root = readiness.DJANGO_TASKS_DEFAULT_INSTANCES_DIR
+        try:
+            instances = os.listdir(root)
+        except FileNotFoundError:
+            instances = []
+        except OSError:
+            raise CommandError('Cannot inspect consumer instances.') from None
+        paths.extend(os.path.join(root, entry) for entry in instances)
+        for path in paths:
             pid = readiness._s6_path_pid(path)
             if (
                 pid is None

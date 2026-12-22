@@ -142,6 +142,35 @@ class SupervisedAcquisitionTest(AcquisitionCase):
         self.transfer.assert_not_called()
         self.assertFalse(ManagedUpload.objects.exists())
 
+    def test_unreadable_dynamic_workers_cannot_pass_the_drain_check(self):
+        with (
+            patch.object(command.readiness, '_s6_root_present', return_value=True),
+            patch.object(command.readiness, '_s6_path_pid', return_value=-1),
+            patch.object(command.readiness, '_s6_path_wanted_up', return_value=False),
+            patch('os.listdir', side_effect=PermissionError),
+            self.assertRaisesMessage(CommandError, 'inspect consumer'),
+        ):
+            command.check_stopped()
+
+    def test_stopped_consumer_bundle_does_not_hide_dynamic_workers(self):
+        root = command.readiness.DJANGO_TASKS_DEFAULT_INSTANCES_DIR
+        for active in (f'{root}/3', '/run/service/django-tasks-default'):
+            with (
+                self.subTest(active=active),
+                patch.object(command.readiness, '_s6_root_present', return_value=True),
+                patch.object(
+                    command.readiness,
+                    '_s6_path_pid',
+                    side_effect=lambda path, pid_path=active: (
+                        42 if path == pid_path else -1
+                    ),
+                ),
+                patch.object(command.readiness, '_s6_path_wanted_up', return_value=False),
+                patch('os.listdir', return_value=['3']),
+                self.assertRaisesMessage(CommandError, 'active'),
+            ):
+                command.check_stopped()
+
     def test_approval_checked_after_pacing_and_before_each_request(self):
         def invalidate(*args, **kwargs):
             MediaServer.objects.create(
