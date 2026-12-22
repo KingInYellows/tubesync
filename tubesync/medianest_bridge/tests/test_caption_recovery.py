@@ -1,5 +1,6 @@
 """MED-1092: settle an interrupted caption placement without a live requester."""
 
+import errno
 import fcntl
 import os
 from pathlib import Path
@@ -398,6 +399,28 @@ class CaptionRecoveryTests(AcquisitionCase):
         self.assertEqual(self.staged.read_bytes(), BODY)
         self.assertFalse(self.track.exists())
         self.assert_untouched()
+
+    def test_failed_caption_write_leaves_nothing_and_can_run_again(self):
+        self.media = item(write_subtitles=True, sub_langs='en', auto_subtitles=False)
+        opened = Path.open
+
+        def full(path, mode='r', *args, **kwargs):
+            handle = opened(path, mode, *args, **kwargs)
+            if mode == 'xb' and path.parent.parent.parent.name == '.medianest-staging':
+                handle.close()
+                raise OSError(errno.ENOSPC, 'disk full')
+            return handle
+
+        with patch.object(Path, 'open', full), self.assertRaises(OSError):
+            acquisition.acquire(self.media)
+        stage = self.downloads / self.owner().staging_path
+        self.assertFalse((stage / 'caption-0.vtt').exists())
+        self.resume_job()
+        self.assertEqual(self.owner().sidecars[0]['state'], 'ready')
+        track = self.final()[0].with_suffix('.en.vtt')
+        self.assertEqual(track.read_bytes(), BODY)
+        self.assertEqual(track.stat().st_nlink, 1)
+        self.assertEqual(len(self.transfers), 1)
 
     def test_hold_covers_a_previously_committed_discard(self):
         self.interrupt(linked=False)

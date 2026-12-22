@@ -458,9 +458,15 @@ def _captions(owner, stage):
             # BEFORE linking. Never truncate a potentially published inode.
             path = stage / f'caption-{index}.vtt'
             # A crash before the database commit can leave an unproven
-            # file at this name. Never overwrite it on retry.
-            with path.open('xb') as handle:
-                handle.write(content)
+            # file at this name. Never overwrite it on retry. Link only a
+            # complete file, so that a failed write can simply run again.
+            temp = stage / str(uuid4())
+            try:
+                with temp.open('xb') as handle:
+                    handle.write(content)
+                os.link(temp, path)
+            finally:
+                temp.unlink(missing_ok=True)
             current.manifest['placing'] = {
                 'index': index,
                 'proof': publication.proof(path),
