@@ -1,0 +1,72 @@
+tubesync/medianest_bridge/migration_export.py
+  s_7639bfcdaf0b12::t_740f6876efc80e 122-126,146-147,167-168
+tubesync/medianest_bridge/migration_observation.py
+  s_7639bfcdaf0b12::t_740f6876efc80e 137,164-168
+  s_7639bfcdaf0b12::t_93384f7a4c7a0f 17,41,284-286,331-350
+tubesync/medianest_bridge/migration_runtime.py
+  s_7639bfcdaf0b12::t_740f6876efc80e 271
+tubesync/medianest_bridge/migration_bridge.py
+  s_7639bfcdaf0b12::t_740f6876efc80e 276,278-280
+  s_7639bfcdaf0b12::t_38346c5f447a8c 265-275,307
+tubesync/medianest_bridge/migration_operations.py
+  s_7639bfcdaf0b12::t_6c2f5b28685337 14,349-353
+  s_7639bfcdaf0b12::t_38346c5f447a8c 7-12,100
+  s_7639bfcdaf0b12::t_998b7ff1a5bbfb 35-38,146-287
+  s_7639bfcdaf0b12::t_f94a7f886e9439 1-6,13,15-34,39-99,101-145,288-348,354-359
+tubesync/medianest_bridge/migration_walk.py
+  s_7639bfcdaf0b12::t_061d24d03ebf03 387-389
+tubesync/medianest_bridge/migration_barrier.py
+  s_7639bfcdaf0b12::t_6c2f5b28685337 196-198,209-213
+tubesync/medianest_bridge/migration_effects.py
+  s_7639bfcdaf0b12::t_fc1ac9fdaf07d8 112-114,413-417
+  s_7639bfcdaf0b12::t_eb0897854f1e90 15,105-111,115-124,198,208,215-217,256,259,268-269,271-277,283,326-327,359-363,404-406,408-412,430-432,475-477
+  s_7639bfcdaf0b12::t_93384f7a4c7a0f 59,156-160,165
+  s_7639bfcdaf0b12::t_6c2f5b28685337 308-318,345
+  s_7639bfcdaf0b12::t_b545c889d9e224 17,288-299,478-494
+  s_7639bfcdaf0b12::t_c3e5cb9a38cbe5 1-14,16,18-36,38-45,47-49,51-58,60-104,125-155,161-164,166-189,191-192,194-197,199-201,203-207,209-214,218-247,249-255,257-258,260-267,270,278-282,284-287,300-307,319-325,328-344,346-358,364-403,407,418-422,424-429,433-440,442-472,474
+  s_7639bfcdaf0b12::t_790528ea3f9a60 37,46,50,190,193,202,248,423,441,473
+docs/medianest-migration-operations.md
+  s_7639bfcdaf0b12::t_461f43b7757dab 1-172
+tubesync/medianest_bridge/migration_effect_io.py
+  s_7639bfcdaf0b12::t_b545c889d9e224 43-44,54-56,107-111
+  s_7639bfcdaf0b12::t_3880fd23bf7115 1-42,45-53,57-106,112-120
+tubesync/medianest_bridge/migration_custody.py
+  s_7639bfcdaf0b12::t_061d24d03ebf03 1-90,92-101,113-124,130-146
+  s_7639bfcdaf0b12::t_93384f7a4c7a0f 91,125-129
+  s_7639bfcdaf0b12::t_b545c889d9e224 102-112
+tubesync/medianest_bridge/tests/test_migration_observation.py
+  s_7639bfcdaf0b12::t_998b7ff1a5bbfb 41,130-131
+tubesync/medianest_bridge/migration_adoption.py
+  s_7639bfcdaf0b12::t_740f6876efc80e 159
+tubesync/medianest_bridge/tests/test_migration_operations.py
+  s_7639bfcdaf0b12::t_eb0897854f1e90 165-166,200-201
+  s_7639bfcdaf0b12::t_998b7ff1a5bbfb 1-36,38-164,167-187,192-199,202-319,326,328-334
+  s_7639bfcdaf0b12::t_6c2f5b28685337 37,188-191,465-478
+  s_7639bfcdaf0b12::t_215046cd36ae27 320-325,327
+  s_7639bfcdaf0b12::t_fc1ac9fdaf07d8 335-362,368-371,373-464
+  s_7639bfcdaf0b12::t_93384f7a4c7a0f 363-367,372
+tubesync/medianest_bridge/migration_storage.py
+  s_7639bfcdaf0b12::t_3880fd23bf7115 1,4,17-18,59-62,116-117
+  s_7639bfcdaf0b12::t_38346c5f447a8c 13,136
+  s_7639bfcdaf0b12::t_eb0897854f1e90 148-155
+tubesync/medianest_bridge/legacy_inventory.py
+  s_7639bfcdaf0b12::t_061d24d03ebf03 28,86-89,239-243,259-264,283-284
+tubesync/medianest_bridge/migration_inspect.py
+  s_7639bfcdaf0b12::t_ea16be9238afd7 1-165
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9f94b7aa530b583be2692b46d36b830a14c8c486",
+  "prompts": {},
+  "sessions": {
+    "s_7639bfcdaf0b12": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b4f-da38-78b3-a590-4022a688f774",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
