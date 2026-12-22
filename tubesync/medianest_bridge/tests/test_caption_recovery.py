@@ -1,10 +1,11 @@
 """MED-1092: settle an interrupted caption placement without a live requester."""
 
+import ctypes
 import errno
 import fcntl
 import os
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.db import transaction
 
@@ -458,6 +459,30 @@ class CaptionRecoveryTests(AcquisitionCase):
                 publication.stage_caption(path, BODY)
             self.assertEqual(temp.read_bytes(), b'other')
             self.assertFalse(path.exists())
+
+    def test_filesystem_without_rename_flags_links_without_replacement(self):
+        def refuse(*args):
+            ctypes.set_errno(errno.EINVAL)
+            return -1
+
+        path = self.root / 'caption-0.vtt'
+        library = Mock(renameat2=refuse)
+        for held in ('false', 'true'):
+            with (
+                patch.dict(os.environ, MEDIANEST_CLEANUP_HOLD=held),
+                patch.object(publication.ctypes, 'CDLL', return_value=library),
+            ):
+                stamp = publication.stage_caption(path, BODY)
+                self.assertTrue(publication.matches(path, stamp))
+                self.assertEqual(path.stat().st_nlink, 1)
+                self.assertEqual(list(self.root.glob('*caption-write-*')), [])
+                path.write_bytes(b'prior')
+                with self.assertRaises(FileExistsError):
+                    publication.stage_caption(path, BODY)
+            self.assertEqual(path.read_bytes(), b'prior')
+            attempts = list(self.root.glob('*caption-write-*'))
+            self.assertEqual(len(attempts), 1 if held == 'true' else 0)
+            path.unlink()
 
     def test_late_staged_file_collision_preserves_both_files_under_hold(self):
         path = self.root / 'caption-0.vtt'

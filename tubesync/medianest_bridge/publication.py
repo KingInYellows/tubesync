@@ -97,7 +97,14 @@ def stage_caption(path, content):
         ):
             raise OwnershipHold('CAPTION_UNCONFIRMED')
         if rename(-100, os.fsencode(temp), -100, os.fsencode(path), 1):
-            raise OSError(ctypes.get_errno(), 'Caption staging refused')
+            code = ctypes.get_errno()
+            if code != errno.EINVAL:
+                raise OSError(code, 'Caption staging refused')
+            # NFS rejects every rename flag. A hard link never replaces a file
+            # either; a crash before the unlink leaves an unrecorded caption,
+            # which already holds the generation.
+            os.link(temp, path)
+            temp.unlink()
         return stamp
     except OSError:
         if created is not None and not held and not cleanup_held():

@@ -92,12 +92,13 @@ is indefinite. Detaching with `deleteFiles=false` still retains the owner
 and the private file. Never clear the proof to make a deletion succeed.
 
 The worker writes and syncs each subtitle under a unique private name.
-It requires Linux atomic no-replace rename support to install the completed
-`caption-N.vtt`. A failed write can retry. Under the hold, preserve every
-`caption-write-*` attempt with its generation, including incomplete files.
-These attempts block deletion and never serve as proof of a complete track.
+It installs the completed `caption-N.vtt` with a Linux atomic no-replace
+rename, or with a hard link where the filesystem has no such rename (NFS).
+A failed write can retry. Under the hold, preserve every `caption-write-*`
+attempt with its generation, including incomplete files. These attempts
+block deletion and never serve as proof of a complete track.
 
-An interruption after the rename but before a proof commits can also leave
+An interruption after the install but before a proof commits can also leave
 an unrecorded `caption-N.vtt`.
 This blocks file deletion and can stop the caption job at that language,
 including later tracks in the same job. Preserve the entire generation
