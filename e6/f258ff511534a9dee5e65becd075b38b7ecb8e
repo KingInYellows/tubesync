@@ -1,0 +1,23 @@
+config/root/etc/s6-overlay/s6-rc.d/hat-syslog-server/run
+  s_7639bfcdaf0b12::t_2514c6c6bd3af5 12-23
+tubesync/medianest_bridge/tests/test_cleanup_holds.py
+  s_7639bfcdaf0b12::t_1fba6a4e5fe759 111-116
+tubesync/sync/tasks.py
+  s_7639bfcdaf0b12::t_7a39e166b77054 352-358,360
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e6f258ff511534a9dee5e65becd075b38b7ecb8e",
+  "prompts": {},
+  "sessions": {
+    "s_7639bfcdaf0b12": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b4f-da38-78b3-a590-4022a688f774",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
