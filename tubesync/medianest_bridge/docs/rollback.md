@@ -2,6 +2,13 @@
 
 ## Check schema compatibility first
 
+For [bridge 1.12.0](release-notes-bridge-v1.12.0.md), retain migration
+`0006` and the registration archive, including restore records. Keep
+scans disabled and preserve all five queues with sidecars. A protected or
+partially adopted dataset needs a compatible held build and the matching
+operator state. Never drop the archive, unseal protection, reverse a schema
+migration or point an older writer at this dataset to recover service.
+
 **Never start legacy writers on a protected dataset**, even when single-copy
 writes are paused. For the [bridge 1.11.0 upgrade](release-notes-bridge-v1.11.0.md#upgrade-and-rollback),
 keep both services' writes and workers stopped until a compatible pair has

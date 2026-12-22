@@ -67,6 +67,16 @@ ahead of the contract for additive or internal changes. Full re-vendor history i
 `medianest_bridge/README.md`'s "Contract" section; not repeated here to
 avoid a second place that can drift out of sync with the first.
 
+### Contract 1.11.0 · MED-1068
+
+[Bridge 1.12.0](release-notes-bridge-v1.12.0.md) implements the
+[historical provenance extension](../contract/single-copy.v1.11.json).
+Upgrade the reader before adopting any file. Keep the same upstream pin.
+Verify the runtime bridge version separately from the contract version,
+the fork revision, the platform image digest and the upstream base.
+The registration archive requires migration `medianest_bridge.0006`.
+The supervised operator interface has no public HTTP mutation endpoint.
+
 ### Contract 1.10.0 · MED-1049
 
 The [vendored contract](../contract/bridge-openapi.v1.yaml) and
