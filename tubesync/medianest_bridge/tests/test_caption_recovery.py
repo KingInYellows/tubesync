@@ -484,6 +484,46 @@ class CaptionRecoveryTests(AcquisitionCase):
             self.assertEqual(len(attempts), 1 if held == 'true' else 0)
             path.unlink()
 
+    def check_failed_unlink_after_link(self, held):
+        def refuse(*args):
+            ctypes.set_errno(errno.EINVAL)
+            return -1
+
+        self.media = item(write_subtitles=True, sub_langs='en', auto_subtitles=False)
+        self.enterContext(patch.dict(os.environ, MEDIANEST_CLEANUP_HOLD=held))
+        library = Mock(renameat2=refuse)
+        self.enterContext(
+            patch.object(publication.ctypes, 'CDLL', return_value=library)
+        )
+        unlink = Path.unlink
+
+        def fail(path, *args, **kwargs):
+            if 'caption-write-' in path.name:
+                raise OSError(errno.EIO, 'unlink failed')
+            unlink(path, *args, **kwargs)
+
+        with (
+            patch.object(Path, 'unlink', fail),
+            self.assertRaisesRegex(OSError, 'unlink failed'),
+        ):
+            acquisition.acquire(self.media)
+        stage = self.downloads / self.owner().staging_path
+        self.assertFalse((stage / 'caption-0.vtt').exists())
+        (attempt,) = stage.glob('*caption-write-*')
+        self.assertEqual(attempt.read_bytes(), BODY)
+        self.assertEqual(attempt.stat().st_nlink, 1)
+        self.resume_job()
+        self.assertEqual(self.owner().sidecars[0]['state'], 'ready')
+        self.assertEqual(self.final()[0].with_suffix('.en.vtt').read_bytes(), BODY)
+        self.assertEqual(attempt.read_bytes(), BODY)
+
+    def test_failed_unlink_after_link_can_run_again(self):
+        self.check_failed_unlink_after_link('false')
+        self.assertEqual(self.remove('after-retry')['outcome'], 'verified')
+
+    def test_failed_unlink_after_link_can_run_again_under_hold(self):
+        self.check_failed_unlink_after_link('true')
+
     def test_late_staged_file_collision_preserves_both_files_under_hold(self):
         path = self.root / 'caption-0.vtt'
         path.write_bytes(b'prior')

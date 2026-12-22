@@ -104,7 +104,13 @@ def stage_caption(path, content):
             # either; a crash before the unlink leaves an unrecorded caption,
             # which already holds the generation.
             os.link(temp, path)
-            temp.unlink()
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                # Undo, or the unrecorded caption would stop every retry.
+                if os.path.samestat(temp.lstat(), path.lstat()):
+                    path.unlink()
+                raise
         return stamp
     except OSError:
         if created is not None and not held and not cleanup_held():
