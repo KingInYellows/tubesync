@@ -10,8 +10,9 @@ from uuid import UUID
 
 from django.apps import apps
 from django.db.models import F, Q
+from django.utils import timezone
 from django_huey import get_queue
-from django_tasks_db.models import DBTaskResult
+from django_tasks_db.models import DBTaskResult, get_date_max
 from huey.storage import SqliteStorage
 from huey.contrib.djhuey import HUEY
 
@@ -152,6 +153,11 @@ def _jobs():
                 except Exception as error:
                     raise InventoryHold('queue-unavailable') from error
                 yield _job(job.id, job.name, state, job.args)
+    yield from database_jobs()
+
+
+def database_jobs():
+    """Include future Django work. The max-date sentinel means ready now."""
     for job in _rows(
         TaskHistory.objects.filter(
             Q(start_at__isnull=True) | Q(end_at__isnull=True) | Q(start_at=F('end_at'))
@@ -165,8 +171,22 @@ def _jobs():
         yield _job(
             job.task_id, job.name, 'running' if job.start_at else 'waiting', args
         )
-    for job in _rows(DBTaskResult.objects.filter(finished_at__isnull=True)):
-        yield _job(job.pk, job.task_path, job.status, job.args_kwargs.get('args'))
+    now = timezone.now()
+    for job in _rows(
+        DBTaskResult.objects.filter(
+            Q(finished_at__isnull=True) | ~Q(status__in=('FAILED', 'SUCCESSFUL'))
+        )
+    ):
+        state = job.status
+        if state == 'READY':
+            state = (
+                'scheduled'
+                if job.run_after != get_date_max() and job.run_after > now
+                else 'ready'
+            )
+        yield _job(job.pk, job.task_path, state, job.args_kwargs.get('args')) | {
+            'runAfter': job.run_after.isoformat(),
+        }
 
 
 def creator_id(data, upload_id, holds):
@@ -214,7 +234,7 @@ def _date(data):
     return None
 
 
-def _media(bridge_sources):
+def _media(bridge_sources, upload_ids=None, paths=()):
     query = Media.objects.values(
         'pk',
         'source_id',
@@ -231,6 +251,8 @@ def _media(bridge_sources):
         'downloaded_audio_codec',
         'downloaded_video_codec',
     )
+    if upload_ids is not None:
+        query = query.filter(Q(key__in=upload_ids) | Q(media_file__in=paths))
     for row in _rows(query):
         holds = []
         source_id = str(row['source_id'])
@@ -331,6 +353,10 @@ def _managed(dataset):
                 revision=str(item.revision),
                 state=item.state,
                 claimed=item.claim_token is not None or item.lease_until is not None,
+                unsettledCaptions=bool(
+                    {'placing', 'retainedCaptions'}.intersection(item.manifest)
+                    or any(track.get('state') == 'pending' for track in item.sidecars)
+                ),
                 proof={
                     k: str(proof[k])
                     for k in ('dev', 'ino', 'mtime_ns', 'size', 'sha256')
@@ -384,10 +410,13 @@ def _managed(dataset):
     )
 
 
-def catalog(root, dataset, bridge_sources):
+def catalog(
+    root, dataset, bridge_sources, *, queue_jobs=None, upload_ids=None, paths=()
+):
+    jobs = list(_jobs()) if queue_jobs is None else [*queue_jobs, *database_jobs()]
     return dict(
-        media=list(_media(bridge_sources)),
-        jobs=list(_jobs()),
+        media=list(_media(bridge_sources, upload_ids, paths)),
+        jobs=jobs,
         removals=list(_removals(root)),
         **_managed(dataset),
     )

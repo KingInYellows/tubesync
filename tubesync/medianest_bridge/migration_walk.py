@@ -167,22 +167,26 @@ def _sidecar(record, data):
         record['holds'].append('invalid-sidecar')
 
 
-def _read(fd, info, name, probe, rate):
+def _read(fd, info, name, probe, rate, *, stream=None, guard=None):
     kind = _kind(Path(name))
     sha = hashlib.sha256()
     metadata = kind in ('metadata', 'nfo')
     data = bytearray()
-    start = time.monotonic()
     remaining = info.st_size
     while remaining:
-        block = os.read(fd, min(remaining, 1024 * 1024))
+        start = time.monotonic()
+        if guard:
+            guard()
+        block = os.read(fd, min(remaining, max(1, int(rate)), 1024 * 1024))
         if not block:
             raise InventoryHold('file-changed')
         remaining -= len(block)
         sha.update(block)
+        if stream:
+            stream.write(block)
         if metadata and info.st_size <= 2**20:
             data.extend(block)
-        delay = (info.st_size - remaining) / rate - (time.monotonic() - start)
+        delay = len(block) / rate - (time.monotonic() - start)
         if delay > 0:
             time.sleep(delay)
     row = dict(
@@ -203,8 +207,11 @@ def _read(fd, info, name, probe, rate):
     if metadata:
         _sidecar(row, data)
     elif kind == 'video':
-        os.lseek(fd, 0, os.SEEK_SET)
-        result = probe(fd) if probe else {}
+        if stream:
+            result = stream.finish(row['sha256'])
+        else:
+            os.lseek(fd, 0, os.SEEK_SET)
+            result = probe(fd) if probe else {}
         for key in ('tracks', 'cut', 'durationMs', 'integrityVerified'):
             row[key] = result.get(key)
         if (
@@ -263,7 +270,7 @@ def _checkpoint(root, checkpoint):
     return db
 
 
-def _inspect(db, root, name, probe, rate, allowed_devices):
+def _inspect(db, root, name, probe, rate, allowed_devices, observer=None):
     with beneath(root, str(Path(name).parent), directory=True) as folder:
         info = os.stat(Path(name).name or '.', dir_fd=folder, follow_symlinks=False)
     if info.st_dev not in allowed_devices:
@@ -286,14 +293,30 @@ def _inspect(db, root, name, probe, rate, allowed_devices):
                         raise InventoryHold('unsafe-path')
                     db.execute('INSERT INTO entry(name) VALUES (?)', (child,))
         else:
-            payload = json.dumps(_read(fd, info, name, probe, rate))
+            row = (
+                observer.read(fd, info, name)
+                if observer is not None
+                else _read(fd, info, name, probe, rate)
+            )
+            payload = json.dumps(row)
         db.execute(
             'UPDATE entry SET generation=?,payload=? WHERE name=?',
             (stamp, payload, name),
         )
 
 
-def walk(root, checkpoint, binding, mounts, limit, probe, hash_rate, entry_rate):
+def walk(
+    root,
+    checkpoint,
+    binding,
+    mounts,
+    limit,
+    probe,
+    hash_rate,
+    entry_rate,
+    *,
+    observer=None,
+):
     """Commit progress per entry. Only expose files after a full generation check."""
     if not (0 < limit <= 10000 and hash_rate > 0 and entry_rate > 0):
         raise InventoryHold('invalid-budget')
@@ -303,6 +326,8 @@ def walk(root, checkpoint, binding, mounts, limit, probe, hash_rate, entry_rate)
 
     def throttle():
         nonlocal count
+        if observer is not None:
+            return observer.throttle()
         count += 1
         delay = count / entry_rate - (time.monotonic() - start)
         if delay > 0:
@@ -324,13 +349,15 @@ def walk(root, checkpoint, binding, mounts, limit, probe, hash_rate, entry_rate)
                 break
             with db:
                 throttle()
-                _inspect(db, root, row[0], probe, hash_rate, devices)
+                _inspect(db, root, row[0], probe, hash_rate, devices, observer)
                 if db.execute('SELECT max(rowid) FROM entry').fetchone()[0] > 250000:
                     raise InventoryHold('inventory-limit')
         if db.execute(
             'SELECT 1 FROM entry WHERE generation IS NULL LIMIT 1'
         ).fetchone():
             return None
+        if observer is not None:
+            observer.before_verify()
         files = []
         trickplay = {}
         for name, stamp, payload in db.execute('SELECT * FROM entry ORDER BY name'):
