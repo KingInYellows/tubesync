@@ -26,7 +26,7 @@ from django_huey import get_queue
 from sync.choices import TaskQueue, Val
 
 from .models import VideoFileRemoval
-from .retention import retain_record, workspace
+from .retention import retain_record, retire_receipt, workspace
 from .videolist import VIDEO_ID_PATTERN
 
 MAX_REFERENCES = 32
@@ -259,8 +259,7 @@ def _index(db, root):
 def build_inventory(*, dataset='default', drained=False):
     """Offline only. Invalidate the prior receipt even on an interrupted rebuild."""
     index, ready = _files(dataset)
-    retain_record(ready)
-    ready.unlink(missing_ok=True)
+    retire_receipt(ready)
     if drained is not True:
         raise InventoryHold('LEGACY_DRAIN_REQUIRED')
     _attest_drain()

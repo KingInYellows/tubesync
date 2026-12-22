@@ -17,7 +17,27 @@ def workspace(parent, prefix):
     return TemporaryDirectory(dir=parent, prefix=prefix)
 
 
-def retain_record(path):
+def retire_receipt(path):
+    """Revoke admission before archival. Any failed archive stays private."""
+    if not cleanup_held():
+        path.unlink(missing_ok=True)
+        return
+    try:
+        prior = path.lstat()
+    except FileNotFoundError:
+        return
+    # A new, private directory on the same filesystem makes rename atomic
+    # without risking an overwrite. No history lookup precedes retirement.
+    directory = Path(mkdtemp(dir=path.parent, prefix='.medianest-retired-'))
+    retired = directory / path.name
+    path.rename(retired)
+    _sync_directories(directory, path.parent)
+    if not os.path.samestat(prior, retired.lstat()):
+        raise OSError('Inventory receipt changed')
+    retain_record(retired, history_root=path.parent)
+
+
+def retain_record(path, *, history_root=None):
     """Keep the prior inode before replacing or retiring a config record.
 
     The caller owns the corresponding source lock or exclusive offline seal.
@@ -31,7 +51,7 @@ def retain_record(path):
         return
     if not stat.S_ISREG(prior.st_mode):
         raise OSError('Unsafe recovery record')
-    history = path.parent / '.medianest-history'
+    history = (history_root or path.parent) / '.medianest-history'
     history.mkdir(mode=0o700, exist_ok=True)
     info = history.lstat()
     if (
@@ -44,7 +64,11 @@ def retain_record(path):
     os.link(path, retained, follow_symlinks=False)
     if not os.path.samestat(prior, retained.lstat()):
         raise OSError('Recovery record changed')
-    for parent in (history, history.parent):
+    _sync_directories(history, history.parent)
+
+
+def _sync_directories(*paths):
+    for parent in paths:
         fd = os.open(parent, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
         try:
             os.fsync(fd)

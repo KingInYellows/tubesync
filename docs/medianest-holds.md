@@ -100,7 +100,10 @@ Raw metadata responses may contain private URLs. Each attempt uses a private
 `.medianest-raw-info-*` directory under `CONFIG_BASE_DIR`. Replaced pause,
 source option and legacy inventory records retain their previous inodes in
 private `.medianest-history` directories next to the active records. Back up
-these directories and failed workspaces. Keep all of them indefinitely.
+these directories and failed workspaces. The inventory builder moves an
+active admission receipt into a private `.medianest-retired-*` directory
+before touching history. If archival fails, admission stays closed and the
+retired receipt remains there. Keep all of them indefinitely.
 Allow for the private inputs and intermediate streams when budgeting space.
 A retained hard link preserves a name on one device. Take independent backups
 as well. Never use an inventory rebuild to check readiness.

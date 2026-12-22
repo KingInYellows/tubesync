@@ -126,6 +126,26 @@ class RetainedMaterialTest(AcquisitionCase):
         with self.assertRaises(OSError):
             retention.retain_record(index)
 
+    def test_failed_receipt_archive_closes_admission_and_keeps_the_inode(self):
+        _, ready = legacy_inventory._files('default')
+        before = (ready.stat().st_ino, ready.read_bytes())
+        history = self.root / '.medianest-history'
+        history.mkdir(exist_ok=True)
+        history.chmod(0o755)
+        self.assertTrue(legacy_inventory.inventory_ready())
+        with self.assertRaises(OSError):
+            legacy_inventory.build_inventory(drained=True)
+        self.assertFalse(legacy_inventory.inventory_ready())
+        self.assertFalse(ready.exists())
+        result = legacy_inventory.check_legacy(upload_id='video000001')
+        self.assertEqual(result.outcome, 'held')
+        (retired,) = self.root.glob(f'.medianest-retired-*/{ready.name}')
+        self.assertEqual((retired.stat().st_ino, retired.read_bytes()), before)
+        history.chmod(0o700)
+        legacy_inventory.build_inventory(drained=True)
+        self.assertTrue(legacy_inventory.inventory_ready())
+        self.assertEqual((retired.stat().st_ino, retired.read_bytes()), before)
+
     def test_provider_options_keep_raw_streams_in_generation_stage(self):
         media = item()
         stage = self.downloads / '.medianest-staging' / 'test'
