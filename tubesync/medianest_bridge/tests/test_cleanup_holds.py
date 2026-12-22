@@ -12,9 +12,11 @@ from uuid import uuid4
 
 from django.core.management import CommandError, call_command
 from django.db.models.deletion import ProtectedError
+from django.test import SimpleTestCase
 from django.utils import timezone
 
 from common.huey import SqliteStorage, h_q_reset_tasks
+from common.utils import sqlite_init_command
 from sync import tasks
 from sync.models import Media, Source
 from sync.source_delete import prepare_source_for_deletion
@@ -27,6 +29,69 @@ from .test_delete_sources import CAPS_URL, folder_url, source_url, temp_download
 from .test_ownership import occurrence
 from .test_runtime_holds import S6
 from .test_videolists import video_url
+
+
+MAINTENANCE_HOLDS = (
+    {'MEDIANEST_CLEANUP_HOLD': 'true', 'MEDIANEST_WORKERS_HELD': 'false'},
+    {'MEDIANEST_CLEANUP_HOLD': 'false', 'MEDIANEST_WORKERS_HELD': 'true'},
+)
+
+
+class SqliteMaintenanceTest(SimpleTestCase):
+    def test_django_open_preserves_free_pages_and_database_bytes(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        path = root / 'db.sqlite3'
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute('PRAGMA auto_vacuum = INCREMENTAL')
+            db.execute('CREATE TABLE t (payload BLOB)')
+            db.execute('INSERT INTO t VALUES (zeroblob(131072))')
+            db.execute("UPDATE t SET payload = x'42'")
+            self.assertGreater(db.execute('PRAGMA freelist_count').fetchone()[0], 0)
+        original = path.read_bytes()
+        for flags in MAINTENANCE_HOLDS:
+            for mode in ('TRUNCATE', 'DELETE'):
+                with self.subTest(flags=flags, mode=mode), env_override(**flags):
+                    command = sqlite_init_command(mode)
+                    with closing(sqlite3.connect(path)) as db:
+                        db.executescript(command)
+                        rows = db.execute('SELECT * FROM t').fetchall()
+                        self.assertEqual(rows, [(b'B',)])
+                    self.assertTrue(path.read_bytes() == original, 'changed pages')
+                    self.assertNotIn('vacuum', command.lower())
+                    self.assertIn(f'PRAGMA journal_mode = {mode};', command)
+
+    def test_queue_open_skips_reclamation_and_preserves_existing_work(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        path = root / 'queue.db'
+        with (
+            env_override(
+                MEDIANEST_WORKERS_HELD='false', MEDIANEST_CLEANUP_HOLD='false'
+            ),
+            closing(SqliteStorage(filename=str(path))) as queue,
+        ):
+            queue.enqueue(b'pending')
+            queue.put_data('key', b'result', is_result=True)
+        original = path.read_bytes()
+        connect = sqlite3.connect
+
+        def traced_connect(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            db.set_trace_callback(statements.append)
+            return db
+
+        for flags in MAINTENANCE_HOLDS:
+            with self.subTest(flags=flags), env_override(**flags):
+                statements = []
+                with (
+                    patch.object(sqlite3, 'connect', traced_connect),
+                    closing(SqliteStorage(filename=str(path))) as queue,
+                ):
+                    self.assertEqual(queue.enqueued_items(), [b'pending'])
+                    self.assertEqual(queue.peek_data('key'), b'result')
+                self.assertTrue(statements)
+                self.assertFalse(any('vacuum' in s.lower() for s in statements))
+                self.assertFalse(any('wal_checkpoint' in s.lower() for s in statements))
+                self.assertTrue(path.read_bytes() == original, 'held queue changed')
 
 
 class CleanupHoldTest(BridgeTransactionTestCase):
@@ -216,25 +281,29 @@ class CleanupHoldTest(BridgeTransactionTestCase):
 
     def test_syslog_hold_disables_rotation_on_start_and_stop(self):
         base = S6 / 's6-rc.d/hat-syslog-server'
+        (self.root / 'hat').mkdir()
+        (self.root / 'hat' / 'syslog.db').write_bytes(b'preserve')
         for script in ('run', 'finish'):
             content = (base / script).read_text().replace('cd /app', ':')
             for command in ('mkdir -p', 'chmod 0700', 'chown -R'):
                 content = content.replace(command, ':')
-            with env_override(TUBESYNC_SYSLOG_DB_ARCHIVE='true'):
+            for flags in MAINTENANCE_HOLDS:
                 result = subprocess.run(
                     ['bash', '-c', content.replace('s6-setuidgid', '/bin/echo')],
                     env={
                         'PATH': os.environ['PATH'],
-                        'MEDIANEST_CLEANUP_HOLD': 'true',
-                        'TUBESYNC_SYSLOG_DB_ARCHIVE': 'true',
+                        **flags,
+                        'TUBESYNC_SYSLOG_DB_ARCHIVE': (
+                            'true' if script == 'run' else 'false'
+                        ),
                         'XDG_STATE_HOME': str(self.root),
                     },
                     capture_output=True,
                     text=True,
                     check=True,
                 )
-            if script == 'run':
-                self.assertIn('--db-high-size 0 ', result.stdout)
-                self.assertNotIn('--db-enable-archive', result.stdout)
-            else:
-                self.assertEqual(result.stdout, '')
+                if script == 'run':
+                    self.assertIn('--db-high-size 0 ', result.stdout)
+                    self.assertNotIn('--db-enable-archive', result.stdout)
+                else:
+                    self.assertEqual(result.stdout, '')

@@ -4,7 +4,7 @@ set -e
 cd /app
 
 # Suppress both archive rotation and VACUUM during shutdown or restart.
-if [[ "${MEDIANEST_CLEANUP_HOLD-false}" != false ]]; then
+if [[ "${MEDIANEST_CLEANUP_HOLD-false}" != false || "${MEDIANEST_WORKERS_HELD-false}" != false ]]; then
     exit 0
 fi
 

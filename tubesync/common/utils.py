@@ -14,6 +14,7 @@ from itertools import chain
 from operator import attrgetter, itemgetter
 from pathlib import Path
 from urllib.parse import urlunsplit, urlencode, urlparse
+from medianest_bridge.cleanup_hold import sqlite_maintenance_held
 from .errors import DatabaseConnectionError, QuerySetEmptyError
 
 
@@ -260,7 +261,9 @@ def sqlite_init_command(journal_mode=SQLITE_DEFAULT_JOURNAL_MODE, /):
     # the very wait WAL is meant to remove, so they only run in the
     # rollback journal modes (where readers wait for the writer anyway).
     # auto_vacuum is stored in the file, and freed pages are still reused.
-    if 'WAL' != mode:
+    # A health check or migrate --check must leave free pages alone while
+    # either hold is active, including on the default TRUNCATE database.
+    if 'WAL' != mode and not sqlite_maintenance_held():
         pragmas.extend((
             'PRAGMA auto_vacuum = INCREMENTAL;',
             'PRAGMA incremental_vacuum(100);',

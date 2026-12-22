@@ -62,7 +62,7 @@ case "${TUBESYNC_SYSLOG_DB_ARCHIVE:-false}" in
 esac
 
 # hat.syslog.server.backend disables automatic trimming at high_size <= 0.
-if [[ "${MEDIANEST_CLEANUP_HOLD-false}" != false ]]; then
+if [[ "${MEDIANEST_CLEANUP_HOLD-false}" != false || "${MEDIANEST_WORKERS_HELD-false}" != false ]]; then
     HIGH=0
     ARCHIVE=()
 fi

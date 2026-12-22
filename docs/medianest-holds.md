@@ -27,6 +27,13 @@ link. A nonempty marker, extra hard link, symbolic link or unknown transfer
 artifact still blocks the seal. Preserve these inputs and investigate them
 without editing or moving them to pass the check.
 
+Either the cleanup hold or the worker hold suppresses automatic SQLite
+vacuum on Django and Huey connections, queue schema conversion, the explicit
+queue truncate checkpoint and syslog trimming or archiving on start and stop.
+Use the existing journal mode on every start. SQLite can still create WAL and
+shared-memory files, and the log server continues to record new events. Check
+the effective database settings and preserve the entire set of files.
+
 ## Restricted startup and restart
 
 1. Drain writers and stop the old consumers and schedulers. Stop competing
