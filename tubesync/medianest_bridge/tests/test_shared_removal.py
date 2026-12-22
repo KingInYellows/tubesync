@@ -141,6 +141,29 @@ class SharedRemovalTest(BridgeTransactionTestCase):
         self.assertTrue(held.manual_skip)
         self.assertTrue(self.video.exists())
 
+    def test_cleanup_hold_rejects_new_deletions_but_preserves_detach(self):
+        for flag in ('true', '', 'unknown', 'FALSE'):
+            with self.subTest(flag=flag), env_override(MEDIANEST_CLEANUP_HOLD=flag):
+                response = self.remove(idempotency_key=f'held-{flag}')
+                self.assertEqual(response['reason'], 'MEDIA_BUSY')
+                self.assertEqual(reference_count(self.owner), 1)
+        self.assertEqual(
+            self.remove(idempotency_key='held-true')['reason'], 'MEDIA_BUSY'
+        )
+        with env_override(MEDIANEST_CLEANUP_HOLD='true'):
+            self.assertEqual(self.remove(delete_files=False)['outcome'], 'retained')
+        self.assertTrue(all(p.exists() for p in self.files))
+
+    def test_cleanup_hold_blocks_replay_of_pending_deletion(self):
+        with patch.object(Path, 'unlink', side_effect=PermissionError):
+            first = self.remove()
+        self.assertEqual(first['outcome'], 'pending')
+        with env_override(MEDIANEST_CLEANUP_HOLD='true'):
+            self.assertEqual(self.remove(), first)
+            self.assertTrue(all(p.exists() for p in self.files))
+        with env_override(MEDIANEST_CLEANUP_HOLD='false'):
+            self.assertEqual(self.remove()['outcome'], 'verified')
+
     def test_lost_reply_retry_is_bound_to_original_generation(self):
         receipt = self.remove()
         self.assertEqual(receipt['outcome'], 'verified')

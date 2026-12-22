@@ -17,6 +17,7 @@ from sync.choices import TaskQueue, Val, YouTube_SourceType
 from sync.creator_episode import EpisodeHold, reserve_episode
 
 from . import captions, policy, publication
+from .cleanup_hold import cleanup_held
 from .legacy_inventory import check_legacy, inventory_ready
 from .models import ManagedUpload
 from .ownership import (
@@ -277,24 +278,54 @@ def _next_track(owner, media):
     )
 
 
-def _discard_caption(owner, staged):
-    """Drop a withdrawn private track, and only then its durable marker.
+def _caption_names(staged, final, pending):
+    """Check both paths. Only a committed discard explains two absent names."""
+    names = []
+    for path in (staged, final):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        if path.is_symlink() or path.resolve() != path:
+            raise OwnershipHold('CAPTION_UNCONFIRMED')
+        names.append(path)
+    if not names and pending.get('discard') is not True:
+        raise OwnershipHold('CAPTION_UNCONFIRMED')
+    # Before the link only the staged name exists. After it both share one
+    # inode, until the staged name is dropped. Allow no other link.
+    if any(
+        publication.proof(path) != pending['proof']
+        or path.stat().st_nlink != len(names)
+        for path in names
+    ):
+        raise OwnershipHold('CAPTION_UNCONFIRMED')
+    return names
 
-    Runs after the discard is committed. Any failure leaves the marker, so
-    that deletion stays refused and the next recovery tries again.
-    """
-    staged.unlink(missing_ok=True)
-    publication.sync_directory(staged.parent)
+
+def _discard_caption(owner, staged, final):
+    """Recheck the committed intent before discarding an unwanted track."""
     with locked_upload(owner.upload_id) as current:
         pending = current.manifest.get('placing')
         if (
-            current.pk == owner.pk
-            and current.generation == owner.generation
-            and pending
-            and pending.get('discard')
+            cleanup_held()
+            or current.revision != owner.revision
+            or not _still_complete(current, owner)
+            or pending != owner.manifest['placing']
         ):
-            del current.manifest['placing']
-            save_upload(current, manifest=current.manifest)
+            return
+        _active()
+        names = _caption_names(staged, final, pending)
+        if final in names:
+            raise OwnershipHold('CAPTION_UNCONFIRMED')
+        track = current.sidecars[pending['index']]
+        if names and (track['language'], track['automatic']) in captions.requested(
+            _requesters(current)
+        ):
+            return
+        staged.unlink(missing_ok=True)
+        publication.sync_directory(staged.parent)
+        del current.manifest['placing']
+        save_upload(current, manifest=current.manifest)
 
 
 def _settle_caption(current, stage, media):
@@ -306,39 +337,73 @@ def _settle_caption(current, stage, media):
     Anything the proof cannot explain raises, so the marker keeps deletion
     refused.
     """
-    pending = current.manifest.get('placing')
-    if not pending:
+    if 'placing' not in current.manifest:
         return
-    track = current.sidecars[pending['index']]
+    pending = current.manifest['placing']
+    if not isinstance(pending, dict):
+        raise OwnershipHold('CAPTION_UNCONFIRMED')
+    index = pending.get('index')
+    stamp = pending.get('proof')
+    if (
+        type(index) is not int
+        or not 0 <= index < len(current.sidecars)
+        or not isinstance(stamp, dict)
+        or set(stamp) != {'dev', 'ino', 'size', 'mtime_ns', 'sha256'}
+    ):
+        raise OwnershipHold('CAPTION_UNCONFIRMED')
+    track = current.sidecars[index]
     lang, auto = track['language'], track['automatic']
     key = str(
         Path(current.relative_path).with_suffix(f'.{"auto." if auto else ""}{lang}.vtt')
     )
-    stamp = pending['proof']
-    staged = stage / f'caption-{pending["index"]}.vtt'
+    staged = stage / f'caption-{index}.vtt'
     final = publication.local(key)
-    # Before the link only the staged name exists. After it both share one
-    # inode, until the staged name is dropped. Allow no other link.
-    names = [path for path in (staged, final) if os.path.lexists(path)]
-    # Our own committed discard is the one explanation for finding neither.
-    if not (names or pending.get('discard')) or any(
-        publication.proof(path) != stamp or path.stat().st_nlink != len(names)
-        for path in names
-    ):
-        raise OwnershipHold('CAPTION_UNCONFIRMED')
+    names = _caption_names(staged, final, pending)
     if final in names or (names and (lang, auto) in captions.requested(media)):
         publication.place(staged, key, stamp)
         current.manifest['files'][key] = stamp
         track['state'] = 'ready'
         publication.sync_directory(stage)
         del current.manifest['placing']
+    elif cleanup_held() or pending.get('retained') is True:
+        # No move, no disposal. The generation's private stage stays outside
+        # library scans. Keep its proof until a requester can use these bytes.
+        if not names:
+            raise OwnershipHold('CAPTION_UNCONFIRMED')
+        retained = current.manifest.setdefault('retainedCaptions', {})
+        if str(index) in retained:
+            raise OwnershipHold('CAPTION_UNCONFIRMED')
+        retained[str(index)] = stamp
+        del current.manifest['placing']
     else:
-        # The last requester withdrew or paused before publication. Commit
-        # the decision before touching the only copy. The track stays pending
-        # for a later resume.
+        # Commit before touching the only copy. A failed discard leaves the
+        # marker in place, even if the failure is after the unlink.
         pending['discard'] = True
-        transaction.on_commit(lambda: _discard_caption(current, staged))
+        transaction.on_commit(lambda: _discard_caption(current, staged, final))
     save_upload(current, sidecars=current.sidecars, manifest=current.manifest)
+
+
+def _resume_retained(current, stage, index):
+    """Commit the proof as a pending placement before linking retained bytes."""
+    if 'placing' in current.manifest:
+        raise OwnershipHold('CAPTION_UNCONFIRMED')
+    retained = current.manifest.get('retainedCaptions', {})
+    if str(index) not in retained:
+        try:
+            (stage / f'caption-{index}.vtt').lstat()
+        except FileNotFoundError:
+            return False
+        # Refuse to fetch a replacement for unrecorded private bytes.
+        raise OwnershipHold('CAPTION_UNCONFIRMED')
+    current.manifest['placing'] = {
+        'index': index,
+        'proof': retained.pop(str(index)),
+        'retained': True,
+    }
+    if not retained:
+        del current.manifest['retainedCaptions']
+    save_upload(current, manifest=current.manifest)
+    return True
 
 
 def _publish_caption(owner, stage):
@@ -368,7 +433,12 @@ def _captions(owner, stage):
             track = _next_track(current, media)
             if not track:
                 return
+            index = current.sidecars.index(track)
+            reuse = _resume_retained(current, stage, index)
             cuts = current.manifest.get('cuts')
+        if reuse:
+            _publish_caption(owner, stage)
+            continue
         with TemporaryDirectory(dir=stage) as tmp:
             try:
                 content = captions.fetch_track(media[0].url, track, tmp, cuts)
@@ -387,10 +457,10 @@ def _captions(owner, stage):
             # Write into the private staging area and commit the proof
             # BEFORE linking. Never truncate a potentially published inode.
             path = stage / f'caption-{index}.vtt'
-            temp = stage / str(uuid4())
-            with temp.open('xb') as handle:
+            # A crash before the database commit can leave an unproven
+            # file at this name. Never overwrite it on retry.
+            with path.open('xb') as handle:
                 handle.write(content)
-            os.replace(temp, path)
             current.manifest['placing'] = {
                 'index': index,
                 'proof': publication.proof(path),
@@ -432,7 +502,7 @@ def recover_captions(file_id, generation):
     uncertain.
     """
     row = _complete_row(file_id, generation)
-    if not row:
+    if not row or not (row.claim_token or row.lease_until or 'placing' in row.manifest):
         return
     stage = publication.local(f'.medianest-staging/{row.pk}/{generation}')
     with (stage / 'worker.lock').open('a') as lock:

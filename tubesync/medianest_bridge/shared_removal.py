@@ -20,6 +20,7 @@ from common.yt_dlp import retry_django_db
 from sync.models import Media
 
 from . import acquisition, policy, shared_reads
+from .cleanup_hold import cleanup_held
 from .models import ManagedUpload, SharedRemoval, UploadOccurrence
 from .ownership import (
     OwnershipHold,
@@ -137,7 +138,10 @@ def _prepare(receipt, owner):
             owner.state != 'complete'
             or owner.claim_token
             or owner.lease_until
-            or owner.manifest.get('placing')
+            or not isinstance(owner.manifest, dict)
+            or 'placing' in owner.manifest
+            or 'retainedCaptions' in owner.manifest
+            or cleanup_held()
         ):
             return _finish(receipt, 'refused', count, 'MEDIA_BUSY')
         try:
@@ -239,6 +243,8 @@ def _inspect(receipt, video, *, hash_content=False):
 
 
 def _resume(receipt):
+    if cleanup_held():
+        return receipt.response
     target = receipt.request
     owner = ManagedUpload.objects.get(pk=target['fileId'])
     if owner.generation != target['generation'] or owner.state != 'deleting':
@@ -261,6 +267,7 @@ def _resume(receipt):
             or reference_count(owner)
             or _manifest(owner) != receipt.files
             or not policy.writable()
+            or cleanup_held()
         ):
             return receipt.response
         _, paths = _inspect(receipt, video)
@@ -295,6 +302,7 @@ def _recover_busy(target):
         acquisition.recover_captions(target['fileId'], target['generation'])
     except (
         OSError,
+        RuntimeError,  # Path.resolve() on a symlink loop before Python 3.13
         ValueError,
         TypeError,
         KeyError,

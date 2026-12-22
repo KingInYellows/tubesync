@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
+from django.db import transaction
+
 from sync.choices import IndexSchedule, Val
 from sync.models import Source
 
@@ -253,6 +255,126 @@ class CaptionRecoveryTests(AcquisitionCase):
         self.resume_job()
         self.assert_settled(ready=True)
 
+    def test_discard_rechecks_staged_identity_after_commit(self):
+        self.interrupt(linked=False)
+        replacement = self.downloads / 'replacement.vtt'
+        replacement.write_bytes(b'unrelated')
+        with self.assertRaises(acquisition.OwnershipHold), transaction.atomic():
+            self.resume_job()
+            # Defer the callback past the first verification.
+            replacement.replace(self.staged)
+        self.assertEqual(self.staged.read_bytes(), b'unrelated')
+        self.assertTrue(self.owner().manifest['placing']['discard'])
+        self.assert_held()
+
+    def test_delayed_discard_cannot_clear_another_placement(self):
+        self.interrupt(linked=False)
+        with transaction.atomic():
+            self.resume_job()
+            owner = self.owner()
+            owner.manifest['placing']['index'] = 1
+            ManagedUpload.objects.update(manifest=owner.manifest)
+        self.assertEqual(self.staged.read_bytes(), BODY)
+        self.assertEqual(self.owner().manifest['placing']['index'], 1)
+
+    def test_cleanup_hold_keeps_and_reuses_the_only_track(self):
+        self.interrupt(linked=False, killed=True)
+        proof = publication.proof(self.staged)
+        with patch.dict(os.environ, MEDIANEST_CLEANUP_HOLD='true'):
+            first = self.remove('first')
+            self.assertEqual(first['reason'], 'MEDIA_BUSY')
+            self.assertEqual(self.remove('first'), first)
+            self.resume_job()
+            owner = self.owner()
+            self.assertNotIn('placing', owner.manifest)
+            self.assertEqual(owner.manifest['retainedCaptions'], {'0': proof})
+            self.assertIsNone(owner.claim_token)
+            self.assertIsNone(owner.lease_until)
+            self.assertEqual(self.remove('second')['reason'], 'MEDIA_BUSY')
+            self.assertEqual(publication.proof(self.staged), proof)
+            self.assertFalse(self.track.exists())
+            self.assert_untouched()
+            self.pause(False)
+            self.resume_job()
+            self.assert_settled(ready=True)
+            self.assertNotIn('retainedCaptions', self.owner().manifest)
+            self.assertEqual(publication.proof(self.track), proof)
+            self.assertEqual(self.remove('third')['reason'], 'MEDIA_BUSY')
+            self.assert_untouched()
+
+    def test_retained_track_must_still_match_before_reuse(self):
+        self.interrupt(linked=False)
+        with patch.dict(os.environ, MEDIANEST_CLEANUP_HOLD='true'):
+            self.resume_job()
+        # A restart with the hold absent cannot abandon retained evidence.
+        self.assertEqual(self.remove('after-restart')['reason'], 'MEDIA_BUSY')
+        self.edit_in_place(self.staged)
+        self.pause(False)
+        with self.assertRaises(acquisition.OwnershipHold):
+            self.resume_job()
+        self.assertFalse(self.track.exists())
+        self.assertTrue(self.staged.exists())
+        self.assert_untouched()
+
+    def test_interrupted_reuse_cannot_lose_a_retained_caption(self):
+        self.interrupt(linked=False)
+        with patch.dict(os.environ, MEDIANEST_CLEANUP_HOLD='true'):
+            self.resume_job()
+        self.pause(False)
+        publish = acquisition._publish_caption
+
+        def crash(owner, stage):
+            if 'placing' in self.owner().manifest:
+                raise RuntimeError('interrupted')
+            return publish(owner, stage)
+
+        with (
+            patch.object(acquisition, '_publish_caption', side_effect=crash),
+            self.assertRaisesRegex(RuntimeError, 'interrupted'),
+        ):
+            self.resume_job()
+        self.pause()
+        self.resume_job()
+        self.assertEqual(self.staged.read_bytes(), BODY)
+        self.assertFalse(self.track.exists())
+        self.assert_untouched()
+
+    def test_unrequested_retained_track_allows_another_language(self):
+        self.interrupt(linked=False)
+        with patch.dict(os.environ, MEDIANEST_CLEANUP_HOLD='true'):
+            self.resume_job()
+            Source.objects.filter(pk=self.media.source_id).update(sub_langs='es')
+            self.pause(False)
+            self.resume_job()
+        self.assertEqual(self.staged.read_bytes(), BODY)
+        self.assertFalse(self.track.exists())
+        self.assertEqual(self.video.with_suffix('.es.vtt').read_bytes(), BODY)
+        self.assertEqual(self.fetch.call_count, 2)
+        self.assertEqual(len(self.transfers), 1)
+
+    def test_unproven_private_caption_is_never_overwritten_or_refetched(self):
+        self.interrupt(linked=False)
+        owner = self.owner()
+        del owner.manifest['placing']
+        ManagedUpload.objects.update(manifest=owner.manifest)
+        self.pause(False)
+        with self.assertRaises(acquisition.OwnershipHold):
+            self.resume_job()
+        self.assertEqual(self.staged.read_bytes(), BODY)
+        self.assertFalse(self.track.exists())
+        self.assert_untouched()
+
+    def test_hold_covers_a_previously_committed_discard(self):
+        self.interrupt(linked=False)
+        with self.fail_unlink(), self.assertRaises(PermissionError):
+            self.resume_job()
+        with patch.dict(os.environ, MEDIANEST_CLEANUP_HOLD='true'):
+            self.resume_job()
+            self.assertEqual(self.staged.read_bytes(), BODY)
+            self.assertNotIn('placing', self.owner().manifest)
+            self.assertEqual(self.remove('new')['reason'], 'MEDIA_BUSY')
+            self.assert_untouched()
+
     def test_removed_row_keeps_the_recorded_refusal(self):
         self.interrupt(linked=False)
         with patch.object(
@@ -285,6 +407,16 @@ class CaptionRecoveryTests(AcquisitionCase):
         self.assert_held()
         self.assertFalse(self.track.exists())
 
+    def test_a_symlink_loop_does_not_change_the_recorded_refusal(self):
+        self.interrupt(linked=False)
+        self.track.symlink_to(self.track.name)
+        first = self.remove('loop')
+        self.assertEqual(first['reason'], 'MEDIA_BUSY')
+        self.assertEqual(self.remove('loop'), first)
+        self.assertEqual(self.staged.read_bytes(), BODY)
+        self.assertIn('placing', self.owner().manifest)
+        self.assert_untouched()
+
     def test_hold_foreign_file_at_the_library_name(self):
         self.interrupt(linked=False)
         self.track.write_bytes(BODY)
@@ -312,7 +444,14 @@ class CaptionRecoveryTests(AcquisitionCase):
     def test_hold_malformed_marker(self):
         self.interrupt(linked=False)
         owner = self.owner()
-        for marker in ({'index': 0}, {'index': 9, 'proof': {}}, ['bad'], 'bad'):
+        for marker in (
+            {},
+            None,
+            {'index': 0},
+            {'index': 9, 'proof': {}},
+            ['bad'],
+            'bad',
+        ):
             with self.subTest(marker=marker):
                 owner.manifest['placing'] = marker
                 ManagedUpload.objects.update(manifest=owner.manifest)
