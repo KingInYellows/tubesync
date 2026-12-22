@@ -1,0 +1,29 @@
+.github/workflows/medianest-bridge-release.yaml
+  s_7639bfcdaf0b12::t_f9abd93165e310 90-91,102-111,236-237,324-327
+tubesync/medianest_bridge/README.md
+  s_7639bfcdaf0b12::t_7300b11845a492 40-44
+tubesync/medianest_bridge/config.py
+  s_7639bfcdaf0b12::t_c4996439168295 30
+tubesync/medianest_bridge/docs/compatibility-matrix.md
+  s_7639bfcdaf0b12::t_5c3fd51c35260e 70-79
+tubesync/medianest_bridge/docs/release-notes-bridge-v1.12.0.md
+  s_7639bfcdaf0b12::t_1ce815fe690970 1-51
+tubesync/medianest_bridge/docs/rollback.md
+  s_7639bfcdaf0b12::t_85e8736060e9ac 5-11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "151b580891dbaa9ed459a9a5cd3fad81fa22925d",
+  "prompts": {},
+  "sessions": {
+    "s_7639bfcdaf0b12": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b4f-da38-78b3-a590-4022a688f774",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
