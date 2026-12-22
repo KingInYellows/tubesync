@@ -166,14 +166,66 @@ class SupervisedTests(ObservationFixture, TransactionTestCase):
             if destination == name:
                 os._exit(73)
 
+        self.interrupt_bootstrap('link', stop, recover=recover)
+
+    def interrupt_bootstrap(self, operation, stop, *, recover=None):
         pid = os.fork()
         if not pid:
-            with patch.object(os, 'link', stop):
+            with patch.object(os, operation, stop):
                 try:
                     self.step('inspect' if recover else 'prepare', recover=recover)
                 finally:
                     os._exit(99)
         self.assertEqual(os.waitpid(pid, 0)[1], 73 << 8)
+
+    def test_reopening_after_activation_exit_syncs_the_configuration_parent(self):
+        control = self.config / custody.CONTROL
+        parent = self.config.stat()
+        fsync = os.fsync
+        synced = []
+
+        def stop(fd):
+            if os.path.samestat(os.fstat(fd), parent) and control.exists():
+                os._exit(73)
+            fsync(fd)
+
+        def observe(fd):
+            fsync(fd)
+            if os.path.samestat(os.fstat(fd), parent):
+                synced.append(control.stat().st_ino)
+
+        self.interrupt_bootstrap('fsync', stop)
+        inode = control.stat().st_ino
+        self.assertFalse(any(self.state.glob('request-*')))
+        with patch.object(os, 'fsync', observe):
+            self.assertEqual(self.step('status'), dict(prepared=False, pending=False))
+        self.assertIn(inode, synced)
+        self.assertEqual(self.step('prepare')['action'], 'prepare')
+        self.assertEqual(control.stat().st_ino, inode)
+
+    def test_failed_activation_sync_blocks_reopen_until_persistence_is_proved(self):
+        control = self.config / custody.CONTROL
+        parent = self.config.stat()
+        fsync = os.fsync
+
+        def fail(fd):
+            if os.path.samestat(os.fstat(fd), parent) and control.exists():
+                raise OSError('activation sync failed')
+            fsync(fd)
+
+        with patch.object(os, 'fsync', fail):
+            with self.assertRaisesRegex(OSError, 'activation sync failed'):
+                self.step('prepare')
+            self.assertTrue((control / 'identity.json').is_file())
+            for action in ('inspect', 'status', 'prepare'):
+                with (
+                    self.subTest(action=action),
+                    self.assertRaisesRegex(OSError, 'activation sync failed'),
+                ):
+                    self.step(action)
+        self.assertFalse(any(self.state.glob('request-*')))
+        self.assertEqual(self.step('status'), dict(prepared=False, pending=False))
+        self.assertEqual(self.step('prepare')['action'], 'prepare')
 
     def test_bootstrap_stops_at_atomic_boundaries_and_renews_only_for_recovery(self):
         self.stop_bootstrap(bootstrap.INTENT, before=True)

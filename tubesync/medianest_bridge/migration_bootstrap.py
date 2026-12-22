@@ -228,6 +228,10 @@ def stores(session, pin, barrier_type):
         if session.request['action'] != 'prepare':
             return None
         _provision(session, pin)
+    else:
+        # A previous activation may have stopped after rename. Persist the
+        # registry name in its parent before accepting any existing ledger.
+        _sync(session.config)
     require(not _pending(session))
     registry = state / 'identity.json'
     replica = session.control / 'identity.json'
