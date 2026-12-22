@@ -1,6 +1,7 @@
 """Supervised command with real Django ownership, isolated stores and no provider."""
 
 from argparse import Namespace
+import hashlib
 import json
 import os
 from unittest.mock import patch
@@ -14,6 +15,7 @@ from sync.models import Media, MediaServer
 
 from .. import (
     legacy_inventory,
+    migration_bootstrap as bootstrap,
     migration_custody as custody,
     migration_observation as observation,
     migration_operations as command,
@@ -23,6 +25,7 @@ from ..migration_bridge import fingerprint, original
 from ..migration_effect_io import EffectIO
 from ..migration_effects import Adapter
 from ..migration_export import _save, load_export
+from ..migration_storage import journal, load
 from ..migration_walk import InventoryHold
 from ..models import ManagedUpload
 from .test_migration_inventory import CREATOR, isolate_queues
@@ -137,10 +140,11 @@ class SupervisedTests(ObservationFixture, TransactionTestCase):
         authority, pin = self.document(grant)
         return Namespace(request=path, sha256=sha, grant=authority, grant_sha256=pin)
 
-    def step(self, action, **kwargs):
+    def step(self, action, *, recover=None, **kwargs):
         # The dedicated operator starts in query-only mode. Reuse Django's
         # isolated connection only in this test, returning it to the runner.
         args = self.args(action, **kwargs)
+        args.recover_bootstrap = recover
         with connection.cursor() as cursor:
             cursor.execute('PRAGMA query_only=ON')
             try:
@@ -150,6 +154,235 @@ class SupervisedTests(ObservationFixture, TransactionTestCase):
                 return result
             finally:
                 cursor.execute('PRAGMA query_only=OFF')
+
+    def stop_bootstrap(self, name, *, before=False, recover=None):
+        """Kill the writer at publication, before context managers can unwind."""
+        link = os.link
+
+        def stop(source, destination, **kwargs):
+            if before and destination == name:
+                os._exit(73)
+            link(source, destination, **kwargs)
+            if destination == name:
+                os._exit(73)
+
+        self.interrupt_bootstrap('link', stop, recover=recover)
+
+    def interrupt_bootstrap(self, operation, stop, *, recover=None):
+        pid = os.fork()
+        if not pid:
+            with patch.object(os, operation, stop):
+                try:
+                    self.step('inspect' if recover else 'prepare', recover=recover)
+                finally:
+                    os._exit(99)
+        self.assertEqual(os.waitpid(pid, 0)[1], 73 << 8)
+
+    def test_reopening_after_activation_exit_syncs_the_configuration_parent(self):
+        control = self.config / custody.CONTROL
+        parent = self.config.stat()
+        fsync = os.fsync
+        synced = []
+
+        def stop(fd):
+            if os.path.samestat(os.fstat(fd), parent) and control.exists():
+                os._exit(73)
+            fsync(fd)
+
+        def observe(fd):
+            fsync(fd)
+            if os.path.samestat(os.fstat(fd), parent):
+                synced.append(control.stat().st_ino)
+
+        self.interrupt_bootstrap('fsync', stop)
+        inode = control.stat().st_ino
+        self.assertFalse(any(self.state.glob('request-*')))
+        with patch.object(os, 'fsync', observe):
+            self.assertEqual(self.step('status'), dict(prepared=False, pending=False))
+        self.assertIn(inode, synced)
+        self.assertEqual(self.step('prepare')['action'], 'prepare')
+        self.assertEqual(control.stat().st_ino, inode)
+
+    def test_failed_activation_sync_blocks_reopen_until_persistence_is_proved(self):
+        control = self.config / custody.CONTROL
+        parent = self.config.stat()
+        fsync = os.fsync
+
+        def fail(fd):
+            if os.path.samestat(os.fstat(fd), parent) and control.exists():
+                raise OSError('activation sync failed')
+            fsync(fd)
+
+        with patch.object(os, 'fsync', fail):
+            with self.assertRaisesRegex(OSError, 'activation sync failed'):
+                self.step('prepare')
+            self.assertTrue((control / 'identity.json').is_file())
+            for action in ('inspect', 'status', 'prepare'):
+                with (
+                    self.subTest(action=action),
+                    self.assertRaisesRegex(OSError, 'activation sync failed'),
+                ):
+                    self.step(action)
+        self.assertFalse(any(self.state.glob('request-*')))
+        self.assertEqual(self.step('status'), dict(prepared=False, pending=False))
+        self.assertEqual(self.step('prepare')['action'], 'prepare')
+
+    def test_bootstrap_stops_at_atomic_boundaries_and_renews_only_for_recovery(self):
+        self.stop_bootstrap(bootstrap.INTENT, before=True)
+        self.assertFalse(any(self.state.iterdir()))
+        self.assertEqual(self.step('inspect')['inventory'], self.inventory)
+        self.stop_bootstrap(bootstrap.INTENT)
+        intent = self.state / bootstrap.INTENT
+        digest = hashlib.sha256(intent.read_bytes()).hexdigest()
+        for action in ('inspect', 'status', 'prepare'):
+            with self.assertRaises(ValueError):
+                self.step(action)
+        for change in (
+            dict(recoveryHash='2' * 64),
+            dict(digest='3' * 64),
+        ):
+            with self.assertRaises(ValueError):
+                self.step('inspect', recover=digest, grant=self.grant | change)
+        with self.assertRaises(ValueError):
+            self.step('inspect', recover='1' * 64)
+        with self.assertRaises(ValueError):
+            self.step('prepare', recover=digest)
+        self.assertEqual(list(self.state.iterdir()), [intent])
+        for path in (self.config, self.state):
+            with (
+                command._exclusive(path, runtime.identity(path.stat())),
+                self.assertRaises(BlockingIOError),
+            ):
+                self.step('inspect', recover=digest)
+        self.stop_bootstrap('migration.sqlite3', before=True, recover=digest)
+        self.stop_bootstrap('migration.sqlite3', recover=digest)
+        ledger = self.state / 'migration.sqlite3'
+        original = ledger.read_bytes(), ledger.stat().st_ino
+        self.stop_bootstrap('identity.json', recover=digest)
+        self.assertTrue((self.state / 'identity.json').is_file())
+        self.assertFalse((self.config / custody.CONTROL).exists())
+        self.stop_bootstrap('identity.json', recover=digest)
+        (stage,) = self.config.glob(bootstrap.PENDING + '*')
+        self.assertTrue((stage / 'identity.json').is_file())
+        with self.assertRaises(ValueError):
+            self.step('prepare')
+        later = self.grant['expiresAtMs'] + 1000
+        with (
+            patch('time.time_ns', return_value=later * 1000000),
+            patch('time.time', return_value=later / 1000),
+        ):
+            with self.assertRaises(ValueError):
+                self.step('inspect', recover=digest)
+            sha = self.renew_undo(later, '4' * 64)
+            result = self.step('inspect', recover=digest)
+            self.assertEqual(result['bootstrapDigest'], digest)
+            self.assertFalse(result['prepared'] or result['pending'])
+            self.assertEqual(original, (ledger.read_bytes(), ledger.stat().st_ino))
+            self.assertEqual(self.step('status'), dict(prepared=False, pending=False))
+            current = self.step('inspect')['inventory']
+            self.assertEqual(current['runtime']['fenceDigest'], sha)
+            self.assertEqual(current['runtime']['basisDigest'], self.manifest)
+            with self.assertRaises(ValueError):
+                self.step('lockUndo')
+            with self.assertRaises(ValueError):
+                self.step('inspect', recover=digest)
+        self.assertEqual(custody.catalog(self.root, self.config), {})
+        self.assertFalse(any(self.backup.iterdir()))
+        self.assertFalse(ManagedUpload.objects.exists())
+        for path, (inode, body) in self.originals.items():
+            self.assertEqual((path.stat().st_ino, path.read_bytes()), (inode, body))
+
+    def test_bootstrap_recovery_never_claims_prepare_was_sent(self):
+        self.stop_bootstrap('barrier.sqlite3')
+        digest = hashlib.sha256(
+            (self.state / bootstrap.INTENT).read_bytes()
+        ).hexdigest()
+        self.step('inspect', recover=digest)
+        self.assertEqual(self.step('status'), dict(prepared=False, pending=False))
+        receipt = self.step('prepare')
+        self.assertEqual(self.step('prepare'), receipt)
+        self.assertTrue(self.step('status')['prepared'])
+        with self.assertRaises(ValueError):
+            self.step('inspect', recover=digest)
+
+    def test_bootstrap_refuses_replaced_empty_database_and_unknown_files(self):
+        self.stop_bootstrap('migration.sqlite3')
+        digest = hashlib.sha256(
+            (self.state / bootstrap.INTENT).read_bytes()
+        ).hexdigest()
+        ledger = self.state / 'migration.sqlite3'
+        original = self.base / 'retained-ledger'
+        ledger.rename(original)
+        ledger.write_bytes(original.read_bytes())
+        ledger.chmod(0o600)
+        with self.assertRaises(ValueError):
+            self.step('inspect', recover=digest)
+        self.assertEqual(ledger.read_bytes(), original.read_bytes())
+        ledger.rename(self.base / 'unverified-copy')
+        original.rename(ledger)
+        side = self.state / 'migration.sqlite3-journal'
+        side.write_bytes(b'unverified')
+        with self.assertRaises(ValueError):
+            self.step('inspect', recover=digest)
+        self.assertEqual(side.read_bytes(), b'unverified')
+        self.assertFalse((self.state / 'migration.lock').exists())
+        self.assertFalse((self.config / custody.CONTROL).exists())
+
+    def test_bootstrap_rechecks_earlier_images_before_activating_registry(self):
+        check = command.Session.guard
+        ledger = self.state / 'migration.sqlite3'
+
+        def change_after_verification(session, **kwargs):
+            check(session, **kwargs)
+            if kwargs.get('check_catalog') and (self.state / 'identity.json').exists():
+                with ledger.open('ab') as handle:
+                    handle.write(b'drift')
+
+        with (
+            patch.object(command.Session, 'guard', change_after_verification),
+            self.assertRaises(ValueError),
+        ):
+            self.step('prepare')
+        self.assertTrue(ledger.read_bytes().endswith(b'drift'))
+        self.assertFalse((self.config / custody.CONTROL).exists())
+        self.assertTrue(any(self.config.glob(bootstrap.PENDING + '*')))
+        with self.assertRaises(ValueError):
+            self.step('prepare')
+
+    def test_pre_bootstrap_registry_requires_its_own_writer(self):
+        self.step('prepare')
+        identities = [
+            self.state / 'identity.json',
+            self.config / custody.CONTROL / 'identity.json',
+        ]
+        for index, path in enumerate(identities):
+            previous = load(path)
+            previous.pop('control')
+            previous.pop('bootstrap')
+            path.rename(self.base / f'retained-identity-{index}')
+            journal(path, previous)
+        paths = [*identities, self.state / 'migration.sqlite3']
+        before = [(path.stat().st_ino, path.read_bytes()) for path in paths]
+        for action in ('inspect', 'status', 'prepare'):
+            with self.assertRaisesRegex(ValueError, 'migration hold'):
+                self.step(action)
+        self.assertEqual(
+            before, [(path.stat().st_ino, path.read_bytes()) for path in paths]
+        )
+
+    def test_activated_bootstrap_cannot_recreate_its_missing_first_plan(self):
+        self.stop_bootstrap('migration.sqlite3')
+        digest = hashlib.sha256(
+            (self.state / bootstrap.INTENT).read_bytes()
+        ).hexdigest()
+        self.step('inspect', recover=digest)
+        plan = self.state / ('plan-' + self.grant['digest'])
+        plan.rename(self.base / 'retained-plan')
+        with self.assertRaises(OSError):
+            self.step('prepare')
+        self.assertFalse(plan.exists())
+        with self.assertRaises(ValueError):
+            self.step('inspect', recover=digest)
 
     def test_real_adoption_lost_responses_and_separately_authorized_undo(self):
         initial = self.step('inspect')
@@ -356,6 +589,101 @@ class SupervisedTests(ObservationFixture, TransactionTestCase):
                 self.step(action)
         self.assertTrue(self.movie.exists())
 
+    def renew_undo(self, later, proof):
+        interval = dict(startsAtMs=later - 1, expiresAtMs=later + 600000)
+        fence = json.loads(self.fence.read_bytes()) | interval
+        path, sha = self.document(fence | dict(observationDigest=proof))
+        self.grant.update(
+            direction='undo',
+            fence=dict(path=str(path), sha256=sha),
+            recoveryHash=proof,
+            **interval,
+        )
+        return sha
+
+    def test_missing_prepare_can_reverse_inspect_without_opening_stores(self):
+        self.assertEqual(self.step('inspect')['inventory'], self.inventory)
+        later = self.grant['expiresAtMs'] + 1000
+        with patch('time.time_ns', return_value=later * 1000000):
+            sha = self.renew_undo(later, '5' * 64)
+            inventory = self.step('inspect')['inventory']
+            self.assertEqual(inventory['runtime']['fenceDigest'], sha)
+            self.assertEqual(inventory['runtime']['basisDigest'], self.manifest)
+            self.assertEqual(inventory['runtime']['startsAtMs'], later - 1)
+            self.assertEqual(inventory['files'], self.inventory['files'])
+            self.assertEqual(self.step('status'), dict(prepared=False, pending=False))
+            with self.assertRaises(ValueError):
+                self.step('lockUndo')
+            self.assertFalse(any(self.state.iterdir()))
+            self.assertFalse((self.config / custody.CONTROL).exists())
+            self.movie.write_bytes(b'changed-before-undo')
+            with self.assertRaises(ValueError):
+                self.step('inspect')
+
+    def test_undo_rehearsal_rotates_proof_for_the_same_campaign_and_lease(self):
+        self.step('prepare')
+        with self.assertRaises(ValueError):
+            self.step('stage', grant=self.grant | dict(recoveryHash='2' * 64))
+        self.step('stage')
+        self.step('adopt')
+        self.grant.update(direction='undo', recoveryHash='3' * 64)
+        locked = self.step('lockUndo')
+        later = self.grant['expiresAtMs'] + 1000
+        with (
+            patch('time.time_ns', return_value=later * 1000000),
+            patch('time.time', return_value=later / 1000),
+        ):
+            sha = self.renew_undo(later, '4' * 64)
+            current = self.step('inspect')['inventory']
+            self.assertEqual(current['runtime']['fenceDigest'], sha)
+            self.assertEqual(current['runtime']['basisDigest'], self.manifest)
+            with self.assertRaises(ValueError):
+                self.step(
+                    'inspect',
+                    grant=self.grant | dict(target=self.target | dict(epoch='other')),
+                )
+            self.assertEqual(self.step('lockUndo'), locked)
+            for action in ('undo', 'verifyUndo', 'finishUndo'):
+                self.step(action)
+            self.assertEqual(self.step('inspect')['inventory']['managed'], [])
+        grants = [load(path) for path in self.state.glob('grant-*')]
+        self.assertEqual(
+            {row['recoveryHash'] for row in grants}, {'c' * 64, '3' * 64, '4' * 64}
+        )
+        self.assertEqual(
+            {row['pin']['forwardRecoveryHash'] for row in grants}, {'c' * 64}
+        )
+        for path, (inode, body) in self.originals.items():
+            self.assertEqual((path.stat().st_ino, path.read_bytes()), (inode, body))
+
+    def test_undo_requires_durable_scope_after_interrupted_custody_creation(self):
+        self.step('prepare')
+        fsync = os.fsync
+
+        def fail(fd):
+            if any(self.depot.iterdir()) and os.path.samestat(
+                os.fstat(fd), self.depot.stat()
+            ):
+                raise OSError('custody directory sync failed')
+            fsync(fd)
+
+        with patch.object(os, 'fsync', fail):
+            with self.assertRaisesRegex(OSError, 'custody directory sync failed'):
+                self.step('stage')
+            (folder,) = self.depot.iterdir()
+            identity = folder.stat()
+            self.grant['direction'] = 'undo'
+            self.step('lockUndo')
+            with self.assertRaisesRegex(OSError, 'custody directory sync failed'):
+                self.step('undo')
+            self.assertFalse(any((self.config / custody.CONTROL).glob('*.undo')))
+        for action in ('undo', 'verifyUndo', 'finishUndo'):
+            self.step(action)
+        self.assertTrue(os.path.samestat(identity, folder.stat()))
+        self.assertEqual(custody.catalog(self.root, self.config), {})
+        for path, (inode, data) in self.originals.items():
+            self.assertEqual((path.stat().st_ino, path.read_bytes()), (inode, data))
+
     def test_interrupted_custody_copy_has_separate_non_serving_evidence(self):
         self.step('prepare')
         self.step('stage')
@@ -375,6 +703,20 @@ class SupervisedTests(ObservationFixture, TransactionTestCase):
             self.step('adopt')
         (partial,) = self.depot.glob('*/partial-*')
         self.assertTrue(self.movie.exists())
+        fsync = os.fsync
+
+        def refuse_partial(fd):
+            if os.path.samestat(os.fstat(fd), partial.stat()):
+                raise OSError('partial custody sync failed')
+            fsync(fd)
+
+        with (
+            patch.object(os, 'fsync', refuse_partial),
+            self.assertRaisesRegex(OSError, 'partial custody sync failed'),
+        ):
+            self.step('adopt')
+        self.assertTrue(self.movie.exists())
+        self.assertFalse(any((self.config / custody.CONTROL).glob('*.apply')))
         self.step('adopt')
         self.assertEqual(len(partial.read_bytes()), 1)
         self.assertIn(

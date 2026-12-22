@@ -10,6 +10,7 @@ from django.db import connection
 from . import migration_custody as custody
 from .migration_adoption import _Operation
 from .migration_barrier import Barrier
+from .migration_bootstrap import stores
 from .migration_bridge import (
     FEATURES,
     REVERSE,
@@ -20,10 +21,9 @@ from .migration_bridge import (
     validate_prior,
 )
 from .migration_effect_io import EffectIO
-from .migration_export import private_file
+from .migration_export import SHA256, private_file
 from .migration_operations import _mount
-from .migration_runtime import identity
-from .migration_storage import journal, load, private, private_directory
+from .migration_storage import _sync, journal, load, private, private_directory
 
 
 SUPERVISED = dict.fromkeys(FEATURES, True) | {
@@ -121,6 +121,18 @@ class _Supervised(_Operation):
         if self.layout.exists():
             allowed.update(self._parked(name).name for name in self.originals)
         require(members['files'].keys() <= allowed)
+        if action in ('adopt', 'undo'):
+            # A stopped stage may leave an unflushed mkdir. A failed copy can
+            # also leave a retained partial without a file or directory sync.
+            # Persist both before any new effects can rely on this custody.
+            _sync(self.work.parent)
+            for name in members['files']:
+                if name.startswith('partial-'):
+                    with (self.work / name).open('rb') as handle:
+                        require(os.fstat(handle.fileno()).st_nlink == 1)
+                        os.fsync(handle.fileno())
+            _sync(self.work)
+            require(custody.members(self.work) == members)
 
     def _record(self, reverse):
         """Bind the private tree for later sealed reads, including interrupted writes."""
@@ -316,54 +328,6 @@ class _UndoBarrier(Barrier):
         )
 
 
-def _stores(session):
-    """Provision only on the first approved prepare. Never silently reset state."""
-    state = session.state
-    path = state / 'migration.sqlite3'
-    ledger = state / 'identity.json'
-    control = session.control
-    barrier = state / 'barrier.sqlite3'
-    initial = not os.path.lexists(ledger)
-    if initial:
-        require(
-            not any(state.iterdir())
-            and not any(session.backup.iterdir())
-            and not any(session.custody.iterdir())
-            and not os.path.lexists(control)
-        )
-        if session.request['action'] != 'prepare':
-            return None
-        for file in [path, state / 'migration.lock']:
-            file.touch(mode=0o600, exist_ok=False)
-        with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True)) as db, db:
-            MigrationService.initialize(db)
-        Barrier.seed(barrier)
-        private_directory(control)
-    else:
-        private_file(ledger)
-        private_file(control / 'identity.json')
-    claims = (_UndoBarrier if session.reverse else Barrier)(barrier)
-    pin = dict(
-        version=1,
-        target=session.grant['target'],
-        host=session.fence['host'],
-        root=session.runtime['mounts']['.'],
-        database=session.runtime['database'],
-        custody=session.grant['custody']['identity'],
-        backup=session.grant['backup']['identity'],
-        state=session.grant['state']['identity'],
-        barrier=claims.marker,
-        ledger=identity(private_file(path)),
-        lock=identity(private_file(state / 'migration.lock')),
-    )
-    if initial:
-        journal(ledger, pin)
-        journal(control / 'identity.json', pin)
-    else:
-        require(load(ledger) == pin and load(control / 'identity.json') == pin)
-    return claims
-
-
 def _validate_items(session):
     evidence = session.evidence
     for key, item in session.items.items():
@@ -390,6 +354,8 @@ def _validate_items(session):
 
 
 def dispatch(session):
+    from .migration_inspect import inspect, refreshed_runtime
+
     _validate_items(session)
     grant, request = session.grant, session.request
     action = request['action']
@@ -400,12 +366,21 @@ def dispatch(session):
         planHash=plan,
         manifestDigest=grant['export']['sha256'],
         items=fingerprint(grant['items']),
+        forwardRecoveryHash=grant['recoveryHash'],
     )
     initial = not os.path.lexists(plan_path)
-    if initial:
+    if initial or session.recover is not None:
         require(action in ('inspect', 'status', 'prepare'))
         session.guard(check_catalog=True)
-    claims = _stores(session)
+    claims = stores(session, pin, _UndoBarrier if session.reverse else Barrier)
+    if session.recover is not None:
+        return dict(
+            version=1,
+            bootstrapDigest=session.recover,
+            grantDigest=session.args.grant_sha256,
+            prepared=False,
+            pending=False,
+        )
     if initial:
         if claims is not None:
             path = session.state / 'migration.sqlite3'
@@ -416,16 +391,27 @@ def dispatch(session):
                     ).fetchone()
                 )
         if action == 'inspect':
+            inventory = session.evidence
+            if session.reverse:
+                # A lost prepare request can leave no plan or stores at all.
+                # The full catalog and generations matched the original above.
+                inventory = inventory | dict(runtime=refreshed_runtime(session))
             return dict(
                 version=1,
                 target=grant['target'],
                 features=SUPERVISED,
-                inventory=session.evidence,
+                inventory=inventory,
             )
         if action == 'status':
             return dict(prepared=False, pending=False)
         journal(plan_path, pin)
     private_file(plan_path)
+    if session.reverse:
+        # MediaNest verifies the same recovery binding for a fresh rehearsal.
+        # Retain the original proof and record the new grant independently.
+        original = load(plan_path)['forwardRecoveryHash']
+        require(SHA256.fullmatch(original))
+        pin['forwardRecoveryHash'] = original
     require(claims is not None and load(plan_path) == pin)
     reversal = session.state / ('reverse-' + plan)
     if os.path.lexists(reversal):
@@ -464,8 +450,6 @@ def dispatch(session):
     if action == 'status':
         return service.status(plan, request['uploadId'])
     if action == 'inspect':
-        from .migration_inspect import inspect
-
         return dict(
             version=1,
             target=grant['target'],
