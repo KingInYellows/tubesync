@@ -1,0 +1,96 @@
+tubesync/sync/management/commands/reset-tasks.py
+  s_7639bfcdaf0b12::t_8ead226b139075 15-17
+tubesync/medianest_bridge/cleanup_hold.py
+  s_7639bfcdaf0b12::t_8ead226b139075 19-26
+config/root/etc/s6-overlay/s6-rc.d/hat-syslog-server/finish
+  s_7639bfcdaf0b12::t_8ead226b139075 6-10
+tubesync/sync/management/commands/full-playlist.py
+  s_7639bfcdaf0b12::t_8ead226b139075 4,46-47
+tubesync/sync/tvshow_nfo.py
+  s_7639bfcdaf0b12::t_8ead226b139075 33,640-641
+tubesync/sync/models/media__tasks.py
+  s_7639bfcdaf0b12::t_8ead226b139075 13,31-32,227-228,348-349,574-575
+tubesync/sync/models/media.py
+  s_7639bfcdaf0b12::t_8ead226b139075 14,1390-1391,1765
+tubesync/sync/management/commands/delete-source.py
+  s_7639bfcdaf0b12::t_8ead226b139075 17-19
+tubesync/sync/management/commands/import-existing-media.py
+  s_7639bfcdaf0b12::t_8ead226b139075 19-21
+tubesync/sync/management/commands/medianest_backfill_plex_sidecars.py
+  s_7639bfcdaf0b12::t_8ead226b139075 323-326
+config/root/etc/s6-overlay/s6-rc.d/tubesync-app-init/run
+  s_7639bfcdaf0b12::t_8ead226b139075 6-13
+tubesync/medianest_bridge/tests/test_cleanup_holds.py
+  s_7639bfcdaf0b12::t_826b026c456ac6 9,35-36,48
+  s_7639bfcdaf0b12::t_220c7fe95e1e62 1-8,10-16,18-34,37-47,49-234
+  s_7639bfcdaf0b12::t_d4d3c85d5944f4 17
+tubesync/sync/management/commands/medianest_plex_naming.py
+  s_7639bfcdaf0b12::t_8ead226b139075 165-168
+tubesync/sync/management/commands/fix-mariadb.py
+  s_7639bfcdaf0b12::t_8ead226b139075 124-126
+config/root/etc/s6-overlay/s6-rc.d/hat-syslog-server/run
+  s_7639bfcdaf0b12::t_8ead226b139075 55-60
+tubesync/sync/signals.py
+  s_7639bfcdaf0b12::t_8ead226b139075 6,23,46,54,131,159-160,342-347,376-377
+tubesync/sync/thumb_key.py
+  s_7639bfcdaf0b12::t_8ead226b139075 7-8,45-46,68-69,83-84
+tubesync/sync/source_delete.py
+  s_7639bfcdaf0b12::t_8ead226b139075 65-68
+tubesync/sync/management/commands/create-tvshow-nfo.py
+  s_7639bfcdaf0b12::t_8ead226b139075 44-46
+tubesync/sync/management/commands/reset-metadata.py
+  s_7639bfcdaf0b12::t_8ead226b139075 13-15
+tubesync/sync/management/commands/sync-missing-metadata.py
+  s_7639bfcdaf0b12::t_8ead226b139075 14-16
+tubesync/sync/management/commands/shrink-metadata.py
+  s_7639bfcdaf0b12::t_8ead226b139075 83-86
+tubesync/sync/tasks.py
+  s_7639bfcdaf0b12::t_8ead226b139075 52,359-360,628-629,720,760-761,887-888,951-952,1143-1144,1201-1202,1264-1265,1295-1296,1363-1364,1675-1677,1700-1701,1727-1728,1809-1810,1902-1903,2028-2029,2176-2177
+tubesync/common/huey.py
+  s_7639bfcdaf0b12::t_8ead226b139075 24,66-67,78-101,161-162,199-200,435-436,765-766,835-836
+  s_7639bfcdaf0b12::t_76f311ba7d23d1 5,12
+tubesync/sync/utils.py
+  s_7639bfcdaf0b12::t_8ead226b139075 11,119-120,139-140
+tubesync/medianest_bridge/shared_removal.py
+  s_7639bfcdaf0b12::t_8ead226b139075 70
+tubesync/common/management/commands/archive_hat_syslog.py
+  s_7639bfcdaf0b12::t_8ead226b139075 84-86
+config/root/usr/local/bin/tubesync-init
+  s_7639bfcdaf0b12::t_1ff9a9d994f9db 9-11
+docs/medianest-holds.md
+  s_7639bfcdaf0b12::t_594fd153b7a99d 30,60-84
+tubesync/medianest_bridge/deletion.py
+  s_7639bfcdaf0b12::t_fabcf720b19a04 29,113,251-252,260-261,291-292,345,398
+tubesync/medianest_bridge/readiness.py
+  s_7639bfcdaf0b12::t_4467e922b6d473 639,709
+tubesync/medianest_bridge/tests/test_runtime_holds.py
+  s_7639bfcdaf0b12::t_f09d5136468557 125-131
+tubesync/medianest_bridge/video_files.py
+  s_7639bfcdaf0b12::t_07bfcc605a4d76 12,25-26,64,122
+tubesync/medianest_bridge/videolist.py
+  s_7639bfcdaf0b12::t_c62db70c7c12c2 41,250,311-312
+tubesync/medianest_bridge/views.py
+  s_7639bfcdaf0b12::t_1db6315af5ed72 379,403-404
+tubesync/medianest_bridge/views_delete.py
+  s_7639bfcdaf0b12::t_95928734ba9e5b 23,46-56,77-78,146-147
+tubesync/medianest_bridge/views_videolist.py
+  s_7639bfcdaf0b12::t_6e8445b900a309 17,151-154
+tubesync/medianest_bridge/views_write.py
+  s_7639bfcdaf0b12::t_b0ba01e99f9f23 35,401-409
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "65be842bf853eac9d4c6c9cc01bc795acb81ffb7",
+  "prompts": {},
+  "sessions": {
+    "s_7639bfcdaf0b12": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b4f-da38-78b3-a590-4022a688f774",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
