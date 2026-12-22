@@ -268,6 +268,7 @@ def verify_target(runtime):
         str(settings.DATABASES['default']['NAME'])
         in (
             str(database),
+            database.as_uri() + '?mode=rw',
             database.as_uri() + '?mode=ro',
             database.as_uri() + '?mode=ro&immutable=1',
         ),

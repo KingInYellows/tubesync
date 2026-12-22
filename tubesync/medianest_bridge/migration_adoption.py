@@ -156,7 +156,7 @@ class _Operation:
 
     def _preflight(self):
         self._siblings(self.originals)
-        require(self.root.stat().st_dev == self.root.parent.stat().st_dev)
+        require(self.root.stat().st_dev == self.work.parent.stat().st_dev)
         db = self.db.snapshot()
         require(bool(db['owner']) == self.reuse)
         require(

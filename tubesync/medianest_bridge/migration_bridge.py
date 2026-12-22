@@ -262,8 +262,22 @@ class MigrationService:
         require(type(expires) is int and self.clock() < expires)
         require(self.approved(plan, item, expires, action in REVERSE))
 
-    def execute(self, body):
+    @staticmethod
+    def initialize(db):
+        db.execute(
+            'CREATE TABLE IF NOT EXISTS event(plan, upload, scope, step, receipt, PRIMARY KEY(plan,upload,step))'
+        )
+        db.execute('CREATE TABLE IF NOT EXISTS fence(scope PRIMARY KEY,token,expiry)')
+        db.execute(
+            'CREATE TABLE IF NOT EXISTS release_check('
+            'scope,step,token,proof_hash,PRIMARY KEY(scope,step))'
+        )
+
+    def _check_features(self):
         require(all(self.features.get(k) is True for k in FEATURES))
+
+    def execute(self, body):
+        self._check_features()
         require(
             set(body)
             == {'version', 'action', 'target', 'planHash', 'expiresAtMs', 'item'}
@@ -290,16 +304,7 @@ class MigrationService:
         ):
             fcntl.flock(lock, fcntl.LOCK_EX)
             self._check_approval(plan, item, expires, action)
-            db.execute(
-                'CREATE TABLE IF NOT EXISTS event(plan, upload, scope, step, receipt, PRIMARY KEY(plan,upload,step))'
-            )
-            db.execute(
-                'CREATE TABLE IF NOT EXISTS fence(scope PRIMARY KEY,token,expiry)'
-            )
-            db.execute(
-                'CREATE TABLE IF NOT EXISTS release_check('
-                'scope,step,token,proof_hash,PRIMARY KEY(scope,step))'
-            )
+            self.initialize(db)
             steps = {}
             for prior, step, result in db.execute(
                 'SELECT scope,step,receipt FROM event WHERE plan=? AND upload=? ORDER BY rowid',

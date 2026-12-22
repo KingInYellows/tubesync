@@ -25,6 +25,7 @@ from django_huey import get_queue
 
 from sync.choices import TaskQueue, Val
 
+from . import migration_custody as custody
 from .models import VideoFileRemoval
 from .retention import retain_record, retire_receipt, workspace
 from .videolist import VIDEO_ID_PATTERN
@@ -82,6 +83,10 @@ def _files(dataset):
 
 def _mount():
     root = Path(settings.DOWNLOAD_ROOT).absolute()
+    try:
+        custody.pin(root, settings.CONFIG_BASE_DIR)
+    except (ValueError, TypeError, KeyError) as error:
+        raise InventoryHold('LEGACY_CUSTODY_UNVERIFIED') from error
     dirs = [root]
     if settings.SOURCE_DOWNLOAD_DIRECTORY_PREFIX:
         video = root / settings.DOWNLOAD_VIDEO_DIR
@@ -231,6 +236,11 @@ def _index(db, root):
     cache = root / 'cache'
     temp = getattr(settings, 'YOUTUBE_DL_TEMPDIR', None)
     configured_cache = bool(temp) and Path(temp) == cache
+    try:
+        protected = custody.catalog(root, settings.CONFIG_BASE_DIR)
+    except (ValueError, TypeError, KeyError) as error:
+        raise InventoryHold('LEGACY_CUSTODY_UNVERIFIED') from error
+    remaining = dict(protected)
     for directory, dirs, files in root.walk(on_error=_raise):
         if directory == cache and '.ignore' in dirs:
             raise InventoryHold('LEGACY_INVENTORY_INCOMPLETE')
@@ -246,6 +256,12 @@ def _index(db, root):
             info = path.lstat()
             if not stat.S_ISREG(info.st_mode):
                 raise InventoryHold('LEGACY_INVENTORY_INCOMPLETE')
+            if path.is_relative_to(root / custody.DEPOT):
+                if remaining.pop(
+                    str(path.relative_to(root)), None
+                ) != custody._generation(info):
+                    raise InventoryHold('LEGACY_CUSTODY_UNVERIFIED')
+                continue
             if (
                 configured_cache
                 and directory == cache
@@ -264,6 +280,8 @@ def _index(db, root):
                 # Includes unfinished .part files and unknown containers.
                 raise InventoryHold('LEGACY_INVENTORY_INCOMPLETE')
 
+    if remaining or protected != custody.catalog(root, settings.CONFIG_BASE_DIR):
+        raise InventoryHold('LEGACY_CUSTODY_UNVERIFIED')
     db.execute("""
         INSERT OR IGNORE INTO held SELECT upload FROM media m
         WHERE NOT EXISTS (
