@@ -1,0 +1,27 @@
+tubesync/medianest_bridge/docs/shared-reads.md
+  s_7639bfcdaf0b12::t_39b76202b7251a 94-101
+tubesync/medianest_bridge/tests/test_caption_recovery.py
+  s_7639bfcdaf0b12::t_39b76202b7251a 403,409-416,419,421,423,427-428,435-512
+  s_7639bfcdaf0b12::t_cee729efcd1fc4 420,422
+tubesync/medianest_bridge/acquisition.py
+  s_7639bfcdaf0b12::t_cb6c16c5242522 457,461
+tubesync/medianest_bridge/publication.py
+  s_7639bfcdaf0b12::t_cb6c16c5242522 3,15,73-110
+  s_7639bfcdaf0b12::t_94d374cbd646eb 111-112
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b41981a26f91522fef30dcec10b41a7c572faa2c",
+  "prompts": {},
+  "sessions": {
+    "s_7639bfcdaf0b12": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b4f-da38-78b3-a590-4022a688f774",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
