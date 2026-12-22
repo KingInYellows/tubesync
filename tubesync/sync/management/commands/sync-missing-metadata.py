@@ -11,6 +11,9 @@ class Command(BaseCommand):
     help = 'Syncs missing metadata (such as nfo files) if source settings are updated'
 
     def handle(self, *args, **options):
+        from medianest_bridge.cleanup_hold import require_cleanup_allowed
+
+        require_cleanup_allowed()
         log.info('Syncing missing metadata...')
         sources = Source.objects.filter(Q(copy_thumbnails=True) | Q(write_json=True) | Q(write_nfo=True))
         for source in sources.order_by('name'):

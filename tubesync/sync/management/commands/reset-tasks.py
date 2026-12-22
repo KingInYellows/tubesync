@@ -12,6 +12,9 @@ class Command(BaseCommand):
     help = 'Resets all tasks'
 
     def handle(self, *args, **options):
+        from medianest_bridge.cleanup_hold import require_cleanup_allowed
+
+        require_cleanup_allowed()
         log.info('Resettings all tasks...')
         for queue_name in (DJANGO_HUEY or {}).get('queues', {}):
             h_q_reset_tasks(queue_name, maint_func=h_q_reset_maint_func)

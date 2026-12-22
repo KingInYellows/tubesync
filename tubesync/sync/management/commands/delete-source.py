@@ -14,6 +14,9 @@ class Command(BaseCommand):
         parser.add_argument('--source', action='store', required=True, type=str, help=_('Source UUID'))
 
     def handle(self, *args, **options):
+        from medianest_bridge.cleanup_hold import require_cleanup_allowed
+
+        require_cleanup_allowed()
         try:
             source_uuid = uuid.UUID(hex=options.get('source'))
         except (TypeError, ValueError) as e:

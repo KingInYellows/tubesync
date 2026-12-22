@@ -26,6 +26,7 @@ from sync.choices import IndexSchedule
 from sync.models import Source
 
 from . import policy
+from .cleanup_hold import cleanup_held
 
 # MediaNest names every source it creates `acq-src-<canonicalKey>` (its
 # deriveInjectiveName(); see sync/management/commands/
@@ -109,7 +110,7 @@ def is_pending_deletion(source):
 
 def deletion_will_remove_files(media_source):
     '''Whether TubeSync's task will delete the folder of this hidden row.'''
-    if policy.protected():
+    if cleanup_held() or policy.protected():
         return False
     if media_source.delete_removed_media:
         return True
@@ -247,6 +248,8 @@ def _ignore_missing(function, path, exc):
 
 
 def _remove_tree(path):
+    if cleanup_held():
+        return
     try:
         shutil.rmtree(path, onexc=_ignore_missing)
     except OSError:
@@ -254,6 +257,8 @@ def _remove_tree(path):
 
 
 def _remove_in_background(paths):
+    if cleanup_held():
+        return
     thread = threading.Thread(
         target=lambda: [_remove_tree(p) for p in paths],
         name='medianest-bridge-folder-delete',
@@ -283,6 +288,8 @@ def recover_stale_pending():
         Moves each stale `pending-` entry back to its original folder (or,
         when that folder exists again, to `kept-...`). Never deletes.
     '''
+    if cleanup_held():
+        return
     now = time.time()
     for parent, entry in _pending_entries():
         try:
@@ -335,7 +342,7 @@ def sweep_leftover_trash(*, background=True, recover=True):
         recover=False, stale `pending-` entries are left for the next call
         (the caller already recovered them and decided on what it saw).
     '''
-    if policy.protected():
+    if cleanup_held() or policy.protected():
         return 0
     pending = leftover_trash(recover=recover)
     if pending and background:
@@ -388,7 +395,7 @@ def delete_folders(folders, *, background=True, claimed=None):
         true (a source was created for this folder in the meantime), the
         folders are moved back and FolderClaimed is raised.
     '''
-    if policy.protected():
+    if cleanup_held() or policy.protected():
         raise FolderRefused('managed files are protected')
     removed = []
     moves = []

@@ -41,6 +41,9 @@ class Command(BaseCommand):
         parser.add_argument('--name', default=list(), nargs='*')
 
     def handle(self, *args, **options):
+        from medianest_bridge.cleanup_hold import require_cleanup_allowed
+
+        require_cleanup_allowed()
         channel_id = options['channel_id']
         channel_name = ' '.join(options['name']).strip()
         key = options['id']

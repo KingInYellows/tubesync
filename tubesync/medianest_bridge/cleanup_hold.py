@@ -16,3 +16,11 @@ def workers_held():
 def plex_scan_held():
     """Keep Plex registered while preventing explicit dispatch."""
     return os.getenv('MEDIANEST_PLEX_SCAN_HOLD', 'false') != 'false'
+
+
+def require_cleanup_allowed():
+    """Stop destructive management commands, including call_command invocations."""
+    if cleanup_held():
+        from django.core.management.base import CommandError
+
+        raise CommandError('Cleanup is held.')

@@ -30,6 +30,7 @@ from common.utils import clean_emoji
 
 from .models._private import _nfo_element
 from .utils import write_text_file
+from medianest_bridge.cleanup_hold import cleanup_held
 
 
 # resolve_show_title()'s process-local cache: source.pk -> (expires_at, title)
@@ -636,6 +637,8 @@ def write_tvshow_nfo(source, raise_errors=False):
         just to close that narrow window, so we accept this self-healing
         race instead.
     '''
+    if cleanup_held():
+        return False
     try:
         content = _tvshow_nfo_content_to_write(source)
         # Every call is a refresh point for this process's

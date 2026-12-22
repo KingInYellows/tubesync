@@ -636,8 +636,7 @@ _youtube_cache = {'expires_at': 0.0, 'component': None}
 
 
 def _youtube_probe_enabled():
-    from common.utils import getenv
-    return 'false' != getenv('MEDIANEST_BRIDGE_YOUTUBE_PROBE_ENABLED', 'true').strip().lower()
+    return os.getenv('MEDIANEST_BRIDGE_YOUTUBE_PROBE_ENABLED', 'true') == 'true'
 
 
 def _fetch_youtube_probe_response():
@@ -707,7 +706,7 @@ def check_youtube():
     if not _youtube_probe_enabled():
         return _status(
             'not_configured',
-            detail='MEDIANEST_BRIDGE_YOUTUBE_PROBE_ENABLED=false -- probe '
+            detail='MEDIANEST_BRIDGE_YOUTUBE_PROBE_ENABLED is not true -- probe '
                    'disabled by operator (correct for any deployment not '
                    'using the shared-egress-namespace wiring; see this '
                    'module\'s docstring)',

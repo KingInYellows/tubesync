@@ -16,6 +16,9 @@ class Command(BaseCommand):
     extra_extensions = ('mp3', 'mp4', 'avi')
 
     def handle(self, *args, **options):
+        from medianest_bridge.cleanup_hold import require_cleanup_allowed
+
+        require_cleanup_allowed()
         from medianest_bridge import policy
         if policy.protected():
             raise CommandError('Legacy file changes disabled on a protected dataset')

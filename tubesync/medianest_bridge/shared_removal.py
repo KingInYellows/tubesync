@@ -67,6 +67,7 @@ def _withdraw(media):
     # must get a fresh UUID, distinct from this detached occurrence.
     media.skip = media.manual_skip = True
     if is_videolist(media.source):
+        media._retire_shared_occurrence = True
         media.delete()
     else:
         Media.objects.filter(pk=media.pk).update(skip=True, manual_skip=True)

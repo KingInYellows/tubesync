@@ -122,6 +122,13 @@ class OperationHoldTest(BridgeTestCase):
                 self.assertEqual(workers_held(), value not in ('false', None))
                 self.assertEqual(plex_scan_held(), value not in ('false', None))
 
+    def test_probe_requires_explicit_true_if_set(self):
+        for value in ('true', 'TRUE', 'false', 'typo', ' true ', '', None):
+            with env_override(MEDIANEST_BRIDGE_YOUTUBE_PROBE_ENABLED=value):
+                self.assertEqual(
+                    readiness._youtube_probe_enabled(), value in ('true', None)
+                )
+
     def test_worker_commands_fail_before_django(self):
         with env_override(MEDIANEST_WORKERS_HELD='true'):
             for command in (

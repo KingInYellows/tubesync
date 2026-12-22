@@ -10,6 +10,9 @@ class Command(BaseCommand):
     help = 'Resets all media item metadata'
 
     def handle(self, *args, **options):
+        from medianest_bridge.cleanup_hold import require_cleanup_allowed
+
+        require_cleanup_allowed()
         log.info('Resetting all media metadata...')
         # Delete all metadata
         Metadata.objects.all().delete()

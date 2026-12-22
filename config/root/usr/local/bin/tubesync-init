@@ -6,7 +6,9 @@ bundles=/etc/s6-overlay/user-bundles.d/user/contents.d
 parked=/etc/s6-overlay/.medianest-held
 workers="${MEDIANEST_WORKERS_HELD-false}"
 if [[ "$workers" != false || "${MEDIANEST_CLEANUP_HOLD-false}" != false ]]; then
-    if [[ "${TUBESYNC_RESET_CONFIG_DIR-}" != False || "${TUBESYNC_RESET_DOWNLOAD_DIR-}" != False ]]; then
+    reset_config="${TUBESYNC_RESET_CONFIG_DIR-}"
+    reset_downloads="${TUBESYNC_RESET_DOWNLOAD_DIR-}"
+    if [[ "${reset_config,,}" != false || "${reset_downloads,,}" != false ]]; then
         echo 'A hold requires TUBESYNC_RESET_CONFIG_DIR=False and TUBESYNC_RESET_DOWNLOAD_DIR=False.' >&2
         exit 1
     fi

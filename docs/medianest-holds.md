@@ -27,7 +27,7 @@ and recovery. Never run an older writer against a protected dataset.
    on an isolated copy. Environment changes cannot interrupt an in-flight job.
 2. Complete approved schema work offline. Prepare directories for the runtime
    UID/GID. The worker hold runs only `migrate --check` at startup. A pending
-   migration is a failed start. Both reset flags must be exactly `False` when
+   migration is a failed start. Both reset flags must be `False` (case insensitive) when
    the cleanup or worker hold is active.
 3. Recreate with the settings above and the image's unmodified entrypoint.
    Before s6 compiles the service graph the entrypoint parks the two consumer
@@ -57,3 +57,28 @@ queued tasks. If a release needs zero registrations, keep it blocked until
 reversible isolation is separately performed and verified. Check all running,
 pending and scheduled scan work before any transition. The switch cannot
 stop Plex's own scheduled, automatic or external scans.
+
+## Cleanup containment
+
+While held, the legacy source, video and folder delete routes return 409.
+Both source deletion capabilities are false. Pending receipts stay pending
+and the folder recovery, trash sweep and background deletion paths leave
+their trees in place. Shared membership detach remains available through its
+normal writer checks with files kept. No automatic removal of hidden sources,
+expired media or missing playlist items runs. Already queued legacy downloads,
+upgrades, renames and bulk sidecar refreshes stop before touching media.
+New shared acquisitions use the generation-specific publication path. A
+missing cached thumbnail may still be added, without replacing an older one.
+
+The hold also stops task resets, result/history pruning, log rotation, legacy
+metadata cleanup commands and the sidecar or Plex naming apply commands.
+The log viewer database and queue results can grow. Monitor free space and
+pause work before consuming the recovery reserve. A queue on a legacy schema
+refuses startup instead of being converted. A hold is application containment.
+Restrict shell access, maintain independently protected copies, disable
+external disposal and verify all queue files, sidecars, results, pending jobs
+and schedules before and after every start.
+
+The readiness YouTube probe retains the legacy default when its setting is
+absent. When supplied only the exact value `true` enables the probe, and the
+worker hold always suppresses it.

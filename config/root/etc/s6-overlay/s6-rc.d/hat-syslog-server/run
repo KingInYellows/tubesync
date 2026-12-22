@@ -52,6 +52,12 @@ case "${TUBESYNC_SYSLOG_DB_ARCHIVE:-false}" in
     *) echo "hat-syslog-server: TUBESYNC_SYSLOG_DB_ARCHIVE must be true or false; archiving stays off" >&2 ;;
 esac
 
+# hat.syslog.server.backend disables automatic trimming at high_size <= 0.
+if [[ "${MEDIANEST_CLEANUP_HOLD-false}" != false ]]; then
+    HIGH=0
+    ARCHIVE=()
+fi
+
 exec s6-setuidgid app \
     hat-syslog-server --log-level 'INFO' \
         --ui-addr 'http://127.0.0.1:23020' \

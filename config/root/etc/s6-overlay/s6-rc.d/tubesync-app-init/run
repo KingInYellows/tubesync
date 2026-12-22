@@ -3,18 +3,19 @@
 # Copy local_settings.py for the user
 if [ -f /config/tubesync/local_settings.py ]
 then
-    # from the image for an example or comparison
-    cp -v -p /app/tubesync/local_settings.py \
-        /config/tubesync/local_settings.py.image
+    # Avoid overwriting an earlier recovery copy on a held restart.
+    if [[ "${MEDIANEST_CLEANUP_HOLD-false}" == false ]]
+    then
+        cp -v -p /app/tubesync/local_settings.py \
+            /config/tubesync/local_settings.py.image
+        chown app:app /config/tubesync/local_settings.py.image
+        chmod 0755 /config/tubesync/local_settings.py.image
+    fi
 
     # to the image to apply the user's settings
     cp -v -p /config/tubesync/local_settings.py \
         /app/tubesync/local_settings.py
 
-    chown app:app \
-        /config/tubesync/local_settings.py.image
-    chmod 0755 \
-        /config/tubesync/local_settings.py.image
 fi
 
 # Reset permissions

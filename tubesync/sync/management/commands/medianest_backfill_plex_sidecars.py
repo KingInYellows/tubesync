@@ -320,6 +320,10 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        from medianest_bridge.cleanup_hold import require_cleanup_allowed
+
+        if options['apply']:
+            require_cleanup_allowed()
         from medianest_bridge import policy
         if options['apply'] and policy.protected():
             raise CommandError('Legacy file changes disabled on a protected dataset')
