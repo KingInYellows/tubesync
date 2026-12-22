@@ -112,6 +112,14 @@ class Barrier:
         """Initialize once in a new lab. Starting a service never creates state."""
         return cls(db_path, _seed=True)
 
+    @staticmethod
+    def initialize(db, marker):
+        for statement in SCHEMA.strip().split(';'):
+            if statement.strip():
+                db.execute(statement)
+        db.execute('CREATE TABLE identity (marker TEXT PRIMARY KEY)')
+        db.execute('INSERT INTO identity VALUES (?)', (marker,))
+
     def __init__(self, db_path, *, _seed=False):
         self.path = Path(db_path)
         pin = self.path.with_suffix('.identity')
@@ -133,11 +141,7 @@ class Barrier:
             if _seed:
                 self.marker = uuid4().hex
                 with self._transaction(initialize=True) as db:
-                    for statement in SCHEMA.strip().split(';'):
-                        if statement.strip():
-                            db.execute(statement)
-                    db.execute('CREATE TABLE identity (marker TEXT PRIMARY KEY)')
-                    db.execute('INSERT INTO identity VALUES (?)', (self.marker,))
+                    self.initialize(db, self.marker)
                 fd = os.open(pin, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, 'w') as stream:
                     json.dump([*self.identity, self.marker], stream)

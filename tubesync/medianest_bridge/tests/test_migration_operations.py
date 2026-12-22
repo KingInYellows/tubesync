@@ -1,6 +1,7 @@
 """Supervised command with real Django ownership, isolated stores and no provider."""
 
 from argparse import Namespace
+import hashlib
 import json
 import os
 from unittest.mock import patch
@@ -14,6 +15,7 @@ from sync.models import Media, MediaServer
 
 from .. import (
     legacy_inventory,
+    migration_bootstrap as bootstrap,
     migration_custody as custody,
     migration_observation as observation,
     migration_operations as command,
@@ -138,10 +140,11 @@ class SupervisedTests(ObservationFixture, TransactionTestCase):
         authority, pin = self.document(grant)
         return Namespace(request=path, sha256=sha, grant=authority, grant_sha256=pin)
 
-    def step(self, action, **kwargs):
+    def step(self, action, *, recover=None, **kwargs):
         # The dedicated operator starts in query-only mode. Reuse Django's
         # isolated connection only in this test, returning it to the runner.
         args = self.args(action, **kwargs)
+        args.recover_bootstrap = recover
         with connection.cursor() as cursor:
             cursor.execute('PRAGMA query_only=ON')
             try:
@@ -151,6 +154,162 @@ class SupervisedTests(ObservationFixture, TransactionTestCase):
                 return result
             finally:
                 cursor.execute('PRAGMA query_only=OFF')
+
+    def stop_bootstrap(self, name, *, before=False, recover=None):
+        """Kill the writer at publication, before context managers can unwind."""
+        link = os.link
+
+        def stop(source, destination, **kwargs):
+            if before and destination == name:
+                os._exit(73)
+            link(source, destination, **kwargs)
+            if destination == name:
+                os._exit(73)
+
+        pid = os.fork()
+        if not pid:
+            with patch.object(os, 'link', stop):
+                try:
+                    self.step('inspect' if recover else 'prepare', recover=recover)
+                finally:
+                    os._exit(99)
+        self.assertEqual(os.waitpid(pid, 0)[1], 73 << 8)
+
+    def test_bootstrap_stops_at_atomic_boundaries_and_renews_only_for_recovery(self):
+        self.stop_bootstrap(bootstrap.INTENT, before=True)
+        self.assertFalse(any(self.state.iterdir()))
+        self.assertEqual(self.step('inspect')['inventory'], self.inventory)
+        self.stop_bootstrap(bootstrap.INTENT)
+        intent = self.state / bootstrap.INTENT
+        digest = hashlib.sha256(intent.read_bytes()).hexdigest()
+        for action in ('inspect', 'status', 'prepare'):
+            with self.assertRaises(ValueError):
+                self.step(action)
+        for change in (
+            dict(recoveryHash='2' * 64),
+            dict(digest='3' * 64),
+        ):
+            with self.assertRaises(ValueError):
+                self.step('inspect', recover=digest, grant=self.grant | change)
+        with self.assertRaises(ValueError):
+            self.step('inspect', recover='1' * 64)
+        with self.assertRaises(ValueError):
+            self.step('prepare', recover=digest)
+        self.assertEqual(list(self.state.iterdir()), [intent])
+        for path in (self.config, self.state):
+            with (
+                command._exclusive(path, runtime.identity(path.stat())),
+                self.assertRaises(BlockingIOError),
+            ):
+                self.step('inspect', recover=digest)
+        self.stop_bootstrap('migration.sqlite3', before=True, recover=digest)
+        self.stop_bootstrap('migration.sqlite3', recover=digest)
+        ledger = self.state / 'migration.sqlite3'
+        original = ledger.read_bytes(), ledger.stat().st_ino
+        self.stop_bootstrap('identity.json', recover=digest)
+        self.assertTrue((self.state / 'identity.json').is_file())
+        self.assertFalse((self.config / custody.CONTROL).exists())
+        self.stop_bootstrap('identity.json', recover=digest)
+        (stage,) = self.config.glob(bootstrap.PENDING + '*')
+        self.assertTrue((stage / 'identity.json').is_file())
+        with self.assertRaises(ValueError):
+            self.step('prepare')
+        later = self.grant['expiresAtMs'] + 1000
+        with (
+            patch('time.time_ns', return_value=later * 1000000),
+            patch('time.time', return_value=later / 1000),
+        ):
+            with self.assertRaises(ValueError):
+                self.step('inspect', recover=digest)
+            sha = self.renew_undo(later, '4' * 64)
+            result = self.step('inspect', recover=digest)
+            self.assertEqual(result['bootstrapDigest'], digest)
+            self.assertFalse(result['prepared'] or result['pending'])
+            self.assertEqual(original, (ledger.read_bytes(), ledger.stat().st_ino))
+            self.assertEqual(self.step('status'), dict(prepared=False, pending=False))
+            current = self.step('inspect')['inventory']
+            self.assertEqual(current['runtime']['fenceDigest'], sha)
+            self.assertEqual(current['runtime']['basisDigest'], self.manifest)
+            with self.assertRaises(ValueError):
+                self.step('lockUndo')
+            with self.assertRaises(ValueError):
+                self.step('inspect', recover=digest)
+        self.assertEqual(custody.catalog(self.root, self.config), {})
+        self.assertFalse(any(self.backup.iterdir()))
+        self.assertFalse(ManagedUpload.objects.exists())
+        for path, (inode, body) in self.originals.items():
+            self.assertEqual((path.stat().st_ino, path.read_bytes()), (inode, body))
+
+    def test_bootstrap_recovery_never_claims_prepare_was_sent(self):
+        self.stop_bootstrap('barrier.sqlite3')
+        digest = hashlib.sha256(
+            (self.state / bootstrap.INTENT).read_bytes()
+        ).hexdigest()
+        self.step('inspect', recover=digest)
+        self.assertEqual(self.step('status'), dict(prepared=False, pending=False))
+        receipt = self.step('prepare')
+        self.assertEqual(self.step('prepare'), receipt)
+        self.assertTrue(self.step('status')['prepared'])
+        with self.assertRaises(ValueError):
+            self.step('inspect', recover=digest)
+
+    def test_bootstrap_refuses_replaced_empty_database_and_unknown_files(self):
+        self.stop_bootstrap('migration.sqlite3')
+        digest = hashlib.sha256(
+            (self.state / bootstrap.INTENT).read_bytes()
+        ).hexdigest()
+        ledger = self.state / 'migration.sqlite3'
+        original = self.base / 'retained-ledger'
+        ledger.rename(original)
+        ledger.write_bytes(original.read_bytes())
+        ledger.chmod(0o600)
+        with self.assertRaises(ValueError):
+            self.step('inspect', recover=digest)
+        self.assertEqual(ledger.read_bytes(), original.read_bytes())
+        ledger.rename(self.base / 'unverified-copy')
+        original.rename(ledger)
+        side = self.state / 'migration.sqlite3-journal'
+        side.write_bytes(b'unverified')
+        with self.assertRaises(ValueError):
+            self.step('inspect', recover=digest)
+        self.assertEqual(side.read_bytes(), b'unverified')
+        self.assertFalse((self.state / 'migration.lock').exists())
+        self.assertFalse((self.config / custody.CONTROL).exists())
+
+    def test_bootstrap_rechecks_earlier_images_before_activating_registry(self):
+        check = command.Session.guard
+        ledger = self.state / 'migration.sqlite3'
+
+        def change_after_verification(session, **kwargs):
+            check(session, **kwargs)
+            if kwargs.get('check_catalog') and (self.state / 'identity.json').exists():
+                with ledger.open('ab') as handle:
+                    handle.write(b'drift')
+
+        with (
+            patch.object(command.Session, 'guard', change_after_verification),
+            self.assertRaises(ValueError),
+        ):
+            self.step('prepare')
+        self.assertTrue(ledger.read_bytes().endswith(b'drift'))
+        self.assertFalse((self.config / custody.CONTROL).exists())
+        self.assertTrue(any(self.config.glob(bootstrap.PENDING + '*')))
+        with self.assertRaises(ValueError):
+            self.step('prepare')
+
+    def test_activated_bootstrap_cannot_recreate_its_missing_first_plan(self):
+        self.stop_bootstrap('migration.sqlite3')
+        digest = hashlib.sha256(
+            (self.state / bootstrap.INTENT).read_bytes()
+        ).hexdigest()
+        self.step('inspect', recover=digest)
+        plan = self.state / ('plan-' + self.grant['digest'])
+        plan.rename(self.base / 'retained-plan')
+        with self.assertRaises(OSError):
+            self.step('prepare')
+        self.assertFalse(plan.exists())
+        with self.assertRaises(ValueError):
+            self.step('inspect', recover=digest)
 
     def test_real_adoption_lost_responses_and_separately_authorized_undo(self):
         initial = self.step('inspect')

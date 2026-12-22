@@ -1,6 +1,7 @@
 """One private, supervised TubeSync migration request. No installed HTTP route."""
 
 import argparse
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -159,6 +160,12 @@ class Session:
         self.grant = grant = _request(args.grant, args.grant_sha256)
         self.request = _request(args.request, args.sha256)
         self.items = _approve(grant, self.request)
+        self.recover = getattr(args, 'recover_bootstrap', None)
+        if self.recover is not None:
+            check(
+                self.request['action'] == 'inspect' and SHA256.fullmatch(self.recover),
+                'bootstrap-scope',
+            )
         self.reverse = grant['direction'] == 'undo'
         self.writing = self.request['action'] not in ('inspect', 'status')
         self.deadline = time.monotonic() + grant['expiresAtMs'] / 1000 - time.time()
@@ -178,6 +185,7 @@ class Session:
             'unsealed-runtime',
         )
         self.root, self.config = Path(state['downloadRoot']), Path(state['configRoot'])
+        self.config_identity = identity(self.config.stat())
         self.control = self.config / CONTROL
         self.custody = self.root / DEPOT
         self.state = Path(grant['state']['directory'])
@@ -279,7 +287,9 @@ class Session:
         video = self.root / 'video'
         database = self.config / 'db.sqlite3'
         check(
-            video.resolve(strict=True) == video
+            self.config.resolve(strict=True) == self.config
+            and identity(self.config.stat()) == self.config_identity
+            and video.resolve(strict=True) == video
             and self.runtime['mounts']['video'] == identity(video.stat())
             and self.runtime['mounts']['.'] == identity(self.root.stat())
             and self.runtime['database'] == identity(source_file(database))
@@ -312,15 +322,25 @@ class Session:
         self.budget()
 
 
-def run(args):
-    session = Session(args)
-    lock = os.open(session.state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+@contextmanager
+def _exclusive(path, expected):
+    lock = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        check(
-            identity(os.fstat(lock)) == session.grant['state']['identity'],
-            'store-changed',
-        )
+        check(identity(os.fstat(lock)) == expected, 'store-changed')
+        yield
+    finally:
+        os.close(lock)
+
+
+def run(args):
+    session = Session(args)
+    # Both roots participate even before a controller ledger exists. A dead
+    # process releases its locks. Timeouts never transfer their ownership.
+    with (
+        _exclusive(session.config, session.config_identity),
+        _exclusive(session.state, session.grant['state']['identity']),
+    ):
         from .migration_observation import _bootstrap
 
         _bootstrap(session.runtime, operator=True)
@@ -330,8 +350,6 @@ def run(args):
         result = dispatch(session)
         session.guard()
         return result
-    finally:
-        os.close(lock)
 
 
 def main():
@@ -340,6 +358,7 @@ def main():
     parser.add_argument('--sha256', required=True)
     parser.add_argument('--grant', type=Path, required=True)
     parser.add_argument('--grant-sha256', required=True)
+    parser.add_argument('--recover-bootstrap', metavar='APPROVED_INTENT_SHA256')
     args = parser.parse_args()
     os.umask(0o077)
     try:
