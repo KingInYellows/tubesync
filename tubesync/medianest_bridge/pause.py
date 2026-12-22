@@ -48,6 +48,7 @@ from common.logger import log
 from sync.choices import IndexSchedule, Val
 from sync.models import Source
 
+from .retention import retain_record
 from . import config
 from .sync_dedup import schedule_sync_now_index
 from .videolist import is_videolist
@@ -121,6 +122,7 @@ def _write_record(source, record):
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
             json.dump(record, handle)
+        retain_record(_record_path(source))
         os.replace(tmp_name, _record_path(source))
     except BaseException:
         try:
@@ -153,6 +155,7 @@ def restore_record(source, snapshot):
     '''
     if snapshot is None:
         try:
+            retain_record(_record_path(source))
             _record_path(source).unlink()
         except FileNotFoundError:
             pass
@@ -163,6 +166,7 @@ def restore_record(source, snapshot):
     try:
         with os.fdopen(fd, 'wb') as handle:
             handle.write(snapshot)
+        retain_record(_record_path(source))
         os.replace(tmp_name, _record_path(source))
     except BaseException:
         try:
@@ -212,6 +216,7 @@ def _remove_matching_record(source_pk, resumed_from):
         if source is None or _record_bytes(source) != resumed_from:
             return
         try:
+            retain_record(_record_path(source))
             _record_path(source).unlink()
         except FileNotFoundError:
             pass

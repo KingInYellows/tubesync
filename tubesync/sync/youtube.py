@@ -12,12 +12,15 @@ from common.errors import FormatUnavailableError
 from common.logger import log
 from common.utils import mkdir_p
 from contextlib import contextmanager
+from functools import partial
 from copy import deepcopy
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 from urllib.parse import urlsplit, parse_qs
 
 from django.conf import settings
+from medianest_bridge.cleanup_hold import cleanup_held, workers_held
+from medianest_bridge.retention import keep_raw_stream, raw_metadata_directory
 from .choices import Val, FileExtension
 from .hooks import postprocessor_hook, progress_hook
 import yt_dlp
@@ -35,8 +38,11 @@ _youtubedl_tempdir = getattr(settings, 'YOUTUBE_DL_TEMPDIR', None)
 if _youtubedl_tempdir:
     _youtubedl_tempdir = str(_youtubedl_tempdir)
     _youtubedl_tempdir_path = Path(_youtubedl_tempdir)
-    mkdir_p(_youtubedl_tempdir_path)
-    (_youtubedl_tempdir_path / '.ignore').touch(exist_ok=True)
+    # Even a read-only management command imports this module. Leave old
+    # scratch and any existing marker (including links) untouched on hold.
+    if not cleanup_held() and not workers_held():
+        mkdir_p(_youtubedl_tempdir_path)
+        (_youtubedl_tempdir_path / '.ignore').touch(exist_ok=True)
     _paths = _defaults.get('paths', {})
     _paths.update({ 'temp': _youtubedl_tempdir, })
     _defaults['paths'] = _paths
@@ -256,7 +262,11 @@ def get_media_info(url, /, *, days=None, info_json=None):
     user_set = lambda k, d, default=NoDefaultValue: d[k] if k in d.keys() else default
     default_paths = user_set('paths', default_opts.__dict__, dict())
     paths = user_set('paths', opts, default_paths)
-    if 'temp' in paths:
+    if cleanup_held():
+        # Avoid every existing info.json, including configured cache paths.
+        raw = raw_metadata_directory(settings.CONFIG_BASE_DIR, settings.DOWNLOAD_ROOT)
+        paths = {key: str(raw) for key in ('temp', 'home', 'infojson')}
+    elif 'temp' in paths:
         temp_dir_obj = TemporaryDirectory(prefix='.yt_dlp-', dir=paths['temp'])
         temp_dir_path = Path(temp_dir_obj.name)
         (temp_dir_path / '.ignore').touch(exist_ok=True)
@@ -278,16 +288,20 @@ def get_media_info(url, /, *, days=None, info_json=None):
     extractor_args['youtubetab'] = ea_ytt_dict
     default_postprocessors = user_set('postprocessors', default_opts.__dict__, list())
     postprocessors = user_set('postprocessors', opts, default_postprocessors)
-    postprocessors.append(dict(
-        key='Exec',
-        when='playlist',
-        exec_cmd="/usr/bin/env python3 /app/manage.py full-playlist %(id)q '%(playlist_count)d'",
-    ))
+    if not cleanup_held():
+        postprocessors.append(dict(
+            key='Exec',
+            when='playlist',
+            exec_cmd="/usr/bin/env python3 /app/manage.py full-playlist %(id)q '%(playlist_count)d'",
+        ))
     playlist_infojson = 'postprocessor_[%(id)s]_%(n_entries)d_%(playlist_count)d_temp'
     outtmpl = dict(
         default='',
         infojson='%(extractor_key)s/%(id)s.%(ext)s' if paths.get('infojson') else '',
-        pl_infojson=f'{playlist_metadata_directory()}/{playlist_infojson}.%(ext)s',
+        pl_infojson=(
+            f'{raw if cleanup_held() else playlist_metadata_directory()}/'
+            f'{playlist_infojson}.%(ext)s'
+        ),
     )
     for k in OUTTMPL_TYPES.keys():
         outtmpl.setdefault(k, '')
@@ -305,7 +319,7 @@ def get_media_info(url, /, *, days=None, info_json=None):
         'daterange': yt_dlp.utils.DateRange(start=start),
         'extractor_args': extractor_args,
         'outtmpl': outtmpl,
-        'overwrites': True,
+        'overwrites': not cleanup_held(),
         'paths': paths,
         'postprocessors': postprocessors,
         'skip_unavailable_fragments': False,
@@ -473,15 +487,27 @@ def download_media(
     output_dir = os.path.dirname(output_file)
     temp_dir_parent = output_dir
     temp_dir_prefix = '.yt_dlp-'
-    if 'temp' in ytopts['paths']:
-        v_key = parse_qs(urlsplit(url).query).get('v').pop()
-        temp_dir_parent = ytopts['paths']['temp']
-        temp_dir_prefix = f'{temp_dir_prefix}{v_key}-'
-    temp_dir_obj = TemporaryDirectory(prefix=temp_dir_prefix,dir=temp_dir_parent)
-    if temp_dir_obj and (Path(temp_dir_parent) / '.clean').exists():
-        temp_dir_path = Path(temp_dir_obj.name)
+    if cleanup_held():
+        if timeline_hook is None:
+            raise ValueError('Legacy downloads are held.')
+        # Keep all provider outputs under the generation's private stage.
+        # No reuse of a prior attempt or globally configured temp directory.
+        temp_dir_path = Path(mkdtemp(prefix='raw-', dir=output_dir))
+        ytopts['progress_hooks'].insert(0, partial(keep_raw_stream, temp_dir_path))
+        ytopts.update(
+            paths={}, keepvideo=True, keep_fragments=True,
+            overwrites=False, continuedl=False, noplaylist=True,
+        )
     else:
-        temp_dir_path = Path(temp_dir_parent)
+        if 'temp' in ytopts['paths']:
+            v_key = parse_qs(urlsplit(url).query).get('v').pop()
+            temp_dir_parent = ytopts['paths']['temp']
+            temp_dir_prefix = f'{temp_dir_prefix}{v_key}-'
+        temp_dir_obj = TemporaryDirectory(prefix=temp_dir_prefix,dir=temp_dir_parent)
+        if temp_dir_obj and (Path(temp_dir_parent) / '.clean').exists():
+            temp_dir_path = Path(temp_dir_obj.name)
+        else:
+            temp_dir_path = Path(temp_dir_parent)
     (temp_dir_path / '.ignore').touch(exist_ok=True)
     ytopts['paths'].update({
         'home': str(output_dir),
@@ -491,11 +517,11 @@ def download_media(
     if timeline_hook is not None:
         ytopts['postprocessor_hooks'].append(timeline_hook)
     postprocessor_hook_func = postprocessor_hook.get('function', None)
-    if postprocessor_hook_func:
+    if postprocessor_hook_func and not workers_held():
         ytopts['postprocessor_hooks'].append(postprocessor_hook_func)
 
     progress_hook_func = progress_hook.get('function', None)
-    if progress_hook_func:
+    if progress_hook_func and not workers_held():
         ytopts['progress_hooks'].append(progress_hook_func)
 
     codec_options = list()

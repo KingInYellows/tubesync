@@ -62,6 +62,10 @@ def prepare_source_for_deletion(source, *, delete_files, keep_files=False, bridg
     '''
     from medianest_bridge import policy
 
+    from medianest_bridge.cleanup_hold import cleanup_held
+
+    if cleanup_held():
+        raise ValueError('Source deletion is held.')
     protected = policy.protected()
     if protected:
         # Never move a source tree, even for TubeSync's own UI. A

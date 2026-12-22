@@ -14,6 +14,7 @@ from uuid import UUID
 from django.http import HttpResponse, JsonResponse
 
 from . import deletion, mapping, policy, shared_reads, video_files, videolist
+from .cleanup_hold import cleanup_held
 from .errors import error_response
 from .request_schemas import validate_add_video_request, validate_create_videolist_request
 from .source_forms import allowed_source_default_fields, contract_source_type_to_tubesync
@@ -147,6 +148,10 @@ class SourceVideoDetailView(BridgeView):
 
     def delete(self, request, source_uuid, video_id, *args, **kwargs):
         request_id = request._bridge_request_id
+        if cleanup_held():
+            from .views_delete import cleanup_conflict
+
+            return cleanup_conflict(request_id)
         if policy.protected():
             return protected_conflict(request_id)
         delete_files, problem = _parse_delete_files(request)

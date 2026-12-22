@@ -121,6 +121,9 @@ class Command(BaseCommand):
         return found[0]
 
     def handle(self, *args, **options):
+        from medianest_bridge.cleanup_hold import require_cleanup_allowed
+
+        require_cleanup_allowed()
         if 'mysql' != db.connection.vendor:
             raise CommandError(
                 _('An invalid database vendor is configured')

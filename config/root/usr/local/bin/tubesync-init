@@ -1,0 +1,37 @@
+#!/bin/bash
+# Run before /init compiles the s6-rc graph, including on container restart.
+set -eu
+
+bundles=/etc/s6-overlay/user-bundles.d/user/contents.d
+parked=/etc/s6-overlay/.medianest-held
+workers="${MEDIANEST_WORKERS_HELD-false}"
+if [[ "$workers" != false || "${MEDIANEST_CLEANUP_HOLD-false}" != false ]]; then
+    reset_config="${TUBESYNC_RESET_CONFIG_DIR-}"
+    reset_downloads="${TUBESYNC_RESET_DOWNLOAD_DIR-}"
+    if [[ "${reset_config,,}" != false || "${reset_downloads,,}" != false ]]; then
+        echo 'A hold requires TUBESYNC_RESET_CONFIG_DIR=False and TUBESYNC_RESET_DOWNLOAD_DIR=False.' >&2
+        exit 1
+    fi
+    export S6_BEHAVIOUR_IF_STAGE2_FAILS=2
+fi
+
+if [[ "$workers" != false ]]; then
+    # The two bundle definitions remain available for s6 status queries.
+    # Park only their empty activation markers in this container layer.
+    test ! -L "$parked"
+    mkdir -p "$parked"
+    for bundle in django-tasks-consumers huey-consumers; do
+        src="$bundles/$bundle"
+        dst="$parked/$bundle"
+        if [[ -e "$src" ]]; then
+            [[ -f "$src" && ! -s "$src" && ! -L "$src" && ! -e "$dst" && ! -L "$dst" ]]
+            mv -T -- "$src" "$dst"
+        fi
+        [[ ! -e "$src" && ! -L "$src" && -f "$dst" && ! -s "$dst" && ! -L "$dst" ]]
+    done
+elif [[ -e "$parked" || -L "$parked" ]]; then
+    echo 'Recreate the container to release the worker hold.' >&2
+    exit 1
+fi
+
+exec /init "$@"

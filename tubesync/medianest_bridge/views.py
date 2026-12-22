@@ -376,6 +376,7 @@ class CapabilitiesView(BridgeView):
 
     def get(self, request, *args, **kwargs):
         from . import policy, shared_reads
+        from .cleanup_hold import cleanup_held
 
         protected = policy.protected()
         body = {
@@ -399,8 +400,8 @@ class CapabilitiesView(BridgeView):
             # Contract 1.4.0 (MED-657): DELETE /sources/{uuid} with files
             # kept, and with files deleted plus DELETE /folders/{key}
             # (views_delete.py).
-            'deleteSource': True,
-            'deleteSourceFiles': not protected,
+            'deleteSource': not cleanup_held(),
+            'deleteSourceFiles': not protected and not cleanup_held(),
             'syncSource': True,
             'readMedia': True,
             'readDownloadQueue': True,

@@ -3,6 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from django.conf import settings
 from django.db import IntegrityError
+from django.db.models.deletion import ProtectedError
 from django.db.models.signals import pre_save, post_save, pre_delete, post_delete
 from django.db.transaction import atomic, on_commit
 from django.dispatch import receiver
@@ -19,6 +20,7 @@ from .tasks import (
     download_media_file, download_media_metadata, download_media_image,
 )
 from medianest_bridge import policy
+from medianest_bridge.cleanup_hold import cleanup_held
 from .utils import delete_file
 from .filtering import filter_media
 from .thumb_key import sync_media_thumb_key_symlink
@@ -41,7 +43,7 @@ def source_pre_save(sender, instance, **kwargs):
 
     existing_copy_channel_images = existing_source.copy_channel_images
     new_copy_channel_images = instance.copy_channel_images
-    if new_copy_channel_images and not existing_copy_channel_images:
+    if not cleanup_held() and new_copy_channel_images and not existing_copy_channel_images:
         download_source_images(
             *args,
             delay=download_source_images.settings.get('delay'),
@@ -49,7 +51,7 @@ def source_pre_save(sender, instance, **kwargs):
     existing_dirpath = existing_source.directory_path.resolve(strict=True)
     new_dirpath = instance.directory_path.resolve(strict=False)
     if existing_dirpath != new_dirpath:
-        if policy.protected():
+        if cleanup_held() or policy.protected():
             raise ValueError('Cannot move source folders in a protected dataset')
         path_name = lambda p: p.name
         relative_dir = existing_source.directory
@@ -126,7 +128,7 @@ def source_post_save(sender, instance, created, **kwargs):
     # Check directory exists and create an indexing task for newly created sources
     if created:
         make_source_directory.enqueue(str(source.pk))
-        if source.copy_channel_images:
+        if source.copy_channel_images and not cleanup_held():
             download_source_images(
                 str(source.pk),
                 delay=download_source_images.settings.get('delay'),
@@ -154,6 +156,8 @@ def source_post_save(sender, instance, created, **kwargs):
 
 @receiver(pre_delete, sender=Source)
 def source_pre_delete(sender, instance, **kwargs):
+    if cleanup_held():
+        raise ProtectedError('Source deletion is held.', [instance])
     # Triggered before a source is deleted, delete all media objects to trigger
     # the Media models post_delete signal
     source = instance
@@ -335,6 +339,12 @@ def _adopt_videolist_file(media):
 
 @receiver(pre_delete, sender=Media)
 def media_pre_delete(sender, instance, **kwargs):
+    if cleanup_held():
+        # Only the shared service can retire a direct-list occurrence. It
+        # detaches ownership under lock and preserves the files and thumbnail.
+        if not getattr(instance, '_retire_shared_occurrence', False):
+            raise ProtectedError('Media deletion is held.', [instance])
+        return
     if policy.protected():
         from medianest_bridge.ownership import detach
         detach(instance.pk)
@@ -363,6 +373,8 @@ def media_pre_delete(sender, instance, **kwargs):
 
 @receiver(post_delete, sender=Media)
 def media_post_delete(sender, instance, **kwargs):
+    if cleanup_held():
+        return
     # Remove the video file, when configured to do so
     remove_files = (
         instance.source and

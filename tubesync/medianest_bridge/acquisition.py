@@ -6,7 +6,6 @@ import json
 import os
 from datetime import timedelta
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from django.conf import settings
@@ -17,9 +16,10 @@ from sync.choices import TaskQueue, Val, YouTube_SourceType
 from sync.creator_episode import EpisodeHold, reserve_episode
 
 from . import captions, policy, publication
-from .cleanup_hold import cleanup_held
+from .cleanup_hold import cleanup_held, workers_held
 from .legacy_inventory import check_legacy, inventory_ready
 from .models import ManagedUpload
+from .retention import workspace
 from .ownership import (
     OwnershipHold,
     attach,
@@ -81,7 +81,7 @@ def _reserve(media, owner):
     )
 
 
-def _claim(media, token, reservation):
+def _claim(media, token, reservation, check_target=None):
     """Called only while holding this owner's generation-specific worker.lock."""
     with locked_upload(media.key) as owner:
         if (
@@ -92,6 +92,8 @@ def _claim(media, token, reservation):
             ).exists()
         ):
             raise OwnershipHold('STALE_GENERATION')
+        if check_target is not None:
+            check_target(owner)
         if owner.state in ('deleting', 'removed', 'missing'):
             raise OwnershipHold('OWNER_UNAVAILABLE')
         # A retry can arrive before an interrupted worker's lease expires.
@@ -149,6 +151,10 @@ def _reserve_transfer(owner, stage, target):
             or target.is_symlink()
         ):
             raise OwnershipHold('UNCONFIRMED_VIDEO')
+        # A persisted attempt without a usable processing receipt may have
+        # left raw streams even when yt-dlp never produced the final name.
+        if cleanup_held() and (target.exists() or current.manifest):
+            raise OwnershipHold('UNCONFIRMED_VIDEO')
         if target.exists():
             # An interrupted transfer never attested successful processing.
             # Never unlink a final file, a shared inode or an unknown target.
@@ -163,7 +169,7 @@ def _reserve_transfer(owner, stage, target):
         save_upload(current, manifest={'attempt': slot})
 
 
-def _stage_video(media, owner, episode, stage):
+def _stage_video(media, owner, episode, stage, before_request=None):
     """Never infer successful postprocessing from a filename alone."""
     target = stage / Path(episode.relative_path).name
     marker = stage / 'transfer.json'
@@ -182,6 +188,8 @@ def _stage_video(media, owner, episode, stage):
         cuts = data['cuts']
     else:
         publication.require_publication_mount(stage, episode.relative_path)
+        if before_request is not None:
+            before_request(owner)
         _reserve_transfer(owner, stage, target)
         cuts = transfer(media, owner, target)
         publication.receipt(
@@ -196,11 +204,11 @@ def _stage_video(media, owner, episode, stage):
     return cuts
 
 
-def _prepare(media, owner, episode, stage):
+def _prepare(media, owner, episode, stage, before_request=None):
     try:
-        cuts = _stage_video(media, owner, episode, stage)
+        cuts = _stage_video(media, owner, episode, stage, before_request)
     except OwnershipHold as error:
-        if error.reason == 'INVALID_VIDEO':
+        if error.reason == 'INVALID_VIDEO' and not cleanup_held():
             # Only a definitive rejection invalidates a probe receipt. A
             # timeout or interrupted probe retries the same attested video.
             probe = stage / 'probe.json'
@@ -253,6 +261,8 @@ def _finish(owner, episode, stage, on_published):
 
 
 def _queue_captions(owner):
+    if workers_held():
+        return
     from common.models import TaskHistory
     from sync.tasks import download_shared_captions
 
@@ -425,7 +435,7 @@ def _recover(owner, stage, media):
         save_upload(owner, claim_token=None, lease_until=None)
 
 
-def _captions(owner, stage):
+def _captions(owner, stage, before_request=None):
     _publish_caption(owner, stage)
     for _ in range(4):
         with locked_upload(owner.upload_id) as current:
@@ -439,7 +449,9 @@ def _captions(owner, stage):
         if reuse:
             _publish_caption(owner, stage)
             continue
-        with TemporaryDirectory(dir=stage) as tmp:
+        if before_request is not None:
+            before_request(current)
+        with workspace(stage, f'caption-raw-{index}-') as tmp:
             try:
                 content = captions.fetch_track(media[0].url, track, tmp, cuts)
                 state = 'ready' if content else 'unavailable'
@@ -565,7 +577,9 @@ def _release(upload_id, token, reason):
         )
 
 
-def acquire(media, override=False, *, on_published=None):
+def acquire(
+    media, override=False, *, on_published=None, check_target=None, before_request=None
+):
     """Join before waiting. A second worker cannot publish an expired claim."""
     if not policy.writable() or not inventory_ready():
         return 'WRITER_PAUSED'
@@ -583,7 +597,7 @@ def acquire(media, override=False, *, on_published=None):
         return error.reason
     token = uuid4()
     stage = publication.local(f'.medianest-staging/{owner.pk}/{owner.generation}')
-    stage.mkdir(parents=True, exist_ok=True)
+    stage.mkdir(mode=0o700, parents=True, exist_ok=True)
     # A slow but live transfer retains this OS lock past a lease timeout.
     # Process exit releases the lock. The durable token also fences stale
     # workers after a storage interruption or manual recovery.
@@ -600,7 +614,7 @@ def acquire(media, override=False, *, on_published=None):
                 _queue_captions(owner)
             return 'JOINING'
         try:
-            claimed = _claim(media, token, owner)
+            claimed = _claim(media, token, owner, check_target)
         except OwnershipHold as error:
             return error.reason
         if not claimed:
@@ -609,10 +623,10 @@ def acquire(media, override=False, *, on_published=None):
         reason = None
         try:
             if owner.state == 'acquiring':
-                _prepare(media, owner, episode, stage)
+                _prepare(media, owner, episode, stage, before_request)
             _finish(owner, episode, stage, on_published)
             try:
-                _captions(owner, stage)
+                _captions(owner, stage, before_request)
             except Exception:
                 # Failed publication can be resumed without another transfer.
                 _queue_captions(owner)

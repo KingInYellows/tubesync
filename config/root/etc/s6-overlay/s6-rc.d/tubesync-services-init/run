@@ -23,5 +23,13 @@ set_service_permissions() {
 # Read status from gunicorn for enabled services
 bundle_dependencies user | set_service_permissions -g app
 
+if [[ "${MEDIANEST_WORKERS_HELD-false}" != false ]]
+then
+    # Status only. Do not grant gunicorn the right to start consumers.
+    bundle_contents huey-consumers | set_service_permissions -g app
+    bundle_contents django-tasks-consumers | set_service_permissions -g app
+    exit 0
+fi
+
 # Send control messages from gunicorn when resetting tasks
 bundle_contents huey-consumers | set_service_permissions -G app

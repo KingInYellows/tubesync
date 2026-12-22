@@ -11,6 +11,7 @@ from string import Formatter
 from typing import ClassVar
 from xml.etree import ElementTree
 from django.conf import settings
+from medianest_bridge.cleanup_hold import cleanup_held
 from django.db import models
 from django.db.models.functions import Coalesce
 from django.core.exceptions import ObjectDoesNotExist
@@ -1386,6 +1387,8 @@ class Media(models.Model):
         return self.STATE_ICONS.get(state, self.STATE_ICONS[Val(MediaState.UNKNOWN)])
 
     def download_media(self):
+        if cleanup_held():
+            raise ValueError('Legacy downloads are held.')
         format_str = self.get_format_str()
         if not format_str:
             raise NoFormatException(f'Cannot download, media "{self.pk}" ({self}) has '
@@ -1759,7 +1762,7 @@ class Media(models.Model):
     def rename_files(self):
         if self.downloaded and self.media_file:
             from medianest_bridge import policy
-            if policy.protected():
+            if cleanup_held() or policy.protected():
                 return
             old_video_path = Path(self.media_file.path)
             new_video_path = Path(get_media_file_path(self, None))

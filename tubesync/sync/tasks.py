@@ -49,7 +49,8 @@ from common.errors import (
 from common.utils import (  django_queryset_generator as qs_gen,
                             remove_enclosed, seconds_to_timestr, )
 from common.yt_dlp import retry_django_db
-from .choices import Val, IndexSchedule, TaskQueue
+from medianest_bridge.cleanup_hold import cleanup_held, plex_scan_held, workers_held
+from .choices import Val, IndexSchedule, MediaServerType, TaskQueue
 from .models import Source, Media, MediaServer, Metadata
 from .tvshow_nfo import write_tvshow_nfo
 from .utils import get_remote_image, resize_image_to_height, filter_response
@@ -348,13 +349,22 @@ def retry_long_running_tasks():
     )
 
 
+_CLEANUP_SCHEDULE = huey_crontab(minute=29, strict=True)
+
+
+def _cleanup_due(timestamp):
+    return not cleanup_held() and _CLEANUP_SCHEDULE(timestamp)
+
+
 @db_periodic_task(
-    huey_crontab(minute=29, strict=True,),
+    _cleanup_due,
     priority=10,
     expires=10*60,
     queue=Val(TaskQueue.DB),
 )
 def delete_deleted_sources():
+    if cleanup_held():
+        return
     result = cleanup_huey_storage.enqueue()
     log.info('Cleanup of Huey storage scheduled: %s', result.id)
     now = timezone.now()
@@ -562,6 +572,8 @@ def schedule_media_servers_update():
     # Schedule a task to update media servers
     log.info('Scheduling media server updates')
     for mediaserver in MediaServer.objects.all():
+        if plex_scan_held() and mediaserver.server_type == Val(MediaServerType.PLEX):
+            continue
         rescan_media_server(
             str(mediaserver.pk),
             delay=rescan_media_server.settings.get('delay'),
@@ -587,7 +599,8 @@ def wait_for_errors(model, /, *, queue_name=None, task_name=None):
     elif isinstance(task_name, str):
         task_name = tuple((task_name,))
     tasks = list()
-    for tn in task_name:
+    # A supervised transfer never edits the queued task's history.
+    for tn in (() if workers_held() else task_name):
         ft = get_first_task(tn, instance=model)
         if ft:
             tasks.append(ft)
@@ -620,6 +633,8 @@ def wait_for_errors(model, /, *, queue_name=None, task_name=None):
 
 @django_task(takes_context=True, queue_name=Val(TaskQueue.LIMIT))
 def cleanup_huey_storage(context):
+    if cleanup_held():
+        return
     days_to_keep = getattr(settings, 'COMPLETED_TASKS_DAYS_TO_KEEP', 14)
     now = timezone.now()
     delta = now - timedelta(days=days_to_keep)
@@ -710,7 +725,7 @@ def cleanup_old_media(durable=True):
 
     # This legacy retention query selects only downloaded source rows.
     # Keep those references intact while the inventory is frozen.
-    if policy.protected():
+    if cleanup_held() or policy.protected():
         return
     found_locked_media = False
     with atomic(durable=durable):
@@ -750,6 +765,8 @@ def cleanup_old_media(durable=True):
 
 @db_task(priority=90, queue=Val(TaskQueue.FS))
 def cleanup_removed_media(source_id, video_keys):
+    if cleanup_held():
+        return
     from django.db.models import Q
     try:
         source = Source.objects.get(pk=source_id)
@@ -875,7 +892,8 @@ def migrate_to_metadata(media_id):
                     continue
                 media.save_to_metadata(field, value)
         # clean up the record created during indexing
-        data.delete()
+        if not cleanup_held():
+            data.delete()
     migrating_lock.acquired = False
 
 
@@ -938,7 +956,8 @@ def index_source(source_id):
     '''
     db.reset_queries()
     # deleting expired media should happen any time an index task is requested
-    cleanup_old_media()
+    if not cleanup_held():
+        cleanup_old_media()
     try:
         source = Source.objects.get(pk=source_id)
     except Source.DoesNotExist as e:
@@ -1129,7 +1148,8 @@ def index_source(source_id):
     use_published = 'published' == str(
         getattr(settings, 'INDEXING_CLEANUP_UNAVAILABLE_POLICY', 'processed')
     ).strip().lower()
-    cleanup_removed_media(str(source.pk), published_keys if use_published else processed_keys)
+    if not cleanup_held():
+        cleanup_removed_media(str(source.pk), published_keys if use_published else processed_keys)
     # Clear references to indexed data
     videos = video = None
     db_batch_data.clear()
@@ -1186,6 +1206,8 @@ def download_source_images(source_id):
         Downloads an image and save it as a local thumbnail attached to a
         Source instance.
     '''
+    if cleanup_held():
+        return
     try:
         source = Source.objects.get(pk=source_id)
     except Source.DoesNotExist as e:
@@ -1247,6 +1269,8 @@ def download_source_images(source_id):
 @db_task(delay=60, priority=90, retries=5, retry_delay=60, queue=Val(TaskQueue.FS))
 @atomic(durable=True)
 def delete_media(media_id):
+    if cleanup_held():
+        return
     try:
         media = Media.objects.get(pk=media_id)
     except Media.DoesNotExist as e:
@@ -1276,6 +1300,8 @@ def delete_media(media_id):
 @db_task(delay=60, priority=70, retries=5, retry_delay=60, queue=Val(TaskQueue.FS))
 @atomic(durable=True)
 def rename_media(media_id):
+    if cleanup_held():
+        return
     try:
         media = Media.objects.get(pk=media_id)
     except Media.DoesNotExist as e:
@@ -1342,6 +1368,8 @@ def save_media(context, media_id):
 
 @db_task(delay=60, priority=50, retries=6, retry_delay=3600, queue=Val(TaskQueue.LIMIT))
 def upgrade_media(media_id):
+    if cleanup_held():
+        return
     try:
         media = Media.objects.get(pk=media_id)
     except Media.DoesNotExist as e:
@@ -1652,6 +1680,9 @@ def download_media_image(media_id, url, manual=False):
         log.warn(f'Download task triggered for media: {media} (UUID: {media.pk}) but '
                  f'it is now marked to be skipped, not downloading thumbnail')
         return False
+    if cleanup_held() and media.thumb:
+        # No replacement or repair of existing cache entries during the hold.
+        return False
     width = getattr(settings, 'MEDIA_THUMBNAIL_WIDTH', 430)
     height = getattr(settings, 'MEDIA_THUMBNAIL_HEIGHT', 240)
     try:
@@ -1674,6 +1705,8 @@ def download_media_image(media_id, url, manual=False):
     thumbnail_bytes = image_file.read()
     i = image_file = None
     if media.thumb_file_exists:
+        if cleanup_held():
+            return False
         media.thumb.delete(save=False)
     retry_django_db(3)(media.thumb.save)(
         'thumb',
@@ -1699,7 +1732,8 @@ def download_media_image(media_id, url, manual=False):
             # The row is still there: a transient failure (such as a
             # locked SQLite database), retried like any other error.
             raise
-        media.thumb.delete(save=False)
+        if not cleanup_held():
+            media.thumb.delete(save=False)
         raise CancelExecution(_('no such media'), retry=False) from e
     log.info(f'Saved thumbnail for: {media} from: {url}')
     # After media is downloaded, copy the updated thumbnail.
@@ -1780,6 +1814,8 @@ def download_media_file(media_id, override=False, *, task=None):
             return
         from medianest_bridge.acquisition import acquire, intercept
         shared = intercept(media)
+        if cleanup_held() and not shared:
+            raise CancelExecution(_('legacy downloads are held'), retry=False)
         filepath = None if shared else media.filepath
         container = format_str = None
         log.info(f'Downloading media: {media} (UUID: {media.pk}) to: "{filepath}"')
@@ -1871,6 +1907,8 @@ def download_media_file(media_id, override=False, *, task=None):
 
 @db_task(priority=90, retries=5, backoff_class=DjangoBackgroundTasksBackoff, task_base=AttemptsTask, queue=Val(TaskQueue.NET))
 def download_media_thumbnails(media_id):
+    if cleanup_held():
+        return
     try:
         media = Media.objects.get(pk=media_id)
     except Media.DoesNotExist as e:
@@ -1901,7 +1939,9 @@ def rescan_media_server(mediaserver_id):
     except MediaServer.DoesNotExist as e:
         # Task triggered but the media server no longer exists, do nothing
         raise CancelExecution(_('no such server'), retry=False) from e
-    # Request an rescan / update
+    if plex_scan_held() and mediaserver.server_type == Val(MediaServerType.PLEX):
+        raise CancelExecution(_('Plex scans are held'), retry=False)
+    # Request a rescan / update
     log.info(f'Updating media server: {mediaserver}')
     mediaserver.update()
 
@@ -1993,6 +2033,8 @@ def refresh_formats(media_id, manual_download=False):
 
 @db_task(delay=300, priority=80, retries=5, retry_delay=600, queue=Val(TaskQueue.FS))
 def rename_all_media_for_source(source_id):
+    if cleanup_held():
+        return
     # No outer transaction (MED-695). TubeSync opens SQLite transactions
     # with BEGIN IMMEDIATE, so a durable atomic() around this task held the
     # database write lock while it walked every downloaded item of the
@@ -2139,6 +2181,8 @@ def save_all_media_for_source(source_id):
 
 @db_task(delay=90, priority=99, queue=Val(TaskQueue.FS))
 def delete_all_media_for_source(source_id, source_name, source_directory):
+    if cleanup_held():
+        return
     source = None
     assert source_id
     assert source_name

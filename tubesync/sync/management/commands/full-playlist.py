@@ -1,6 +1,7 @@
 import re
 import sys
 from common.logger import log
+from medianest_bridge.cleanup_hold import cleanup_held
 from common.utils import glob_quote
 from django.core.management.base import BaseCommand
 from sync.models import Source
@@ -42,7 +43,8 @@ class Command(BaseCommand):
             if match:
                 downloaded_entries = match.group('idx')
 
-            file_path.unlink(missing_ok=True)
+            if not cleanup_held():
+                file_path.unlink(missing_ok=True)
 
         if (
             'NA' != downloaded_entries

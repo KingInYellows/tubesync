@@ -20,6 +20,7 @@ from sync.models import Source
 from sync.source_delete import delete_source
 
 from . import deletion, policy, shared_reads
+from .cleanup_hold import cleanup_held
 from .errors import error_response
 from .views import BridgeView
 from .views_sources import SourceDetailView, _invalid_request, _source_not_found
@@ -42,6 +43,17 @@ def _parse_delete_files(request):
     return None, 'deleteFiles must be true or false.'
 
 
+def cleanup_conflict(request_id):
+    return error_response(
+        status=409,
+        code='SOURCE_CONFLICT',
+        title='Cleanup is held',
+        detail='Legacy removals are disabled during the cleanup hold.',
+        request_id=request_id,
+        retryable=False,
+    )
+
+
 def protected_conflict(request_id):
     return error_response(
         status=409,
@@ -62,6 +74,8 @@ class SourceDetailDeleteView(SourceDetailView):
 
     def delete(self, request, source_uuid, *args, **kwargs):
         request_id = request._bridge_request_id
+        if cleanup_held():
+            return cleanup_conflict(request_id)
         delete_files, problem = _parse_delete_files(request)
         if problem:
             return _invalid_request(request_id, problem)
@@ -129,6 +143,8 @@ class FolderDeleteView(BridgeView):
 
     def delete(self, request, source_key, *args, **kwargs):
         request_id = request._bridge_request_id
+        if cleanup_held():
+            return cleanup_conflict(request_id)
         if policy.protected():
             return protected_conflict(request_id)
         if not deletion.valid_folder_key(source_key):

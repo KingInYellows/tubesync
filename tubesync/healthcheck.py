@@ -21,6 +21,8 @@ import threading
 import time
 import urllib.request
 
+from medianest_bridge.cleanup_hold import workers_held
+
 try:
     from common.third_party_versions import yt_dlp_version
 except:
@@ -259,7 +261,22 @@ def is_old(s, lock, down_file):
     return is_older(yt_dlp_version, latest_version)
 
 
+def web_health_url():
+    try:
+        from tubesync.gunicorn import get_bind
+    except ImportError:
+        host = os.getenv('LISTEN_HOST', '127.0.0.1')
+        port = os.getenv('LISTEN_PORT', '8080')
+        host_port = f'{host}:{port}'
+    else:
+        host_port = get_bind()
+    return f'http://{host_port}/healthcheck'
+
+
 if '__main__' == __name__:
+    if workers_held():
+        # Check only the local web process. Skip release checks and stop-queue.
+        sys.exit(0 if do_heatlhcheck(web_health_url()) else 1)
     lock = threading.Lock()
     service_name = 'huey-net-limited'
     container_instance = get_unique_id(service_name)
@@ -304,15 +321,7 @@ if '__main__' == __name__:
     try:
         url = sys.argv[1]
     except IndexError:
-        try:
-            from tubesync.gunicorn import get_bind
-
-            host_port = get_bind()
-        except:
-            host = os.getenv('LISTEN_HOST', '127.0.0.1')
-            port = os.getenv('LISTEN_PORT', '8080')
-            host_port = f'{host}:{port}'
-        url = f'http://{host_port}/healthcheck'
+        url = web_health_url()
     if do_heatlhcheck(url):
         lock.acquire(timeout=TIMEOUT)
         sys.exit(0)

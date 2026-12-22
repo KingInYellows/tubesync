@@ -80,6 +80,10 @@ class Command(BaseCommand):
         return stats
 
     def handle(self, *args, **options):
+        from medianest_bridge.cleanup_hold import require_cleanup_allowed
+
+        if not options['dry_run']:
+            require_cleanup_allowed()
         dry_run = options['dry_run']
         batch_size = max(1, options['batch_size'])
         pause = max(0.0, options['pause'])

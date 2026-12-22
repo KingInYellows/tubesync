@@ -81,6 +81,9 @@ class Command(BaseCommand):
         parser.add_argument('limit', type=valid_limit, help='The maximum number of rows to copy from the source table')
 
     def handle(self, *args, **options):
+        from medianest_bridge.cleanup_hold import require_cleanup_allowed
+
+        require_cleanup_allowed()
         row_limit: int = options['limit']
         if not (200 <= row_limit <= 10_000_000):
             raise CommandError(f'Invalid row limit: {row_limit:,}. Must be between 200 and 10,000,000.')

@@ -4,6 +4,8 @@ from pathlib import Path
 from django.conf import settings
 from django.db.models.fields.files import ImageFieldFile
 
+from medianest_bridge.cleanup_hold import cleanup_held
+
 
 def media_thumb_key_link_relpath(key):
     text = str(key)
@@ -40,6 +42,8 @@ def _thumb_file(media):
 
 
 def remove_media_thumb_key_symlink(media):
+    if cleanup_held():
+        return
     link = _link_path(media)
     if link is not None and link.is_symlink():
         link.unlink()
@@ -61,6 +65,8 @@ def sync_media_thumb_key_symlink(media):
             current = None
         if current == relative:
             return
+        if cleanup_held():
+            return
         link.unlink()
     elif link.exists():
         return
@@ -74,5 +80,7 @@ def sync_media_thumb_key_symlink(media):
 
 class MediaThumbFieldFile(ImageFieldFile):
     def delete(self, save=True):
+        if cleanup_held():
+            raise ValueError('Thumbnail deletion is held.')
         super().delete(save=save)
         remove_media_thumb_key_symlink(self.instance)

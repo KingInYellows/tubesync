@@ -32,6 +32,7 @@ from common.logger import log
 from sync.choices import CapChoices, Val
 from sync.models import Source
 
+from .retention import retain_record
 from .sync_dedup import schedule_sync_now_index
 from .videolist import is_videolist
 
@@ -78,6 +79,7 @@ def _write_record(source_pk, record):
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
             json.dump(record, handle)
+        retain_record(_record_path(source_pk))
         os.replace(tmp_name, _record_path(source_pk))
     except BaseException:
         try:
@@ -89,6 +91,7 @@ def _write_record(source_pk, record):
 
 def _remove_record(source_pk):
     try:
+        retain_record(_record_path(source_pk))
         _record_path(source_pk).unlink()
     except FileNotFoundError:
         pass

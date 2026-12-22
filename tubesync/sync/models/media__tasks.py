@@ -10,6 +10,7 @@ from urllib.parse import urlparse, urlunparse
 from PIL import Image
 
 from django.conf import settings
+from medianest_bridge.cleanup_hold import cleanup_held
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
@@ -27,6 +28,8 @@ from ..utils import (
 
 
 def copy_thumbnail(self):
+    if cleanup_held():
+        return
     if not self.source.copy_thumbnails:
         return
     if not self.thumb_file_exists:
@@ -221,6 +224,8 @@ def _copy_downloaded_thumbnail(media):
 
 
 def download_thumbnails_pycurl(self) -> Path | None:
+    if cleanup_held():
+        return
     import pycurl
 
     def download_thumbnails_parallel(video_id: str, max_connections: int = 2) -> dict[str, io.BytesIO]:
@@ -340,6 +345,8 @@ def download_thumbnails_pycurl(self) -> Path | None:
 
 
 def download_thumbnails(self) -> Path | None:
+    if cleanup_held():
+        return
     def export_urls_to_temp_file(video_id: str) -> str:
         """Writes URLs.txt using the 'string' format."""
 
@@ -564,6 +571,8 @@ def wait_for_premiere(self):
 
 
 def write_nfo_file(self):
+    if cleanup_held():
+        return
     if not self.source.write_nfo:
         return
     log.info(f'Writing media NFO file to: {self.nfopath}')

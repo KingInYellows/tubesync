@@ -3,6 +3,11 @@
 set -e
 cd /app
 
+# Suppress both archive rotation and VACUUM during shutdown or restart.
+if [[ "${MEDIANEST_CLEANUP_HOLD-false}" != false ]]; then
+    exit 0
+fi
+
 # Setup cleanup framework
 _cleanup_at_exit() {
     for target in "${CLEANUP_TARGETS[@]}"; do

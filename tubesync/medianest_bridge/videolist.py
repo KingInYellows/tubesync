@@ -38,6 +38,7 @@ from sync.choices import IndexSchedule, TaskQueue, Val, YouTube_SourceType
 from sync.models import Media, Source
 
 from . import policy, video_files
+from .cleanup_hold import cleanup_held
 from .models import ManagedUpload, SharedVideoAdd, UploadOccurrence, VideoFileRemoval
 
 KEY_PREFIX = 'medianest-videolist-'
@@ -246,7 +247,7 @@ def remove_video(source, video_id, *, delete_files, media_uuid=None):
         is read again under the lock too, so a download that finished just
         before it still has its files deleted.
     '''
-    if policy.protected():
+    if cleanup_held() or policy.protected():
         raise video_files.FileRemovalUnconfirmed
     found = Media.objects.filter(source=source, key=video_id).only('uuid').first()
     if found is None or (media_uuid is not None and found.pk != media_uuid):
@@ -307,6 +308,8 @@ def remove_video(source, video_id, *, delete_files, media_uuid=None):
 
 def _delete_cached_thumbnail(storage, uuid):
     '''Deletes the cached thumbnail at the path get_media_thumb_path() gives.'''
+    if cleanup_held():
+        return
     # Taken before the delete: Django clears the deleted instance's pk.
     fileid = str(uuid).lower()
     name = f'thumbs/{fileid[:2]}/{fileid}.jpg'

@@ -7,6 +7,12 @@ then
             showmigrations -v 3 --list
 fi
 
+# A restricted start must never apply migrations, including after rollback.
+if [[ "${MEDIANEST_WORKERS_HELD-false}" != false ]]
+then
+    exec s6-setuidgid app /usr/bin/python3 /app/manage.py migrate --check
+fi
+
 # Run migrations
 exec s6-setuidgid app \
     /usr/bin/python3 /app/manage.py migrate

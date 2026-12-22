@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from hashlib import sha256
 from itertools import chain
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 
 from django.conf import settings
@@ -27,6 +26,7 @@ from django_huey import get_queue
 from sync.choices import TaskQueue, Val
 
 from .models import VideoFileRemoval
+from .retention import retain_record, retire_receipt, workspace
 from .videolist import VIDEO_ID_PATTERN
 
 MAX_REFERENCES = 32
@@ -226,7 +226,14 @@ def _index(db, root):
         else:
             db.execute('INSERT INTO media VALUES (?, ?, ?)', (path, key, size))
 
+    # The container's legacy yt-dlp setup leaves an empty cache/.ignore.
+    # Keep inspecting the entire directory, including interrupted transfers.
+    cache = root / 'cache'
+    temp = getattr(settings, 'YOUTUBE_DL_TEMPDIR', None)
+    configured_cache = bool(temp) and Path(temp) == cache
     for directory, dirs, files in root.walk(on_error=_raise):
+        if directory == cache and '.ignore' in dirs:
+            raise InventoryHold('LEGACY_INVENTORY_INCOMPLETE')
         if directory == root and '.medianest-staging' in dirs:
             # Reserved for fenced managed transfers only. Legacy writers
             # must be drained before introducing this private directory.
@@ -236,8 +243,17 @@ def _index(db, root):
         }
         for name in files:
             path = directory / name
-            if not stat.S_ISREG(path.lstat().st_mode):
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
                 raise InventoryHold('LEGACY_INVENTORY_INCOMPLETE')
+            if (
+                configured_cache
+                and directory == cache
+                and name == '.ignore'
+                and info.st_size == 0
+                and info.st_nlink == 1
+            ):
+                continue
             ext = path.suffix.lower()
             if ext in VIDEO:
                 _record(db, root, path)
@@ -259,18 +275,19 @@ def _index(db, root):
 def build_inventory(*, dataset='default', drained=False):
     """Offline only. Invalidate the prior receipt even on an interrupted rebuild."""
     index, ready = _files(dataset)
-    ready.unlink(missing_ok=True)
+    retire_receipt(ready)
     if drained is not True:
         raise InventoryHold('LEGACY_DRAIN_REQUIRED')
     _attest_drain()
     mount = _mount()
-    with TemporaryDirectory(dir=index.parent) as tmp:
+    with workspace(index.parent, '.medianest-seal-') as tmp:
         staged = Path(tmp) / index.name
         with closing(sqlite3.connect(staged)) as db, db:
             _index(db, Path(mount[0][0]))
         _attest_drain()
         if _mount() != mount:
             raise InventoryHold('LEGACY_MOUNT_UNAVAILABLE')
+        retain_record(index)
         os.replace(staged, index)
         marker = Path(tmp) / ready.name
         marker.write_text(json.dumps([mount, _fingerprint(index)]), encoding='utf-8')

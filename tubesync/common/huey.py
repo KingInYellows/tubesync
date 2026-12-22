@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import datetime
 import itertools
+import sqlite3
 import subprocess
 import threading
 import time
 import uuid
 
 from functools import partial
+from contextlib import closing
 from pathlib import Path
 
 from huey import (
@@ -19,6 +21,7 @@ from huey.api import Task, TaskLock
 from huey.exceptions import TaskLockedException
 from huey.storage import SqliteStorage as huey_SqliteStorage
 
+from medianest_bridge.cleanup_hold import cleanup_held, workers_held
 from .batched import batched
 from .timestamp import datetime_to_timestamp, timestamp_to_datetime
 from .utils import get_usable_cpu_count
@@ -60,7 +63,8 @@ class SqliteStorage(huey_SqliteStorage):
         # instead of FULL or OFF
         conn.execute('pragma synchronous=%s' % (3 if self._fsync else 1))
         # take at most vacuum_pages off the free list
-        conn.execute(f'PRAGMA incremental_vacuum({self.vacuum_pages})')
+        if not cleanup_held():
+            conn.execute(f'PRAGMA incremental_vacuum({self.vacuum_pages})')
         return conn
 
     def _table_exists(self, curs, name):
@@ -71,6 +75,30 @@ class SqliteStorage(huey_SqliteStorage):
         return curs.fetchone() is not None
 
     def initialize_schema(self):
+        if cleanup_held():
+            # A management command can load all five queues. Never let a
+            # held boot convert an old queue, drop its prior table or index,
+            # or issue our normal truncate checkpoint. Provisioned empty
+            # volumes can still create the current schema.
+            filename = Path(self.filename)
+            if filename.exists() and filename.stat().st_size:
+                url = filename.absolute().as_uri() + '?mode=ro'
+                with closing(sqlite3.connect(url, uri=True)) as db:
+                    version = db.execute('PRAGMA user_version').fetchone()[0]
+                    tables = {
+                        row[0] for row in db.execute(
+                            "SELECT name FROM sqlite_master WHERE type = 'table'"
+                        )
+                    }
+                    fields = {row[1] for row in db.execute('PRAGMA table_info(kv)')}
+                    if (
+                        version != 2 or 'kv_v1' in tables
+                        or not {'kv', 'task', 'schedule', 'counter'} <= tables
+                        or not {'result_bool', 'created_at', 'updated_at'} <= fields
+                    ):
+                        raise RuntimeError('Queue schema change is held.')
+                return
+
         table_kv = """
             CREATE TABLE IF NOT EXISTS kv (
                 queue TEXT NOT NULL,
@@ -130,6 +158,8 @@ class SqliteStorage(huey_SqliteStorage):
             if 2 == version and 'result_bool' in table_columns:
                 curs.execute(trigger_kv_updated_at)
 
+        if cleanup_held():
+            return
         with self.db(close=True) as curs:
             curs.execute('PRAGMA auto_vacuum')
             current_auto_vacuum = curs.fetchone()
@@ -166,6 +196,8 @@ class SqliteStorage(huey_SqliteStorage):
         self.sql(query=q_str, params=p_tuple, commit=True)
 
     def expire_results(self, dt, /, *, chunk_size=100):
+        if cleanup_held():
+            return
         version = self.sql(query='PRAGMA user_version', results=True)[0][0]
         if 2 > version:
             return
@@ -300,6 +332,8 @@ def h_q_tuple(q, /):
 
 
 def start_consumer(queue_name):
+    if workers_held():
+        return
     assert isinstance(queue_name, str), type(queue_name)
     svc_name = queue_name.replace('_', '-')
     svc_dir = Path('/run') / 'service' / svc_name
@@ -398,6 +432,8 @@ def h_q_reset_maint_func(queue, /, exception=None, status=None):
 
 
 def h_q_reset_tasks(q, /, *, maint_func=None):
+    if cleanup_held() or workers_held():
+        raise RuntimeError('Queue reset is held.')
     if isinstance(q, str):
         from django_huey import get_queue
 
@@ -726,6 +762,8 @@ def register_huey_signals():
         db.close_old_connections()
 
     def prune_queue_storage(qn, days):
+        if cleanup_held():
+            return
         # clean up old history and results from storage
         q = get_queue(qn)
 
@@ -794,6 +832,8 @@ def register_huey_signals():
         signal(signals.SIGNAL_EXECUTING, queue=qn)(on_executing_remove_duplicates)
 
     def create_cleanup_threads():
+        if cleanup_held():
+            return set()
         return {_create_cleanup_worker(qn, days_to_keep) for qn in queues}
 
     return create_cleanup_threads

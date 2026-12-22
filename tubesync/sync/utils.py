@@ -8,6 +8,7 @@ from tempfile import NamedTemporaryFile
 from PIL import Image
 from common.utils import list_of_dictionaries
 from django.conf import settings
+from medianest_bridge.cleanup_hold import cleanup_held
 from urllib.parse import urlsplit, parse_qs
 from django.forms import ValidationError
 
@@ -115,6 +116,8 @@ def file_is_editable(filepath):
 
 
 def write_text_file(filepath, filedata):
+    if cleanup_held():
+        raise ValueError('Legacy sidecar writes are held.')
     if not isinstance(filedata, str):
         raise TypeError(f'filedata must be a str, got "{type(filedata)}"')
     filepath_dir = str(Path(filepath).parent)
@@ -133,6 +136,8 @@ def write_text_file(filepath, filedata):
 
 
 def delete_file(filepath):
+    if cleanup_held():
+        return False
     if file_is_editable(filepath):
         return os.remove(filepath)
     return False

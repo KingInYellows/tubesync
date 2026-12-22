@@ -32,6 +32,7 @@ from common.logger import log
 from sync.models import Source
 
 from . import config, deletion, mapping, media_options, source_options
+from .cleanup_hold import cleanup_held
 from .errors import error_response
 from .request_schemas import validate_create_source_request, validate_validate_source_request
 from .source_forms import (
@@ -397,7 +398,15 @@ def save_new_source(request_id, *, tubesync_source_type, canonical_key, name,
         return _invalid(request_id, extract_form_errors(form))
 
     try:
-        source = form.save()
+        if cleanup_held():
+            # Roll back a failed creation without invoking source deletion.
+            with transaction.atomic():
+                source = form.save()
+                if after_create is not None:
+                    after_create(source)
+                    after_create = None
+        else:
+            source = form.save()
     except IntegrityError:
         # get-after-conflict: the pre-checks above narrowed the
         # common case, but a concurrent request may have won the
