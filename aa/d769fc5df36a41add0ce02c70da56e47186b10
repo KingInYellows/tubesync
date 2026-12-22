@@ -1,0 +1,50 @@
+tubesync/sync/tasks.py
+  s_7639bfcdaf0b12::t_d39ec9386f096e 52-53,566-567,1907-1909
+tubesync/medianest_bridge/readiness.py
+  s_7639bfcdaf0b12::t_d39ec9386f096e 169-170,402-407,454-459,705-706,773-776
+tubesync/sync/mediaservers.py
+  s_7639bfcdaf0b12::t_d39ec9386f096e 12,96-97,103,195-196
+config/root/usr/local/bin/tubesync-init
+  s_7639bfcdaf0b12::t_d39ec9386f096e 1-35
+tubesync/common/huey.py
+  s_7639bfcdaf0b12::t_d39ec9386f096e 303-306
+tubesync/healthcheck.py
+  s_7639bfcdaf0b12::t_d39ec9386f096e 24-25,265-268
+config/root/etc/s6-overlay/s6-rc.d/tubesync-services-init/run
+  s_7639bfcdaf0b12::t_d39ec9386f096e 26-33
+tubesync/manage.py
+  s_7639bfcdaf0b12::t_d39ec9386f096e 7-8,11-14
+tubesync/tubesync/settings.py
+  s_7639bfcdaf0b12::t_d39ec9386f096e 49
+tubesync/medianest_bridge/tests/base.py
+  s_7639bfcdaf0b12::t_d39ec9386f096e 15-16
+tubesync/common/middleware.py
+  s_7639bfcdaf0b12::t_d39ec9386f096e 3-5,9-25,27-37
+  s_7639bfcdaf0b12::t_57a1f477534824 26,38-39
+config/root/etc/s6-overlay/s6-rc.d/tubesync-migrations-init/run
+  s_7639bfcdaf0b12::t_d39ec9386f096e 10-15
+tubesync/medianest_bridge/cleanup_hold.py
+  s_7639bfcdaf0b12::t_d39ec9386f096e 9-18
+Dockerfile
+  s_7639bfcdaf0b12::t_d39ec9386f096e 144,885
+docs/medianest-holds.md
+  s_7639bfcdaf0b12::t_02a304d5e3e83e 1-59
+tubesync/medianest_bridge/tests/test_runtime_holds.py
+  s_7639bfcdaf0b12::t_ba91fe5a070869 1-228
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "aad769fc5df36a41add0ce02c70da56e47186b10",
+  "prompts": {},
+  "sessions": {
+    "s_7639bfcdaf0b12": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b4f-da38-78b3-a590-4022a688f774",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
