@@ -1,0 +1,25 @@
+docs/medianest-holds.md
+  s_7639bfcdaf0b12::t_d8091bb4de1def 103-106
+tubesync/medianest_bridge/legacy_inventory.py
+  s_7639bfcdaf0b12::t_25635de8c421da 29,262
+tubesync/medianest_bridge/retention.py
+  s_7639bfcdaf0b12::t_dd4c55d03e80a8 20-40,54,67-71
+tubesync/medianest_bridge/tests/test_retained_material.py
+  s_7639bfcdaf0b12::t_91f9c5e4a049c4 129-148
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6629d6dfdf4519bbf31e1a63d43fd083846a4b5b",
+  "prompts": {},
+  "sessions": {
+    "s_7639bfcdaf0b12": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b4f-da38-78b3-a590-4022a688f774",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KingInYellow18 <145942014+KingInYellow18@users.noreply.github.com>"
+    }
+  }
+}
