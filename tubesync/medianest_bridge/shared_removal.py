@@ -56,7 +56,9 @@ def _retained_state(item):
         and state['complete']
         and state['referenceCount'] == 0
         and state['reason'] is None
-        and state['sponsorBlock'] is not None
+        and (
+            state['sponsorBlock'] is not None or state.get('provenance') == 'historical'
+        )
     ):
         return state
     return None

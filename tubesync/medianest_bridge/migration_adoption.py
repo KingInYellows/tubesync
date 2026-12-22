@@ -403,6 +403,7 @@ class _Operation:
         require(self._media(self._original(self.destination)) == state['probe'])
         owner = self.db.owner.get()
         return dict(
+            adoption=self.db.evidence(owner),
             ownerId=str(owner.pk),
             generation=str(owner.generation),
             relativePath=self.destination,

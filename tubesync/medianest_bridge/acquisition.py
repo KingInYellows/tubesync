@@ -15,7 +15,7 @@ from django.utils import timezone
 from sync.choices import TaskQueue, Val, YouTube_SourceType
 from sync.creator_episode import EpisodeHold, reserve_episode
 
-from . import captions, policy, publication
+from . import adopted_files, captions, policy, publication
 from .cleanup_hold import cleanup_held, workers_held
 from .legacy_inventory import check_legacy, inventory_ready
 from .models import ManagedUpload
@@ -110,6 +110,8 @@ def _claim(media, token, reservation, check_target=None):
                 save_upload(owner, state='held', reason=str(error))
             return None
         if owner.state == 'complete':
+            if not adopted_files.verified_policy(owner):
+                raise OwnershipHold('POLICY_UNVERIFIED')
             target = publication.local(owner.relative_path)
             expected = owner.manifest['files'][owner.relative_path]
             if not publication.matches(target, expected):
@@ -252,7 +254,11 @@ def _finish(owner, episode, stage, on_published):
             current,
             state='complete',
             size_bytes=size,
-            sidecars=captions.plan(current.sidecars, media),
+            sidecars=(
+                current.sidecars
+                if adopted_files.historical(current)
+                else captions.plan(current.sidecars, media)
+            ),
         )
         # Notify only for the first committed publication. Subsequent caption
         # work or a reuse of this generation must not rescan the library.
@@ -526,7 +532,7 @@ def continue_captions(file_id, generation):
     from sync.tasks import wait_for_errors
 
     row = _complete_row(file_id, generation)
-    if not row:
+    if not row or not row.policy_version or 'adoption' in row.manifest:
         return
     wait_for_errors(
         row,
@@ -604,6 +610,7 @@ def acquire(
             # planned its last track before this new membership committed.
             if (
                 owner.state == 'complete'
+                and owner.policy_version
                 and captions.plan(owner.sidecars, [media]) != owner.sidecars
             ):
                 _queue_captions(owner)
@@ -620,6 +627,8 @@ def acquire(
             if owner.state == 'acquiring':
                 _prepare(media, owner, episode, stage, before_request)
             _finish(owner, episode, stage, on_published)
+            if adopted_files.historical(owner):
+                return 'COMPLETE'
             try:
                 _captions(owner, stage, before_request)
             except Exception:

@@ -13,6 +13,8 @@ from django.apps import apps
 from django.db import transaction
 from django.test import TestCase, SimpleTestCase
 
+from huey import MemoryHuey
+
 from sync.choices import YouTube_SourceType
 from sync.models import Media, Source
 
@@ -54,6 +56,8 @@ class NoReplaceTests(SimpleTestCase):
 
 @skipUnless(has_owner_models(), 'Full single-copy model set unavailable')
 class AdoptionTests(TestCase):
+    dataset = 'test'
+
     def setUp(self):
         isolate_queues(self)
         self.base = Path(self.enterContext(TemporaryDirectory()))
@@ -121,7 +125,7 @@ class AdoptionTests(TestCase):
         self.plan = plan
         page = inventory(
             self.root,
-            dataset='test',
+            dataset=self.dataset,
             expected_mounts={'.': mount(self.root)},
             bridge_sources=set(self.sources),
             checkpoint=self.base / str(uuid4()),
@@ -156,7 +160,7 @@ class AdoptionTests(TestCase):
             if phase == stop:
                 raise InterruptedError(phase)
 
-        return Adoption(self.root, self.vault, 'test', probe, interrupt).run(
+        return Adoption(self.root, self.vault, self.dataset, probe, interrupt).run(
             action, self.plan, self.item
         )
 
@@ -196,6 +200,88 @@ class AdoptionTests(TestCase):
         self.assertEqual(Media.objects.filter(downloaded=True).count(), 2)
         self.assertFalse(self.owner.objects.exists())
 
+    def test_adopted_file_is_readable_without_inventing_a_cut(self):
+        from .. import acquisition, shared_reads, shared_removal
+        from ..legacy_inventory import build_inventory
+        from ..ownership import FOLDER_PREFIX, detach
+
+        from ..models import HouseholdPolicy
+
+        self.dataset = 'default'
+        HouseholdPolicy.objects.create(dataset='default', protected=True)
+        source = Source.objects.get()
+        Source.objects.update(
+            name=FOLDER_PREFIX + source.name,
+            directory=FOLDER_PREFIX + source.directory,
+            write_subtitles=True,
+            sub_langs='fr',
+        )
+        with patch(
+            'medianest_bridge.legacy_inventory.get_queue', return_value=MemoryHuey()
+        ):
+            build_inventory(drained=True)
+        self.prepare()
+        self.step('stage')
+        receipt = self.step('adopt')
+        self.assertEqual(self.step('verify'), receipt)
+        owner = self.owner.objects.get()
+        row = Media.objects.select_related('source').get()
+        state = shared_reads.snapshots([row])[row.pk][0]
+        self.assertTrue(state['complete'], state)
+        self.assertEqual(state['provenance'], 'historical')
+        self.assertIsNone(state['policyVersion'])
+        self.assertIsNone(state['sponsorBlock'])
+        self.assertEqual(state['relativePath'], DEST)
+        self.assertEqual(
+            state['sidecars'], [dict(language='en', automatic=False, state='ready')]
+        )
+        self.assertEqual(
+            receipt['adoption'],
+            dict(
+                provenance='historical',
+                occurrences=[
+                    dict(
+                        sourceId=str(row.source_id),
+                        singleCopy={**state, 'revision': str(owner.revision)},
+                    )
+                ],
+            ),
+        )
+        self.assertEqual(shared_reads.managed_size_bytes(), self.target.stat().st_size)
+        # The original timeline is unknown. A delayed job cannot fetch or
+        # align new captions to it, even when a source requests more tracks.
+        with patch.object(acquisition.captions, 'fetch_track') as fetch:
+            acquisition.continue_captions(owner.pk, owner.generation)
+            fetch.assert_not_called()
+        detach(row.pk)
+        retained = shared_removal._retained_state(row)
+        self.assertEqual(retained['provenance'], 'historical')
+        self.assertEqual(retained['referenceCount'], 0)
+        self.assertTrue(retained['complete'])
+        self.assertEqual(self.target.with_suffix('.en.vtt').read_bytes(), b'caption')
+
+    def test_null_policy_requires_the_same_bound_historical_owner(self):
+        from ..shared_reads import _verified_file
+
+        self.prepare()
+        self.step('stage')
+        self.step('adopt')
+        owner = self.owner.objects.get()
+        self.assertTrue(_verified_file(owner))
+        for field, value in [
+            ('pk', uuid4()),
+            ('upload_id', 'video000009'),
+            ('creator_id', 'UC' + 'z' * 22),
+            ('generation', 2),
+            ('sponsor_block', False),
+        ]:
+            with self.subTest(field=field):
+                changed = self.owner.objects.get()
+                setattr(changed, field, value)
+                self.assertFalse(_verified_file(changed))
+        owner.manifest.pop('adoption')
+        self.assertFalse(_verified_file(owner))
+
     def test_reuse_owned_episode_without_rewriting_generation(self):
         self.prepare()
         self.step('stage')
@@ -204,11 +290,18 @@ class AdoptionTests(TestCase):
         duplicate = self.seed('new')
         self.prepare(DEST, 'b' * 64)
         self.step('stage')
-        self.assertEqual(self.step('adopt'), first)
+        previous = self.owner.objects.get().revision
+        adopted = self.step('adopt')
+        self.assertEqual(self.step('adopt'), adopted)
+        self.assertEqual(adopted['ownerId'], first['ownerId'])
+        self.assertEqual(adopted['generation'], first['generation'])
+        self.assertEqual(self.owner.objects.get().revision, previous + 1)
+        self.assertEqual(len(adopted['adoption']['occurrences']), 2)
         self.assertFalse(duplicate.exists())
         self.assertEqual(self.link.objects.count(), 2)
         self.step('undo')
         self.assertTrue(duplicate.exists())
+        self.assertEqual(self.owner.objects.get().revision, previous)
         self.assertEqual(self.link.objects.count(), 1)
         self.assertEqual(self.target.stat().st_ino, stamp.st_ino)
         self.assertEqual(str(self.owner.objects.get().pk), first['ownerId'])

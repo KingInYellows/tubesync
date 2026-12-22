@@ -16,6 +16,33 @@ class SingleCopyContractTests(SimpleTestCase):
             (CONTRACT_DIR / 'single-copy.v1.10.json').read_text(encoding='utf-8')
         )
 
+    def test_historical_provenance_needs_an_intact_owner_without_cut_policy(self):
+        examples = json.loads(
+            (CONTRACT_DIR / 'single-copy.v1.11.json').read_text(encoding='utf-8')
+        )
+        validator = self._validator('SingleCopyState')
+        for key in ('adopted', 'retained'):
+            state = examples[key]
+            validator.validate(state)
+            for changed in (
+                dict(policyVersion=3, sponsorBlock=False),
+                dict(creatorId=None),
+                dict(referenceCount=None),
+                dict(outcome='joining'),
+                dict(complete=False),
+                dict(provenance='new'),
+                dict(reason='UNVERIFIED'),
+                dict(referenceCount=0 if key == 'adopted' else 1),
+                dict(sidecars=[dict(language='en', automatic=True, state='pending')]),
+            ):
+                with self.subTest(key=key, change=changed):
+                    self.assertFalse(validator.is_valid(state | changed))
+            self.assertFalse(
+                validator.is_valid(
+                    {k: v for k, v in state.items() if k != 'provenance'}
+                )
+            )
+
     def test_every_lifecycle_and_receipt_has_an_example(self):
         for name, key in (
             ('SingleCopyState', 'states'),

@@ -11,7 +11,7 @@ from django.utils import timezone
 from sync.choices import YouTube_SourceType
 from sync.models import Media
 
-from . import policy, publication
+from . import adopted_files, policy, publication
 from .legacy_inventory import (
     check_legacy,
     inventory_ready,
@@ -37,6 +37,11 @@ def _state(media, outcome, reason=None, *, binding=None, path=None, size=None):
         'revision': owner.revision if owner else 1,
         'creatorId': owner.creator_id if owner else None,
         'referenceCount': binding.references if binding else None,
+        **(
+            {'provenance': 'historical'}
+            if path and owner and adopted_files.historical(owner)
+            else {}
+        ),
         'policyVersion': owner.policy_version if owner else None,
         'sponsorBlock': owner.sponsor_block if owner else None,
         'sidecars': owner.sidecars if owner else [],
@@ -98,7 +103,11 @@ def _creator_fields(pks):
 def _verified_file(owner):
     try:
         path = owner.relative_path
-        if not all((owner.creator_id, owner.policy_version, owner.size_bytes)):
+        if not (
+            owner.creator_id
+            and owner.size_bytes
+            and adopted_files.verified_policy(owner)
+        ):
             return False
         if not _safe_path(path):
             return False
@@ -130,6 +139,12 @@ def managed_size_bytes(source=None):
         'relative_path',
         'creator_id',
         'policy_version',
+        'sponsor_block',
+        'sponsor_block_categories',
+        'dataset',
+        'generation',
+        'upload_id',
+        'sidecars',
     )
     total = 0
     for owner in owners.iterator(chunk_size=500):
