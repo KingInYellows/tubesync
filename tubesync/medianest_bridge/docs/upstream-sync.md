@@ -30,22 +30,18 @@ git log --oneline upstream/main -10   # sanity-check what's new
   directly incorporate upstream's history; every bridge branch descends
   from a specific *pinned* commit on this branch (see
   `medianest_bridge/docs/UPSTREAM_SHA`), not from a moving target.
-- **The bridge branch chain** (`feat/medianest-bridge-foundation` through
-  `feat/medianest-bridge-release` and beyond): do **not** rebase these
-  onto a newer upstream commit as a matter of routine. They are stacked
-  PRs against each other, not against upstream directly, and a rebase of
-  an already-reviewed stack risks invalidating verifier sign-off recorded
-  against specific commit SHAs (see, e.g., PR #4's fix-up commit
-  `f79944f1`, verified against that exact SHA). Only rebase the stack onto
-  a new upstream base as a deliberate, single, documented step (Step 4
-  below) -- not silently, not as a side effect of an unrelated change.
+- **The bridge code**: the original branch chain
+  (`feat/medianest-bridge-foundation` through `feat/medianest-bridge-release`)
+  has merged, and the bridge now lives on `main`. Bring a new upstream base in
+  as a deliberate, single merge on its own branch, reviewed as a PR (as for
+  `v0.19.4`), never as a side effect of an unrelated change.
 
-## Step 3 -- re-pin `UPSTREAM_SHA` only when actually re-basing the stack
+## Step 3 -- re-pin `UPSTREAM_SHA` only when actually changing the upstream base
 
 `medianest_bridge/docs/UPSTREAM_SHA` must always name the commit the
-*currently shipping* bridge branch chain is actually built on -- not
-merely the newest commit upstream happens to have. Update it in the same
-commit that rebases/re-bases the stack, never separately:
+*currently shipping* bridge code is actually built on -- not merely the
+newest commit upstream happens to have. Update it in the same change that
+merges the new upstream base, never separately:
 
 ```bash
 git rev-parse upstream/main > tubesync/medianest_bridge/docs/UPSTREAM_SHA

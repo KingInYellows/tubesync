@@ -1,5 +1,10 @@
 # Bridge 1.12.0 release candidate
 
+> **Status, 2026-12-23:** no longer a candidate. `bridge-v1.12.0` is tagged on
+> `a730945` and was published 2026-12-22. Its documented pair is MediaNest
+> 1.11.0. The migration tooling ships switched off. No live migration,
+> protection or historical adoption has been authorised or run. The text below is as written before publication.
+
 The bridge reports `1.12.0` at `GET /api/medianest/v1/meta`. It implements
 [contract 1.11.0](../contract/bridge-openapi.v1.yaml) on the existing
 TubeSync v0.19.4 base. A build records the fork commit and bridge version

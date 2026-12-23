@@ -29,8 +29,9 @@ that used to hardcode the literal SHA before T5.
 
 ## 2. Fork delta (the bridge branch chain)
 
-Each slice is a stacked draft PR against `KingInYellows/tubesync`,
-building on the previous slice's branch tip:
+Each slice was a stacked PR against `KingInYellows/tubesync`, building on
+the previous slice's branch tip. All five merged on 2026-08-22, and the
+bridge now lives on `main`:
 
 | Slice | Branch | PR | Scope |
 | --- | --- | --- | --- |
@@ -38,12 +39,13 @@ building on the previous slice's branch tip:
 | T2 | `feat/medianest-bridge-read-api` | #2 | Read-only `/sources` and `/sources/{uuid}` (+ media) endpoints, backed by `mapping.py`'s pure Source/Media -> contract-schema functions. |
 | T3 | `feat/medianest-bridge-write-api` | #3 | The contract's three write endpoints: `/sources/validate`, `POST /sources`, `POST /sources/{uuid}/sync`. |
 | T4 | `feat/medianest-bridge-hardening` | #4 | Operational hardening: deeper readiness checks, error-detail redaction, structured request/audit logging, migration/upgrade proof. One post-review fix-up commit closed a verifier FAIL (universal error-detail sanitization, a redaction regex bug, two other LOWs). |
-| T5 | `feat/medianest-bridge-release` | (this PR) | Release image: build-time `upstreamCommit` wiring, a fork-owned (not upstream-modifying) publish workflow, this compatibility matrix, AGPL verification, the upstream-sync process, and rollback evidence. |
+| T5 | `feat/medianest-bridge-release` | #5 | Release image: build-time `upstreamCommit` wiring, a fork-owned (not upstream-modifying) publish workflow, this compatibility matrix, AGPL verification, the upstream-sync process, and rollback evidence. |
 
 T1–T5 added no migrations to upstream apps. The
 [historical upgrade rehearsal](migration-upgrade-proof.md) covers the
-schema through `bridge-v1.10.0`. The 1.11.0 candidate adds a fork migration
-in `sync` for creator episodes and four migrations in `medianest_bridge`.
+schema through `bridge-v1.10.0`. `bridge-v1.11.0` adds a fork migration in
+`sync` for creator episodes and four migrations in `medianest_bridge`, and
+`bridge-v1.12.0` adds `medianest_bridge.0006`.
 
 ## 3. Bridge contract version
 
@@ -62,7 +64,7 @@ and `MediaItem.failureKind`; 1.5.0, MED-730, added `POST /videolists`, `POST
 MED-623/MED-624, added `ComponentStatus.reason` and `latestVersion` -- see
 the README's "Contract" section). This is the contract version, not the release
 version: `GET /meta`'s `bridgeVersion` field (`config.py::BRIDGE_VERSION`)
-reports the bridge release (`1.1.0` for `bridge-v1.1.0`, `1.2.0` for `bridge-v1.2.0` and its untagged `bridge-v1.2.1` rebuild, `1.2.2` for `bridge-v1.2.2`, `1.2.3` for `bridge-v1.2.3`, `1.3.0` for `bridge-v1.3.0`, `1.3.1` for `bridge-v1.3.1`, `1.4.0` for `bridge-v1.4.0`, `1.4.1` for `bridge-v1.4.1`, `1.4.2` for `bridge-v1.4.2`, `1.4.3` for `bridge-v1.4.3`, `1.4.4` for `bridge-v1.4.4`, `1.5.0` for `bridge-v1.5.0`, `1.6.0` for `bridge-v1.6.0`, `1.6.1` for `bridge-v1.6.1`, `1.7.0` for `bridge-v1.7.0`), which can move
+reports the bridge release (`1.1.0` for `bridge-v1.1.0`, `1.2.0` for `bridge-v1.2.0` and its untagged `bridge-v1.2.1` rebuild, `1.2.2` for `bridge-v1.2.2`, `1.2.3` for `bridge-v1.2.3`, `1.3.0` for `bridge-v1.3.0`, `1.3.1` for `bridge-v1.3.1`, `1.4.0` for `bridge-v1.4.0`, `1.4.1` for `bridge-v1.4.1`, `1.4.2` for `bridge-v1.4.2`, `1.4.3` for `bridge-v1.4.3`, `1.4.4` for `bridge-v1.4.4`, `1.5.0` for `bridge-v1.5.0`, `1.6.0` for `bridge-v1.6.0`, `1.6.1` for `bridge-v1.6.1`, `1.7.0` for `bridge-v1.7.0`, and likewise from `1.8.0` through `1.12.0`; `bridge-v1.5.1` is the one exception and still reports `1.5.0`), which can move
 ahead of the contract for additive or internal changes. Full re-vendor history is in
 `medianest_bridge/README.md`'s "Contract" section; not repeated here to
 avoid a second place that can drift out of sync with the first.
@@ -81,7 +83,7 @@ The supervised operator interface has no public HTTP mutation endpoint.
 
 The [vendored contract](../contract/bridge-openapi.v1.yaml) and
 [examples](../contract/single-copy.v1.10.json) specify the single-copy
-extension implemented by the [1.11.0 candidate](release-notes-bridge-v1.11.0.md).
+extension implemented by [bridge 1.11.0](release-notes-bridge-v1.11.0.md).
 Release 1.10.0 implements contract 1.9.0. Inspect the capability flags to
 determine whether a dataset is protected and whether writes are available.
 
@@ -161,9 +163,12 @@ is created by the repository owner.
 | `bridge-v1.4.3` | fork `main` after the release-prep PR merges (includes #75, #76 and MED-668 #74) | `3b9d72f28dda9c931776f76e7428a72a24a57f82` | `bridge-openapi.v1.yaml` `1.4.0` (unchanged) | `v1.0.0` | See `release-notes-bridge-v1.4.3.md`. Renaming a source's files no longer holds SQLite's write lock for the whole run, and `save_media` no longer sleeps inside its transaction, so huey's task-history writes stop hitting "database is locked" during the nightly crawl; a history write that still finds the database locked is logged as a warning instead of failing the task (MED-695). |
 | `bridge-v1.4.4` | fork `main` after the release-prep PR merges (includes #78) | `3b9d72f28dda9c931776f76e7428a72a24a57f82` | `bridge-openapi.v1.yaml` `1.4.0` (unchanged) | `v1.0.0` | See `release-notes-bridge-v1.4.4.md`. New `{artist_title}` / `{artist_title_bounded}` media-format keys put the artist first in episode file names and NFO titles, and `manage.py medianest_plex_naming` applies them to a source's existing files without downloading again (MED-702). |
 | `bridge-v1.5.0` | fork `main` after the release-prep PR merges (includes #80) | `3b9d72f28dda9c931776f76e7428a72a24a57f82` | `bridge-openapi.v1.yaml` `1.5.0` (additive) | `v1.0.0` | See `release-notes-bridge-v1.5.0.md`. Video lists: `POST /videolists`, `POST /sources/{uuid}/videos` and `DELETE /sources/{uuid}/videos/{videoId}` hold single videos, one Plex show per MediaNest group; capability `oneOffVideoDownload` is true (MED-730). |
+| `bridge-v1.5.1` | `4cccda0` (#83 merge) | `3b9d72f28dda9c931776f76e7428a72a24a57f82` | `bridge-openapi.v1.yaml` `1.5.0` (unchanged) | `v1.0.0` | See `release-notes-bridge-v1.5.1.md`. Playlist metadata works with yt-dlp caching off. |
 | `bridge-v1.6.0` | fork `main` after the release-prep PR merges | `255b5b754ef8d47f79af58438b137e1374a63a94` (v0.18.4, #85) | `bridge-openapi.v1.yaml` `1.6.0` (additive) | `v1.0.0` (the controls need MediaNest with MED-809/810/813; older MediaNest shows a paused source as unknown) | See `release-notes-bridge-v1.6.0.md`. Pause, resume and reschedule a source (`PATCH /sources/{uuid}`), retry or skip one video, and `failureKind` on failed videos; capabilities `updateSource`, `retryMedia`, `skipMedia` are true. |
 | `bridge-v1.6.1` | fork `main` after the MED-816 PR merges | `255b5b754ef8d47f79af58438b137e1374a63a94` (v0.18.4, #85) | `bridge-openapi.v1.yaml` `1.6.1` (additive, optional `Source.nextCheckAt`) | `v1.0.0` (MediaNest with MED-816 shows it; older MediaNest ignores it) | See `release-notes-bridge-v1.6.1.md`. Each source reports when it next looks for new videos. |
 | `bridge-v1.7.0` | fork `main` at `51babb1` (#90 merge) | `255b5b754ef8d47f79af58438b137e1374a63a94` (v0.18.4, #85) | `bridge-openapi.v1.yaml` `1.7.0` (additive `GET /download-queue`, optional `readDownloadQueue`) | MediaNest main after v1.5.0 (unreleased), MediaNest #3642; MediaNest `v1.5.0` pairs with `bridge-v1.6.0` | See `release-notes-bridge-v1.7.0.md`. `GET /download-queue` reports waiting videos and active download titles per source from local state; capability `readDownloadQueue` is true. No migration. |
 | `bridge-v1.8.0` | `39d58b7` (#94 merge) | `255b5b754ef8d47f79af58438b137e1374a63a94` (v0.18.4, #85) | `bridge-openapi.v1.yaml` `1.8.0` (additive `POST /sources/preview`, `POST /sources/reapply-defaults`, source choices, `sizeBytes`) | MediaNest `v1.7.0` | See `release-notes-bridge-v1.8.0.md`. Source preview, Shorts/livestream/cap choices, reapply defaults, `sizeBytes`, retry/skip race fixes. |
 | `bridge-v1.9.0` | `1dea999` (#99 merge) | `255b5b754ef8d47f79af58438b137e1374a63a94` (v0.18.4, #85) | `bridge-openapi.v1.yaml` `1.9.0` (additive `downloadSubtitles`, `includeAutoSubtitles`, `sponsorBlock`, `mediaOptions` capability, MED-925) | MediaNest `main` after `v1.7.0` (MED-931) | Verified single-video file removal (`medianest_bridge.0001_video_file_removal`), per-source subtitle & SponsorBlock switches, Debian `libc6` deb13u6 unhold fix. |
 | [`bridge-v1.10.0`](https://github.com/KingInYellows/tubesync/releases/tag/bridge-v1.10.0) | `84eb4cb` (#101 merge) | `80b82997b1e049dced94bf614a31e0421ed2b39d` (v0.19.4) | `bridge-openapi.v1.yaml` `1.9.0` (unchanged) | MediaNest `v1.8.0` | See [release notes](release-notes-bridge-v1.10.0.md). Upstream `v0.19.4` sync (`django-tasks-db`, `huey[stats]`, `sync` `0038`/`0039`), `TUBESYNC_ENABLE_FEED_SCAN=false` (ADR-0004), `django-tasks-*` readiness monitoring, SQLite 1-worker default for `django-tasks-default`. Establishes DB rollback floor at `sync` `0039` / `django_tasks_database`. |
+| [`bridge-v1.11.0`](https://github.com/KingInYellows/tubesync/releases/tag/bridge-v1.11.0) | `99e090f` (#116 merge) | `80b82997b1e049dced94bf614a31e0421ed2b39d` (v0.19.4) | `bridge-openapi.v1.yaml` `1.10.0` | MediaNest `v1.10.0` (documented pair) | Published 2026-12-21. See [release notes](release-notes-bridge-v1.11.0.md). Single-copy support, off until separately activated; `sync.0040_creator_episode` and `medianest_bridge.0002`-`0005`. |
+| [`bridge-v1.12.0`](https://github.com/KingInYellows/tubesync/releases/tag/bridge-v1.12.0) | `a730945` (#127 merge) | `80b82997b1e049dced94bf614a31e0421ed2b39d` (v0.19.4) | `bridge-openapi.v1.yaml` `1.11.0` | MediaNest `v1.11.0` (documented pair) | Published 2026-12-22. See [release notes](release-notes-bridge-v1.12.0.md). Historical provenance, `medianest_bridge.0006`, supervised migration tooling shipped switched off (no live migration, protection or adoption run). |

@@ -1,5 +1,9 @@
 # Release notes for `bridge-v1.11.0` (unpublished draft)
 
+> **Status, 2026-12-23:** no longer a draft. `bridge-v1.11.0` is tagged on
+> `99e090f` and was published 2026-12-21. The text below is as written before
+> publication.
+
 The bridge reports `1.11.0` at `GET /api/medianest/v1/meta` and implements
 contract `1.10.0` on upstream TubeSync `v0.19.4`. The previous bridge
 release, `1.10.0`, implemented contract `1.9.0`.

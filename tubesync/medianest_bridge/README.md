@@ -977,9 +977,9 @@ uuid, none of which can carry either.
 ## Contract
 
 `medianest_bridge/contract/bridge-openapi.v1.yaml` is a vendored, read-only
-copy of the canonical MediaNest contract. See the [1.10.0 compatibility
-matrix](docs/compatibility-matrix.md) for protected
-datasets. Contract 1.9.0 (MED-931) adds the
+copy of the canonical MediaNest contract, currently version 1.11.0. See the
+[compatibility matrix](docs/compatibility-matrix.md) for release pairs and
+protected datasets. Contract 1.9.0 (MED-931) adds the
 `mediaOptions` capability and the subtitle and SponsorBlock switches (see
 "Endpoints"). Contract 1.9.0 (MED-925) also adds the
 `verifyVideoFileRemoval` capability. For single-video deletion with
@@ -1419,7 +1419,7 @@ public), satisfying AGPLv3 §13's network-use clause.
 fork; it is not present in upstream `meeb/tubesync` at the pinned
 upstream-base commit (`medianest_bridge/docs/UPSTREAM_SHA`). It is
 licensed identically to the rest of this repository, AGPLv3, under the
-unmodified `LICENSE` at the repository root. The nine upstream files this
+unmodified `LICENSE` at the repository root. The upstream files this
 fork's delta touches ("Fork delta" section above) remain licensed as
 upstream TubeSync itself is licensed, modified only as that section
 describes. See `medianest_bridge/docs/agpl-compliance.md` for the full
