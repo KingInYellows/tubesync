@@ -61,8 +61,9 @@ cannot measure snapshot retention or future reclaimed bytes.
 
 Run `python manage.py test medianest_bridge.tests.test_migration_inventory`
 from the Django directory with disposable SQLite settings. The capability
-test exercises a real creator reservation when the single-copy models exist
-(they are now on `main`), and checks the disabled state on a base without them.
+test exercises a real creator reservation only when both the ownership and the
+creator models exist (both are now on `main`). If either set is missing, it
+checks the disabled state instead.
 
 Read SQLite Huey queues only from a frozen, checkpointed offline copy.
 The normal worker connection initializes storage and can vacuum files, so

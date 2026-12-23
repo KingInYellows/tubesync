@@ -1,4 +1,4 @@
-# Release notes for `bridge-v1.11.0` (unpublished draft)
+# Release notes for `bridge-v1.11.0`
 
 > **Status, 2026-12-23:** no longer a draft. `bridge-v1.11.0` is tagged on
 > `99e090f` and was published 2026-12-21. The text below is as written before

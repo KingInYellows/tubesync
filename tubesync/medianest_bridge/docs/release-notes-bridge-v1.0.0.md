@@ -1,4 +1,4 @@
-# Release notes — `bridge-v1.0.0` (proposed, not yet tagged)
+# Release notes — `bridge-v1.0.0`
 
 > **Status, 2026-12-23:** the `bridge-v1.0.0` tag now exists. The text below is
 > as written before tagging.

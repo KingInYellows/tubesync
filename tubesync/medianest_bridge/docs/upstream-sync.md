@@ -24,17 +24,15 @@ git log --oneline upstream/main -10   # sanity-check what's new
 
 ## Step 2 -- decide merge vs. rebase, per branch
 
-- **The trunk-tracking branch** (whatever branch in this fork mirrors
-  `upstream/main`, typically this fork's own `main`): merge, not rebase.
-  `git merge upstream/main`. This is the only branch that should ever
-  directly incorporate upstream's history; every bridge branch descends
-  from a specific *pinned* commit on this branch (see
-  `medianest_bridge/docs/UPSTREAM_SHA`), not from a moving target.
+- **The upstream base**: never merge into `main` directly. Create a branch from
+  `main`, run `git merge upstream/main` there (merge, not rebase), and review it
+  as a PR (as for `v0.19.4`), never as a side effect of an unrelated change. The
+  bridge is built on a specific *pinned* upstream commit (see
+  `medianest_bridge/docs/UPSTREAM_SHA`), not a moving target.
 - **The bridge code**: the original branch chain
   (`feat/medianest-bridge-foundation` through `feat/medianest-bridge-release`)
-  has merged, and the bridge now lives on `main`. Bring a new upstream base in
-  as a deliberate, single merge on its own branch, reviewed as a PR (as for
-  `v0.19.4`), never as a side effect of an unrelated change.
+  has merged, and the bridge now lives on `main`, so it has no separate chain to
+  update.
 
 ## Step 3 -- re-pin `UPSTREAM_SHA` only when actually changing the upstream base
 

@@ -1,4 +1,4 @@
-# Bridge 1.12.0 release candidate
+# Release notes for `bridge-v1.12.0`
 
 > **Status, 2026-12-23:** no longer a candidate. `bridge-v1.12.0` is tagged on
 > `a730945` and was published 2026-12-22. Its documented pair is MediaNest
