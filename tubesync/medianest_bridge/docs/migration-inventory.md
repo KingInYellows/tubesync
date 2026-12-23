@@ -41,7 +41,7 @@ bootstrap a new process against production stores to take this snapshot.
 
 A complete response contains `version: 1`, `dataset`, `complete: true`,
 `errors`, `media`, `files`, `jobs`, `removals`, `ownerModel`, `managed`,
-`episodes`, `occurrences` and `sharedRemovals`. Registration of the provisional
+`episodes`, `occurrences` and `sharedRemovals`. Registration of the
 single-copy tables allows read-only reconciliation. An absent ownership model
 cannot authorize adoption. Capability checks remain separate.
 
@@ -61,8 +61,9 @@ cannot measure snapshot retention or future reclaimed bytes.
 
 Run `python manage.py test medianest_bridge.tests.test_migration_inventory`
 from the Django directory with disposable SQLite settings. The capability
-test exercises a real creator reservation when the provisional models exist,
-and checks the disabled state on the base branch.
+test exercises a real creator reservation only when both the ownership and the
+creator models exist (both are now on `main`). If either set is missing, it
+checks the disabled state instead.
 
 Read SQLite Huey queues only from a frozen, checkpointed offline copy.
 The normal worker connection initializes storage and can vacuum files, so

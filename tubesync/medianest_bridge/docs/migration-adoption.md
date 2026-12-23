@@ -4,7 +4,10 @@ Only the disposable lab wires this adapter into the bridge. The adapter
 requires the lab marker, private storage, the actual single-copy ownership
 models and the creator reservation API. A stock checkout without those
 capabilities refuses adoption. No production URL, worker, schema or schedule
-is installed. There is no download or provider fallback.
+is installed. There is no download or provider fallback. The separate
+[supervised operator command](../../../docs/medianest-migration-operations.md)
+reuses this adapter's steps under its own grants. It has not been authorised or
+run against a live library.
 
 ## What changes in an authorized fixture
 
@@ -79,9 +82,12 @@ procedure](migration-barrier.md#consistent-full-restore) in isolation.
 
 From the Django directory run
 `python manage.py test medianest_bridge.tests.test_migration_adoption` with
-isolated settings. The model-dependent cases run on the provisional snapshot
+isolated settings. The model-dependent cases need the single-copy and creator
+models, which are now on `main`; they skip on a base without them. The
+[qualification runner](../../../scripts/migration_lab/README.md) also runs the
+migration tests on the earlier provisional snapshot
 `e4ea09fceb76fd403ab15cc8272ea0a916986376` with the migration-only modules and
-tests overlaid. They skip on an incompatible base. The suite injects failures
+tests overlaid. The suite injects failures
 before and after recovery copy, parking, placement, ownership commit, database
 reversal, withdrawal and restoration. The cross-device case uses a disposable
 directory on a separate writable tmpfs when available. The HTTP lab separately

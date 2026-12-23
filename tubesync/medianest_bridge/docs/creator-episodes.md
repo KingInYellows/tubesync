@@ -1,9 +1,9 @@
 # Creator episodes for new managed videos (MED-1050)
 
 The additive `sync.0040_creator_episode` migration creates empty show and episode
-reservation tables. The reservation service has no download or publication
-hook. It never creates a source, queries a channel, reads a legacy directory
-or issues a Plex request.
+reservation tables. The reservation service itself has no download or publication
+hook; single-copy acquisition and offline adoption call it. It never creates a
+source, queries a channel, reads a legacy directory or issues a Plex request.
 
 In `sync.creator_episode.reserve_episode`, pass the dataset, exact upload ID,
 confirmed per-video metadata, container extension and any independently

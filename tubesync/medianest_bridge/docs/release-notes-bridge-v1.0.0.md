@@ -1,4 +1,7 @@
-# Release notes — `bridge-v1.0.0` (proposed, not yet tagged)
+# Release notes — `bridge-v1.0.0`
+
+> **Status, 2026-12-23:** the `bridge-v1.0.0` tag now exists. The text below is
+> as written before tagging.
 
 First release of the `medianest_bridge` app inside the `KingInYellows/tubesync`
 fork. Prepared by the MediaNest × TubeSync release-readiness session on
